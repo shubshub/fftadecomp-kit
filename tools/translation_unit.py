@@ -18,6 +18,9 @@ used in the unit only for automatic objects is a candidate; match.py then
 deletes it and compiles the unit again, and only a unit that still compiles
 shows that nothing reads it (a name search cannot tell one struct's `end`
 from another's).
+
+goto_loops runs plausible.goto_loops over the unit with its macros expanded,
+so a loop built from a goto behind a statement macro is seen.
 """
 import bisect
 import re
@@ -261,4 +264,19 @@ def zero_size_candidates(preprocessed, output):
         place = lines[line_of(offset)]
         if place is not None:
             found.append((place[0], place[1], name) + spans[offset][1])
+    return sorted(set(found))
+
+
+def goto_loops(preprocessed):
+    """[(file, line, name)] of plausible.goto_loops over the unit, macros expanded, at each label's file and
+    line: a loop built from a goto behind a statement macro is seen only here"""
+    if "goto" not in preprocessed:
+        return []
+    code = unit_code(preprocessed)
+    lines = inert_collapse.source_lines(preprocessed)
+    found = []
+    for offset, name in plausible.goto_loops(code):
+        place = lines[code.count("\n", 0, offset)]
+        if place is not None:
+            found.append((place[0], place[1], name))
     return sorted(set(found))

@@ -2214,6 +2214,80 @@ def stack_only(code, opened, closed, around, enclosing):
     return objects > 0
 
 
+GOTO_STATEMENT = re.compile(r"\bgoto\s+(?P<name>[A-Za-z_]\w*)\s*;")
+LABEL_STATEMENT = re.compile(r"(?:^|(?<=[;{}]))\s*(?P<name>[A-Za-z_]\w*)\s*:(?!:)", re.M)
+CONDITION = r"if\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)"
+
+
+def without_empty_statements(text):
+    """text without its empty statements: a `;` that follows only blanks after the start, a `;`, `{` or `}`"""
+    while True:
+        stripped = re.sub(r"(^|[;{}])(\s*);", r"\1\2", text)
+        if stripped == text:
+            return text
+        text = stripped
+
+
+def goto_loops(code):
+    """(offset of the label, name) of each backward goto that builds a loop a do/while or for would express.
+
+    The label `L:` precedes the only `goto L;` in its function, in the same compound statement as the goto's
+    statement, with no other label some goto names between them, and that statement is `goto L;` (a for (;;)), or
+    `if (c) goto L;` or `else goto L;` (a do/while); a braced body that holds only the goto counts as the goto.
+    A bare compound statement (a `{` after `;`, `{`, `}` or a label's `:`, not the body of an if, else, for,
+    while, do or switch) is transparent: a label or a goto inside one is in the block around it.  A state
+    machine (labels in other blocks, or several gotos to one label) and a shared exit are not loops of this
+    shape (081137BC's steering variant and a parked 08FE176C experiment are).  A goto behind a macro is seen
+    only in the preprocessed unit: match.py runs this there too (translation_unit.goto_loops)."""
+    if "goto" not in code:
+        return []
+    kinds = brace_kinds(code)
+    spans = sorted((opened, closed) for opened, (kind, closed) in kinds.items())
+    functions = [(opened, closed) for opened, (kind, closed) in kinds.items() if kind == "function"]
+
+    def bare(opened):
+        before = re.search(r"(\S)\s*$", code[max(0, opened - 200):opened])
+        return kinds[opened][0] == "block" and (before is None or before.group(1) in ";{}:")
+
+    transparent = {opened for opened, _ in spans if bare(opened)}
+
+    def innermost(offset, skip=()):
+        around = [(opened, closed) for opened, closed in spans if opened < offset < closed and opened not in skip]
+        return max(around) if around else None
+
+    def labels(start, end, name=None):
+        # `default:` reads as a label here, but no goto can name it, so it is never a target nor one between
+        return [match for match in LABEL_STATEMENT.finditer(code, start, end) if name in (None, match.group("name"))]
+
+    found = []
+    for goto in GOTO_STATEMENT.finditer(code):
+        name = goto.group("name")
+        body = next(((opened, closed) for opened, closed in functions if opened < goto.start() < closed), None)
+        if body is None or sum(1 for other in GOTO_STATEMENT.finditer(code, *body) if other.group("name") == name) != 1:
+            continue
+        targets = labels(body[0], body[1], name)
+        if len(targets) != 1 or targets[0].start("name") > goto.start():
+            continue
+        label = targets[0]
+        position = goto.start()
+        block = innermost(position)
+        if block is not None and " ".join(without_empty_statements(code[block[0] + 1:block[1]]).split()) == \
+                " ".join(goto.group(0).split()):
+            position = block[0]     # `{ goto L; }` or `{ ; goto L; }`: the body is the goto
+        cut = max(code.rfind(";", 0, position), code.rfind("{", 0, position), code.rfind("}", 0, position))
+        # labels before the statement are not part of it (`next: if (c) goto L;`)
+        start = cut + 1 + re.match(r"(?:\s*[A-Za-z_]\w*\s*:(?!:))*\s*", code[cut + 1:position]).end()
+        head = " ".join(code[start:position].split())
+        if head and head != "else" and not re.fullmatch(CONDITION, head):
+            continue
+        targeted = {other.group("name") for other in GOTO_STATEMENT.finditer(code, *body)}
+        if innermost(label.start("name"), transparent) != innermost(start, transparent) or \
+                any(between.group("name") in targeted for between in labels(label.end(), start)):
+            continue
+        found.append((label.start("name"), name))
+    return found
+
+
 INERT = re.compile(r"\bif\s*\((?P<cond>[^()]*)\)(?P<a>[^;{}]*?)\s*;?\s*else\s*(?P<b>[^;{}]*?)\s*;")
 
 
@@ -2608,6 +2682,14 @@ def check_view(text, origin="", data_symbols=None, relpath=None, volatile_allow=
         findings.append((text.count("\n", 0, offset) + 1, "zero-length-member", "error",
                          f"`{name}` is a zero-length array member nothing reads, in a type used only for stack "
                          "objects: it changes the object's mode and leaves nothing in the ROM"))
+    for offset, name in goto_loops(code):
+        line = text.count("\n", 0, offset) + 1
+        if inert_cited(text, line):
+            continue
+        findings.append((line, "goto-loop", "suspect",
+                         f"`goto {name}` builds a loop by hand that a do/while or for would express: agbcc's loop "
+                         "passes do not see it, so it changes the allocation and the code; cite the ROM evidence "
+                         "that the original was written this way"))
     # a suspect, cleared like the rules above by a justification on its line or ending on the one before,
     # which must also cite the ROM: identical arms whose test the ROM keeps are admitted with a comment
     # naming those instructions (kit#201)

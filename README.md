@@ -6043,6 +6043,22 @@ local of the source is therefore judged too. A finding makes
 the source IMPLAUSIBLE. plausible.py run on its own reads one file at a time
 and does not compile.
 
+**Loops built from a goto.** A backward goto that builds what a `do`/`while`
+or `for (;;)` would express is the suspect `goto-loop`: agbcc's loop passes do
+not see such a loop, so it moves the allocation and the code. It fires when
+`L:` precedes the only `goto L;` in its function, the label and the goto's
+statement share a compound statement with no other label between them, and
+that statement is `goto L;`, `if (c) goto L;` or `else goto L;` (a braced body
+holding only the goto counts as the goto). A bare compound statement (a `{`
+after `;`, `{`, `}` or a label, not the body of an `if`, `else`, loop or
+`switch`) is transparent, so `{ if (c) goto L; }` and a label inside such a
+block are the same loop. Empty statements are ignored, and only a label that
+some goto names counts as one between. match.py also runs the check on the
+preprocessed unit, so a loop built behind a statement macro
+(`#define REPEAT_WHILE(c, l) if (c) goto l`) is found too. A justification
+that cites a ROM address clears it. Shared exits and state machines (labels in other blocks,
+several gotos to one label) are not this shape.
+
 **Identical arms (kit#201).** `if (c) X; else X;` is the suspect
 `inert-control-flow`: the test exists only for the code it makes. The
 maintainer's ruling admits it where the ROM keeps the test, so its
