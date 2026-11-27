@@ -5982,6 +5982,67 @@ or digit and no hack vocabulary. A label, a string literal, `implausible:`,
 clear nothing. Hack vocabulary in a comment is a finding on every line, a
 justification's included, and no justification clears it.
 
+**Zero-length members.** A zero-length or flexible array member (`u8 end[0];`)
+that the file never names (`.end`, `->end`, `offsetof`), in a struct or union
+whose every object in the file is automatic, is the error
+`zero-length-member`. Such a member changes nothing but the object's mode:
+agbcc gives the struct BLKmode, which can move CSE's choice of addresses, and
+nothing of it is in the ROM. A type the file reaches through a pointer, a
+parameter, a cast, an extern or a file-scope object is the layout of data that
+lives elsewhere, and an unread trailing member documents it, so it is never
+flagged.
+
+In plausible.py a bound counts as zero when any dimension's bound is written
+only with integer literals and operators and equals zero (`end[0u]`,
+`end[1 - 1]`, `end[2][0]`). Integer suffixes are dropped, octal is read as C
+reads it, and every intermediate value must lie in [0, 2^31), where int and
+unsigned arithmetic agree. Bounds may nest brackets (`[sizeof one[0] - 1]`), a
+parenthesised name counts (`(end)[0]`), and a pointer to an array, an
+attribute or a bit-field width is not an array member. A bound that names
+anything is not flagged there.
+
+match.py judges the whole translation unit wherever the addressed source is
+compiled as written: its own compile, and a selector build's that goes through
+`compile_object` with the arguments match.py hands the selector, also compile
+the unit with `-pedantic` (a pedantic error, such as a non-constant initialiser
+of an automatic array, still parses the whole unit and is read like success; a
+crash is a failure), so no path that does not compile the source (a selector's
+dispatch, a refusal before the build, a report replay) gains a compile. A
+selector's unit is judged once the selector has printed a MATCH verdict or
+returned 0 or None; a finding removes the report and any emitted bytes it
+wrote, and no MATCH is printed. This holds with match.py run as a script, as
+status.py, regenerations and CI run it, where the selector's profile compiles
+through a second copy of match.py: the record is a class of
+translation_unit.py, which both copies share. The selectors that build with arguments of their own or without
+`compile_object` get plausible.py's file-at-a-time scan only. At decomp
+cd1ac193d9d they issue 12 of the 5,236 reports: `switch_constants_profile`
+(080D2AD0, 0812C97C), `oam_list_context` (08001244), `libgcc_divdi3`
+(08142280), the four `flash_*` members (08141AB0, 08141B14, 08141BE0,
+08141C78) and `unit_double_add_parts`, `unit_double_multiply`,
+`unit_double_constructor` and `unit_float_multiply_profile` (08142E10,
+081430F0, 08143958, 08143CEC). With an unread typedef'd zero-size stack member
+added to each of the 869 selector-issued sources and match.py run as a script,
+818 are refused by this check, 46 by their selector's own checks of the
+reviewed source and two before the selector runs; three are issued:
+`switch_constants_profile`'s 080D2AD0 and 0812C97C and
+`unit_float_multiply_profile`'s 08143CEC. agbcc names
+every zero-size array ("ANSI C forbids zero-size array") and every empty
+struct or union ("structure has no members") at its file and line. Each is
+mapped to its declaration in the unit. Zero size then follows typedef names,
+struct and union tags whose every member is zero-size, and members declared
+with such a type (a pointer is never zero-size). So `typedef u8 Empty[0];
+Empty end;`, `struct Z { u8 e[0]; }; struct Z end;` and `struct { } end;` are
+found like `end[0]`, and so is a bound behind a macro. A zero-size member in
+a type used in the unit only for automatic objects (every type around it
+too) is then deleted and the unit compiled again: only a unit that still
+compiles shows that nothing reads it, since a name search would take another
+struct's member of the same name for a read. A no-op statement that only names
+the member (for example a cast to void) counts as a read; such a statement is
+itself steering and is rejected in review. A header's struct used only as a
+local of the source is therefore judged too. A finding makes
+the source IMPLAUSIBLE. plausible.py run on its own reads one file at a time
+and does not compile.
+
 **Identical arms (kit#201).** `if (c) X; else X;` is the suspect
 `inert-control-flow`: the test exists only for the code it makes. The
 maintainer's ruling admits it where the ROM keeps the test, so its
