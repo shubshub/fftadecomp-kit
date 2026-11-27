@@ -1931,6 +1931,289 @@ def allowlisted_volatile_uses(root, address, entries=None):
     return records
 
 
+AGGREGATE_HEAD = re.compile(r"\b(?P<kind>struct|union)\b(?:\s*__attribute__\s*\(\([^()]*(?:\([^()]*\)[^()]*)*\)\))?"
+                            r"\s*(?P<tag>[A-Za-z_]\w*)?\s*$")
+INTEGER = re.compile(r"\b(?P<digits>0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*\b")
+POSITIVE_BOUND = re.compile(r"\s*(?:[1-9][0-9]*|0[xX]0*[1-9a-fA-F][0-9a-fA-F]*)[uUlL]*\s*")
+
+
+def constant_value(expression):
+    """the value of an integer constant expression written only with integer literals and operators, or None.
+
+    Integer suffixes (u, U, l, L) are dropped and octal is read as C reads it; only arithmetic, shift and
+    bitwise operators are evaluated.  A name of any kind (a macro, which conditional directives may define
+    either way, an enum constant, sizeof, a cast) gives None, and so does every intermediate value outside
+    [0, 2**31): inside it int and unsigned arithmetic agree with Python's, so a negative value, a wrap or an
+    overflow is left to the compiler."""
+    import ast
+
+    def number(match):
+        digits = match.group("digits")
+        if re.fullmatch(r"0[0-7]+", digits):
+            return str(int(digits, 8))
+        return str(int(digits, 0)) if not re.fullmatch(r"0[0-9]+", digits) else "None"
+    expression = INTEGER.sub(number, expression)
+    if re.search(r"[A-Za-z_\[\]]", expression):
+        return None
+    try:
+        tree = ast.parse(expression.strip() or "None", mode="eval")
+    except (SyntaxError, ValueError):
+        return None
+    binary = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
+              ast.Div: lambda a, b: a // b, ast.Mod: lambda a, b: a % b,
+              ast.LShift: lambda a, b: a << b, ast.RShift: lambda a, b: a >> b, ast.BitAnd: lambda a, b: a & b,
+              ast.BitOr: lambda a, b: a | b, ast.BitXor: lambda a, b: a ^ b}
+    unary = {ast.USub: lambda a: -a, ast.UAdd: lambda a: a, ast.Invert: lambda a: ~a}
+
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            result = node.value
+        elif isinstance(node, ast.BinOp) and type(node.op) in binary:
+            left, right = value(node.left), value(node.right)
+            if isinstance(node.op, (ast.Div, ast.Mod)) and right == 0 or \
+                    isinstance(node.op, (ast.LShift, ast.RShift)) and right >= 32:
+                raise ValueError("no constant")
+            result = binary[type(node.op)](left, right)
+        elif isinstance(node, ast.UnaryOp) and type(node.op) in unary:
+            result = unary[type(node.op)](value(node.operand))
+        else:
+            raise ValueError("no constant")
+        if not 0 <= result < 2 ** 31:
+            raise ValueError("outside the range where C and Python agree")
+        return result
+    try:
+        return value(tree.body)
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def brace_kinds(code):
+    """{offset of each `{`: (kind, offset of its `}` or len(code))}, kind "aggregate" (a struct or union body),
+    "function" (a function body at file scope), or "block" (anything else: a compound statement, an
+    initialiser, an enum body)"""
+    kinds, stack = {}, []
+    for index, char in enumerate(code):
+        if char == "{":
+            before = code[max(0, index - 200):index]
+            if AGGREGATE_HEAD.search(before):
+                kind = "aggregate"
+            elif not stack and re.search(r"\)\s*(?:__attribute__\s*\(\(.*\)\)\s*)?$", before):
+                kind = "function"
+            else:
+                kind = "block"
+            stack.append((index, kind))
+        elif char == "}" and stack:
+            opened, kind = stack.pop()
+            kinds[opened] = (kind, index)
+    for opened, kind in stack:
+        kinds[opened] = (kind, len(code))
+    return kinds
+
+
+def bracket_groups(code, at):
+    """(bounds, end) of the run of balanced `[...]` groups starting at code[at] == "[": the text inside each
+    group, nested brackets included, and the offset after the last; bounds is empty when a group never closes"""
+    bounds, index = [], at
+    while index < len(code) and code[index] == "[":
+        depth = 0
+        for close in range(index, len(code)):
+            depth += {"[": 1, "]": -1}.get(code[close], 0)
+            if depth == 0:
+                break
+        else:
+            return [], len(code)
+        bounds.append(code[index + 1:close])
+        index = close + 1
+        while index < len(code) and code[index].isspace():
+            index += 1
+    return bounds, index
+
+
+def declarator_view(code, kinds):
+    """code with what is not a declarator in a struct or union body blanked: `__attribute__((...))` groups and
+    bit-field widths (from a `:` outside brackets and parentheses to the member's `;` or `,`), whose
+    subscripts are expressions, not array declarators"""
+    view, outermost, reach = list(code), [], -1
+    for opened, closed in sorted((opened, closed) for opened, (kind, closed) in kinds.items() if kind == "aggregate"):
+        if opened > reach:
+            outermost.append((opened, closed))
+            reach = closed
+    for opened, closed in outermost:
+        index, depth, width = opened + 1, 0, False
+        while index < closed:
+            attribute = re.compile(r"__attribute__\s*\(").match(code, index)
+            if attribute:
+                level, end = 0, attribute.end() - 1
+                for end in range(attribute.end() - 1, closed):
+                    level += {"(": 1, ")": -1}.get(code[end], 0)
+                    if level == 0:
+                        break
+                view[index:end + 1] = " " * (end + 1 - index)
+                index = end + 1
+                continue
+            char = code[index]
+            if char in "([":
+                depth += 1
+            elif char in ")]":
+                depth -= 1
+            elif depth == 0 and char == ":":
+                width = True
+            elif depth == 0 and char in ";,{}":
+                width = False
+            if width and char not in "\n":
+                view[index] = " "
+            index += 1
+    return "".join(view)
+
+
+def array_declarators(code, kinds):
+    """(offset of the name, name, bounds, end) of each array declarator in a struct or union body.
+
+    The name is the identifier before the first `[`, through any parentheses around it (`(end)[0]`); a
+    pointer to an array (`(*rows)[0]`) is a pointer member and is skipped.  Bounds may nest brackets
+    (`[sizeof one[0] - 1]`); attributes and bit-field widths are not declarators (declarator_view)."""
+    view = declarator_view(code, kinds)
+    aggregates = [(opened, closed) for opened, (kind, closed) in kinds.items() if kind == "aggregate"]
+    found, index = [], 0
+    while True:
+        index = view.find("[", index)
+        if index < 0:
+            return found
+        bounds, end = bracket_groups(view, index)
+        if bounds and any(opened < index < closed for opened, closed in aggregates):
+            name = re.search(r"([A-Za-z_]\w*)(\s*\))*\s*$", view[max(0, index - 200):index])
+            if name:
+                start = index - len(view[max(0, index - 200):index]) + name.start(1)
+                pointer = name.group(2) and re.search(r"\*\s*$", view[max(0, start - 50):start])
+                if not pointer:
+                    found.append((start, name.group(1), bounds, end))
+        index = max(end, index + 1)
+
+
+def zero_size(bounds):
+    """True when an array declarator has an empty first bound (a flexible member) or a bound whose literal
+    value is zero, None when no bound is zero but some has no value in the file alone (constant_value), and
+    False when every bound is a nonzero literal constant"""
+    values = [constant_value(bound) for bound in bounds]
+    if not bounds[0].strip() or 0 in values:
+        return True
+    return None if None in values else False
+
+
+def possible_zero_bound(text):
+    """could some array declarator in text have a zero, empty or unknown bound: a `[...]` group that is not a
+    positive literal?"""
+    index = 0
+    while True:
+        index = text.find("[", index)
+        if index < 0:
+            return False
+        bounds, end = bracket_groups(text, index)
+        if not bounds or any(not POSITIVE_BOUND.fullmatch(bound) for bound in bounds):
+            return True
+        index = max(end, index + 1)
+
+
+def unused_zero_length_members(code, members=None, read_check=True):
+    """(offset, name) of each zero-length or flexible array member that code never names, in a struct or union
+    whose every object in the file is automatic.
+
+    The steering this catches (080E1EE0): `u8 end[0];` added to a stack struct so that agbcc gives it BLKmode,
+    which changes nothing but the object's mode.  A type the file reaches through a pointer, a parameter, a
+    cast, an extern or a file-scope object is the layout of data that lives elsewhere, and an unread trailing
+    member documents it: never flagged.  The members are the array declarators whose first bound is empty or
+    whose bound, written only with integer literals and operators, is zero (zero_size): this file-at-a-time
+    scan is the fast first check.  match.py passes `members`, exactly those (offset, name) pairs, for the
+    preprocessed unit: the zero-size members agbcc -pedantic names, through typedefs and struct tags too
+    (translation_unit.zero_size_candidates), with read_check False: there the compiler says whether anything
+    reads a member, since a name search takes another type's member of the same name for a read."""
+    if members is None and not possible_zero_bound(code):
+        return []
+    kinds = brace_kinds(code)
+    spans = sorted((opened, closed, kind) for opened, (kind, closed) in kinds.items())
+
+    def enclosing(offset):
+        """the braces around offset, innermost first"""
+        return [(opened, closed, kind) for opened, closed, kind in reversed(spans) if opened < offset < closed]
+
+    def bodies(offset):
+        """the struct and union bodies around offset, innermost first, up to the first other brace"""
+        aggregates = []
+        for opened, closed, kind in enclosing(offset):
+            if kind != "aggregate":
+                break
+            aggregates.append((opened, closed))
+        return aggregates
+
+    if members is None:
+        members = [(offset, name) for offset, name, bounds, _ in array_declarators(code, kinds) if zero_size(bounds)]
+    found = []
+    for offset, name in members:
+        chain = bodies(offset)
+        if not chain or read_check and re.search(r"(?:\.|->)\s*" + re.escape(name) + r"\b|offsetof\s*\([^;]*,\s*" +
+                                  re.escape(name) + r"\b", code):
+            continue
+        # the member's own type and every type around it: a nested type reached elsewhere, or one inside a
+        # static or file-scope object, is the layout of data that lives elsewhere
+        if all(stack_only(code, opened, closed, enclosing(opened), enclosing) for opened, closed in chain):
+            found.append((offset, name))
+    return found
+
+
+def stack_only(code, opened, closed, around, enclosing):
+    """is every object of the aggregate whose body is code[opened:closed] an automatic one?
+
+    `around` holds the braces around the body, `enclosing(offset)` those around any offset."""
+    window = max(0, opened - 200)
+    start = window + AGGREGATE_HEAD.search(code[window:opened]).start()
+    head = AGGREGATE_HEAD.search(code[window:opened])
+    end = code.find(";", closed)
+    end = len(code) if end < 0 else end
+
+    def lead(offset):
+        """the statement text before offset, back to the last `;`, `{` or `}`"""
+        cut = max(code.rfind(";", 0, offset), code.rfind("{", 0, offset), code.rfind("}", 0, offset))
+        return code[cut + 1:offset]
+
+    declarators = code[closed + 1:end]
+    typedef = re.search(r"\btypedef\b", lead(start)) is not None
+    storage = re.search(r"\b(?:static|extern)\b", lead(start)) is not None
+    names = []
+    if head.group("tag"):
+        names.append(r"\b" + head.group("kind") + r"\s+" + re.escape(head.group("tag")) + r"\b")
+    if typedef:
+        alias = re.search(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*$", declarators.strip())
+        if alias is None:
+            return False
+        names.append(r"\b" + re.escape(alias.group(1)) + r"\b")
+    objects = 0
+    if not typedef and declarators.strip():
+        # the definition declares objects itself: automatic only inside a function, without static or extern,
+        # and not only pointers
+        if storage or not any(kind == "function" for _, _, kind in around):
+            return False
+        if all(part.strip().startswith("*") for part in declarators.split(",")):
+            return False
+        objects += 1
+    for pattern in names:
+        for use in re.finditer(pattern, code):
+            if start <= use.start() < end:
+                continue    # the definition itself
+            after = code[use.end():use.end() + 80]
+            if re.match(r"\s*\)", after) and re.search(r"\bsizeof\s*\(\s*$", code[max(0, use.start() - 80):use.start()]):
+                continue    # sizeof(T): no object
+            context = enclosing(use.start())
+            if not any(kind == "function" for _, _, kind in context) or \
+                    (context and context[0][2] == "aggregate"):
+                return False    # a file-scope object or extern, or a member of another type
+            if re.search(r"\b(?:static|extern)\b", lead(use.start())):
+                return False    # a static or extern object
+            if not re.match(r"\s*[A-Za-z_]\w*\s*(?:\[[^\]]*\]\s*)*[=,;]", after):
+                return False    # anything but an object declaration: a pointer, a cast, a parameter
+            objects += 1
+    return objects > 0
+
+
 INERT = re.compile(r"\bif\s*\((?P<cond>[^()]*)\)(?P<a>[^;{}]*?)\s*;?\s*else\s*(?P<b>[^;{}]*?)\s*;")
 
 
@@ -2321,6 +2604,10 @@ def check_view(text, origin="", data_symbols=None, relpath=None, volatile_allow=
             # an inline-asm-looking thing inside a comment is not code
             findings.append((line, rid, sev, GNU_VOLATILE.format(m[0]) if rid == "volatile" and
                              m[0] != "volatile" else msg))
+    for offset, name in unused_zero_length_members(code):
+        findings.append((text.count("\n", 0, offset) + 1, "zero-length-member", "error",
+                         f"`{name}` is a zero-length array member nothing reads, in a type used only for stack "
+                         "objects: it changes the object's mode and leaves nothing in the ROM"))
     # a suspect, cleared like the rules above by a justification on its line or ending on the one before,
     # which must also cite the ROM: identical arms whose test the ROM keeps are admitted with a comment
     # naming those instructions (kit#201)

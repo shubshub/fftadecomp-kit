@@ -76,6 +76,9 @@ import readonly_initializer_profile as readonly
 import standing_premise
 import stack_pointer_compare_profile as sp_compare
 import plausible as plausibility
+# the unit check's record is shared with the profiles' own `import match` copy: match.py runs as __main__ (status.py,
+# regenerations, CI), and a class defined here would be a different class in each copy, so it lives in translation_unit
+from translation_unit import UnitDiagnostics
 import volatile_semantics
 import signal
 from contextvars import ContextVar
@@ -279,7 +282,7 @@ class Runner:
         finally:
             outputs = " ".join(shlex.quote(f"{path}/f.{suffix}")
                                for suffix in ("i", "s", "o", "bin", "known.s", "known.o",
-                                              "ld", "elf", "linked.bin"))
+                                              "ld", "elf", "linked.bin", "pedantic.s"))
             self.sh(f"rm -f -- {outputs} && rmdir -- {shlex.quote(path)}")
 
 
@@ -318,7 +321,11 @@ def addressed_translation_unit(root, address, source_digest):
 def compile_object(runner, workspace, args, root, address, source, thumb=True, rewrite=None,
                    diagnostics=None, oam_prefix=()):
     """cpp -> cc1 -> as -> objcopy; rewrite, if given, maps the verified .i text first.
-    diagnostics, if given, is a list that receives cc1's warning output."""
+    diagnostics, if given, is a list that receives cc1's warning output.  When args carries an empty
+    UnitDiagnostics for this address as `unit_diagnostics`, and there is no rewrite (the source as written),
+    the unit is also compiled with -pedantic, to f.pedantic.s, and the record
+    receives the unit's text and that compile's output followed by its exit status (unit_compile_findings);
+    a later compile leaves a filled record as it is."""
     temporary = shlex.quote(workspace)
     environment = f"export TMPDIR={temporary}; "
     includes = ""
@@ -331,11 +338,20 @@ def compile_object(runner, workspace, args, root, address, source, thumb=True, r
     else:
         verify_dependencies(preprocessed, root, address)
     if rewrite is not None:
-        runner.write_text(f"{workspace}/f.i", rewrite(preprocessed))
+        preprocessed = rewrite(preprocessed)
+        runner.write_text(f"{workspace}/f.i", preprocessed)
     output = runner.sh(f"{environment}{args.cc} {args.flags} {temporary}/f.i -o {temporary}/f.s" +
                        (" 2>&1" if diagnostics is not None else ""))
     if diagnostics is not None:
         diagnostics.append(output)
+    unit = getattr(args, "unit_diagnostics", None)
+    if isinstance(unit, UnitDiagnostics) and not unit and unit.address == address and rewrite is None:
+        # not -fsyntax-only, which crashes agbcc on some units; a pedantic error exits 1 after the whole unit
+        unit += [preprocessed, runner.sh(f"{environment}{args.cc} {args.flags} -pedantic {temporary}/f.i "
+                                         f"-o {temporary}/f.pedantic.s 2>&1; echo \"agbcc exit $?\"")]
+        unit.args = argparse.Namespace(**{key: value for key, value in vars(args).items()
+                                          if key != "unit_diagnostics"})
+        unit.thumb = thumb
     assembler_flags = "-mthumb-interwork" if thumb else ""
     runner.sh(f"{environment}{args.assembler} {assembler_flags} {temporary}/f.s -o {temporary}/f.o")
     runner.sh(f"{args.objcopy} -O binary --only-section=.text {temporary}/f.o {temporary}/f.bin")
@@ -614,6 +630,90 @@ def inert_trace_check(root, address, args):
         return [], f"inert test trace: {error}"
 
 
+def unit_compile_findings(runner, args, root, address, source, thumb, preprocessed, output):
+    """plausibility findings judged on the addressed translation unit, from a compile that already runs.
+
+    main()'s compile of the addressed source, or a selector build's
+    (issue_with_volatile_records), runs compile_object with a UnitDiagnostics
+    record in its args; that compile also compiles the unit with `-pedantic`
+    and hands over the unit's text and that output, so this check adds no
+    compile of its own on any path that does not compile the source anyway: a
+    selector's dispatch, a refusal before the build or a report replay runs
+    none of it.  The pedantic compile must exit 0, or 1 for a pedantic error
+    (the unit is still parsed whole); any other status, a crash, is a failure.
+    agbcc names every zero-size array and every empty struct or union;
+    translation_unit.zero_size_candidates maps each to its declaration, follows
+    typedefs and struct tags to the members declared with a zero-size type,
+    and keeps those in a type used in the unit only for automatic objects.
+    Each candidate is then deleted and the unit compiled again
+    (compile_object, in a workspace of its own): only a unit that still
+    compiles shows that nothing reads the member, and that is the finding.
+    plausible.py's own scan, one file at a time and only for literal bounds, is
+    the fast first check; this one is the compiler's.  `runner` may be a
+    factory, called only when a candidate needs a compile.  Raises RuntimeError
+    on a crash."""
+    import translation_unit
+    status = re.search(r"agbcc exit (\d+)\s*$", output or "")
+    if status is None or status.group(1) not in ("0", "1"):
+        raise RuntimeError(f"agbcc -pedantic failed: {(output or '').strip()[-300:]}")
+    findings = []
+    for file, line, name, start, stop in translation_unit.zero_size_candidates(preprocessed, output):
+        deleted = preprocessed[:start] + re.sub(r"[^\n]", " ", preprocessed[start:stop]) + preprocessed[stop:]
+        if not hasattr(runner, "workspace"):
+            runner = runner()   # a factory: the first candidate makes the runner its compiles need
+        try:
+            with runner.workspace() as workspace:
+                compile_object(runner, workspace, args, str(root), address, source, thumb,
+                               rewrite=lambda text: deleted)
+        except RuntimeError:
+            continue    # the unit does not compile without the member: something reads it
+        findings.append(f"{file}:{line}: ERROR: zero-length-member: `{name}` is a zero-size member "
+                        "(agbcc -pedantic) that nothing reads (the unit compiles without it), in a type "
+                        "used only for stack objects")
+    return findings
+
+
+def unit_compile_check(runner, args, root, address, source, thumb, unit):
+    """the plausibility finding unit_compile_findings gives for what compile_object left in `unit`, or None;
+    an empty `unit` (a compile_object that ran nothing) has nothing to judge"""
+    if not unit:
+        return None
+    try:
+        findings = unit_compile_findings(runner, args, root, address, source, thumb, *unit)
+    except (OSError, RuntimeError, ValueError) as error:
+        return f"unit check: {error}"
+    return "; ".join(findings) or None
+
+
+def unit_findings(root, address, args=None, runner=None):
+    """unit_compile_findings for the addressed source, compiled in a workspace of its own as main() compiles
+    it, for callers outside main()"""
+    root = Path(root)
+    if args is None:
+        args = argparse.Namespace(cc=DEFAULT_CC, cpp=DEFAULT_CPP, assembler=DEFAULT_AS,
+                                  objcopy=DEFAULT_OBJCOPY, linker=DEFAULT_LD, flags=DEFAULT_FLAGS)
+    if runner is None:
+        runner = Runner(args.cc, getattr(args, "wsl", "Ubuntu"), getattr(args, "wsl_path", DEFAULT_WSL_PATH),
+                        root=str(root), timeout=SIGNED_REPLAY_TIMEOUT)
+    sources = sorted(Path(root, "src").rglob(f"{address:08X}.c"))
+    if len(sources) != 1:
+        raise RuntimeError("the unit check needs exactly one addressed source")
+    source, unit = sources[0].relative_to(root).as_posix(), UnitDiagnostics(address)
+    with runner.workspace() as workspace:
+        compile_object(runner, workspace, argparse.Namespace(**{**vars(args), "unit_diagnostics": unit}),
+                       str(root), address, source)
+    return unit_compile_findings(runner, args, root, address, source, True, *unit)
+
+
+def unit_check(root, address, args):
+    """the plausibility finding unit_findings gives for a source, or None"""
+    try:
+        findings = unit_findings(root, address, args)
+    except (OSError, RuntimeError, ValueError) as error:
+        return f"unit check: {error}"
+    return "; ".join(findings) or None
+
+
 def allowlisted_volatile_check(root, address, args):
     """(records, finding, source SHA-256) for a source, before any selector runs.
 
@@ -672,21 +772,74 @@ def issue_with_volatile_records(issue, root, address, args, records, source, tra
     emitted bytes it just wrote are removed and no MATCH verdict is printed.
     The standing frame premise line goes on last (carry_standing_premise), on
     every route, so report_matches checks and removes it first.
+
+    main() passes an empty UnitDiagnostics as `args.unit_diagnostics`.  A
+    selector whose build compiles the source as written through compile_object
+    with the args it is given fills it, as main()'s own compile does, and the
+    unit check (unit_compile_check) judges it once the selector has printed a
+    MATCH verdict or returned 0 or None: a finding removes the report and the
+    emitted bytes the same way, no MATCH verdict is printed and the source is
+    IMPLAUSIBLE.  A selector that builds without compile_object, or with args
+    of its own, leaves it empty and nothing is judged (the README lists those
+    profiles).  The record's text may come from a selector's capture of the
+    tree; the deletion compiles rewrite that text, so they judge the source as
+    written because a capture is a verbatim copy and the source fingerprint is
+    unchanged.
     """
     root = Path(root)
     report = root / "docs" / "match" / f"{address:08X}.md"
     emitted = (root / args.emit).resolve() if args.emit else None
     traces = list(traces)
+    unit = getattr(args, "unit_diagnostics", None)
+    unit = unit if isinstance(unit, UnitDiagnostics) else None
+
+    def unit_finding(status, output):
+        """the unit check's finding for a selector that filled `unit` and printed a MATCH verdict or did not
+        refuse (it returned 0 or None), or None"""
+        if not unit or status not in (0, None) and "verdict MATCH - byte identical" not in output:
+            return None
+        sources = sorted(root.joinpath("src").rglob(f"{address:08X}.c"))
+        if len(sources) != 1:
+            return "unit check: the unit check needs exactly one addressed source"
+        compiled = unit.args
+        return unit_compile_check(lambda: Runner(compiled.cc, getattr(compiled, "wsl", "Ubuntu"),
+                                                 getattr(compiled, "wsl_path", DEFAULT_WSL_PATH),
+                                                 root=str(root), timeout=SIGNED_REPLAY_TIMEOUT),
+                                  compiled, root, address, sources[0].relative_to(root).as_posix(), unit.thumb,
+                                  unit)
+
+    def refuse_unit(finding, output):
+        """remove what the selector wrote, print its output before its verdict, and refuse the source"""
+        if not args.no_write:
+            report.unlink(missing_ok=True)
+        if emitted is not None:
+            emitted.unlink(missing_ok=True)
+        verdicts = [index for index, line in enumerate(output) if line.startswith("verdict ")]
+        print("\n".join(output[:verdicts[0]] if verdicts else output))
+        sys.exit(f"source    IMPLAUSIBLE\nverdict NOT VERIFIED - the source fails the unit check\n\n"
+                 f"plausibility findings:\n  {finding}")
+
     if not records and not traces:
         # a non-user keeps the selector's own output and return value; only a
         # source edited after the check (one that may now use the object) is refused
-        status = issue(root, address, args)
+        captured = io.StringIO()
+        try:
+            if unit is None:
+                status = issue(root, address, args)
+            else:
+                # held back until the unit check has judged the source
+                with contextlib.redirect_stdout(captured):
+                    status = issue(root, address, args)
+        except BaseException:
+            sys.stdout.write(captured.getvalue())
+            raise
         try:
             unchanged = source is not None and source_fingerprint(root, address) == source and \
                 not plausibility.allowlisted_volatile_used(root, address)
         except (OSError, ValueError):
             unchanged = False
         if not unchanged:
+            sys.stdout.write(captured.getvalue())
             if status == 0:
                 if not args.no_write:
                     report.unlink(missing_ok=True)
@@ -694,6 +847,10 @@ def issue_with_volatile_records(issue, root, address, args, records, source, tra
                     emitted.unlink(missing_ok=True)
             sys.exit("allowlisted volatile check is stale: source or headers changed during "
                      "verification; re-run match.py")
+        finding = unit_finding(status, captured.getvalue().splitlines())
+        if finding:
+            refuse_unit(finding, captured.getvalue().splitlines())
+        sys.stdout.write(captured.getvalue())
         carry_standing_premise(root, report, address, args, status, emitted)
         return status
     if args.label:
@@ -730,6 +887,9 @@ def issue_with_volatile_records(issue, root, address, args, records, source, tra
             sys.stdout.write(captured.getvalue())
         sys.exit(f"allowlisted volatile records not carried: {error}" if records else
                  f"inert test trace records not carried: {error}")
+    finding = unit_finding(status, output)
+    if finding:
+        refuse_unit(finding, output)
     carry_standing_premise(root, report, address, args, status, emitted)
     lines = [f"volatile{record.removeprefix('* allowlisted volatile').removeprefix(':')}"
              for record in records] + [traced_line(record) for record in traces]
@@ -7231,12 +7391,16 @@ def main():
     trace_records, trace_finding = inert_trace_check(ROOT, addr, args)
     volatile_finding = volatile_finding or trace_finding
 
-    def selector_issue(issue):
+    def selector_issue(issue, unit=None):
+        """issue_with_volatile_records for a selector; `unit` is the record of a compile main() already ran"""
         if volatile_finding:
             sys.exit(f"source    IMPLAUSIBLE\nverdict NOT VERIFIED - the selector was not run\n\n"
                      f"plausibility findings:\n  {volatile_finding}")
-        result = issue_with_volatile_records(issue, ROOT, addr, args, volatile_records, volatile_source,
-                                             trace_records)
+        # a selector whose build compiles the source through compile_object with these args fills the record
+        unit = UnitDiagnostics(addr) if unit is None else unit
+        result = issue_with_volatile_records(issue, ROOT, addr,
+                                             argparse.Namespace(**{**vars(args), "unit_diagnostics": unit}),
+                                             volatile_records, volatile_source, trace_records)
         if consistent_source is not None and source_fingerprint(ROOT, addr) != consistent_source:
             sys.exit("source or headers changed after the library unit consistency check; re-run match.py")
         return result
@@ -7399,10 +7563,12 @@ def main():
     runner = Runner(args.cc, args.wsl, args.wsl_path,
                     timeout=software_double.REPLAY_TIMEOUT if double_profile or thunk_profile else None)
     original = None
+    unit, unit_finding = UnitDiagnostics(addr), None
     try:
         with runner.workspace() as workspace:
             object_data, text_data, original = compile_object(
-                runner, workspace, args, ROOT, addr, src_rel, thumb)
+                runner, workspace, argparse.Namespace(**{**vars(args), "unit_diagnostics": unit}), ROOT, addr,
+                src_rel, thumb)
             if unit_context is not None:
                 object_data, text_data, original, unit_orphan = library_units.exclude_orphan_constants(
                     runner, workspace, args, object_data, addr, rom, mapping, data_mapping, empty_index)
@@ -7904,10 +8070,10 @@ def main():
         leaf = remainder_leaf.POLICY
         if routed.applies(args, gate, original):
             if not leaf.applies(args, gate, original, e):
-                return selector_issue(routed.issue(e))
+                return selector_issue(routed.issue(e), unit)
             # The signed remainder leaf retry runs only after the compiler-thunk route refused.
             try:
-                return selector_issue(routed.issue(e))
+                return selector_issue(routed.issue(e), unit)
             except SystemExit as stop:
                 if not leaf.routed_refusal(stop, e):
                     raise
@@ -8013,8 +8179,10 @@ def main():
             findings = [f"plausibility checker failed: {error}"]
 
     plausible = not findings
-    if plausible and volatile_finding:
-        findings = [volatile_finding]
+    if plausible and not volatile_finding:
+        unit_finding = unit_compile_check(runner, args, ROOT, addr, src_rel, thumb, unit)
+    if plausible and (volatile_finding or unit_finding):
+        findings = [volatile_finding or unit_finding]
         plausible = False
     if not plausible:
         volatile_records = []
