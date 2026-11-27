@@ -649,9 +649,11 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
     (compile_object, in a workspace of its own): only a unit that still
     compiles shows that nothing reads the member, and that is the finding.
     plausible.py's own scan, one file at a time and only for literal bounds, is
-    the fast first check; this one is the compiler's.  `runner` may be a
-    factory, called only when a candidate needs a compile.  Raises RuntimeError
-    on a crash."""
+    the fast first check; this one is the compiler's.  translation_unit.goto_loops
+    then looks for a loop built from a goto with the unit's macros expanded; one
+    whose label line has no ROM-citing justification is a goto-loop suspect.
+    `runner` may be a factory, called only when a candidate needs a compile.
+    Raises RuntimeError on a crash."""
     import translation_unit
     status = re.search(r"agbcc exit (\d+)\s*$", output or "")
     if status is None or status.group(1) not in ("0", "1"):
@@ -670,6 +672,12 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
         findings.append(f"{file}:{line}: ERROR: zero-length-member: `{name}` is a zero-size member "
                         "(agbcc -pedantic) that nothing reads (the unit compiles without it), in a type "
                         "used only for stack objects")
+    for file, line, name in translation_unit.goto_loops(preprocessed):
+        with open(Path(root) / file, encoding="utf-8", errors="replace", newline="") as handle:
+            text = handle.read().replace("\r\n", "\n").replace("\r", "\n")
+        if not plausibility.inert_cited(text, line):
+            findings.append(f"{file}:{line}: SUSPECT: goto-loop: `{name}:` and its goto build a loop a do/while "
+                            "or for would express, in the preprocessed unit")
     return findings
 
 
