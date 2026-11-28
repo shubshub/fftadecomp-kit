@@ -552,8 +552,9 @@ def byte_offsets(text, name, count):
             break
         if re.fullmatch(r"[A-Za-z_.$][\w.$]*:", line):
             continue
-        if line.startswith(".word"):
-            offset += 4
+        data = vs.LITERAL_DATA.match(line)
+        if data:
+            offset += 4 * (1 if data[1] == "word" else len(data[2].split(",")))
             continue
         if line.startswith("."):
             found = re.fullmatch(r"\.align\s+([0-9]+)(?:\s*,\s*0)?", line)
