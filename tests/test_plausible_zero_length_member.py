@@ -828,6 +828,35 @@ class ScriptRealSelectorTests(unittest.TestCase):
         self.assertIn("verdict MATCH - byte identical", output)
 
 
+class RunnerWriteTests(unittest.TestCase):
+    """Runner.write_binary, which writes the checked unit and compile_object's rewritten unit, writes its bytes
+    exactly, the last one included, both directly and through the shell's standard input as it does under WSL"""
+
+    DATA = bytes(range(256)) * 600 + "é}".encode("utf-8")    # every byte value, over 128 KiB, no final newline
+
+    def written(self, runner, root):
+        path = root / "f.i"
+        runner.write_binary(str(path), self.DATA)
+        return path.read_bytes()
+
+    def test_the_bytes_are_written_exactly(self):
+        root = fixtures.scratch(self, "write_binary_")
+        runner = match.Runner(match.DEFAULT_CC, "Ubuntu", "", root=str(root))
+        self.assertIsNone(runner.wsl)
+        self.assertEqual(self.written(runner, root), self.DATA)
+
+    def test_the_bytes_are_written_exactly_through_standard_input(self):
+        # the WSL branch, on a POSIX shell: the stand-in for `wsl -e bash -lc` drops the `cd /mnt/c/...` that only
+        # WSL can resolve and runs the rest, so the bytes reach `cat` on standard input as they would under WSL
+        root = fixtures.scratch(self, "write_binary_")
+        runner = match.Runner(match.DEFAULT_CC, "Ubuntu", "", root=str(root))
+        runner.wsl = ["bash", "-c", 'eval "${0#*&& }"']
+        self.assertEqual(self.written(runner, root), self.DATA)
+        runner.wsl = ["bash", "-c", "cat > /dev/null; exit 3"]
+        with self.assertRaises(RuntimeError):
+            runner.write_binary(str(root / "g.i"), self.DATA)
+
+
 REPLAY = """import sys
 sys.path.insert(0, sys.argv[1])
 import match_evidence
