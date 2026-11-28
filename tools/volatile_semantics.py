@@ -1090,6 +1090,24 @@ def split_operands(text):
 POOL_OPERAND = re.compile(r"(\.L\w+)(?:\s*\+\s*(0|[1-9][0-9]*))?")
 
 
+# A line of literal words: `.word` holds one, as agbcc writes it; `.long` one or more,
+# comma-separated (agbcc writes a double constant as `.long high, low`).  Both are 32-bit words.
+LITERAL_DATA = re.compile(r"\.(word|long)\b(.*)")
+
+
+def literal_words(directive, text):
+    return [parse_word(text)] if directive == "word" else [parse_word(value) for value in text.split(",")]
+
+
+def falls_through(mnemonic, operands, far):
+    """Whether execution can go on from this instruction to the next line."""
+    if far or mnemonic in ("b", "bx"):
+        return False
+    if mnemonic == "pop" and operands and re.search(r"\bpc\b", operands[0].lower()):
+        return False
+    return not (mnemonic in ("mov", "add") and operands and operands[0].lower() == "pc")
+
+
 def parse_word(text):
     text = text.strip()
     if re.fullmatch(r"-?(?:0[xX][0-9A-Fa-f]+|[0-9]+)", text):
@@ -1126,8 +1144,13 @@ def parse_assembly(text):
     """({function name: (instructions, labels, pools)}, lines outside functions)
 
     instructions are (mnemonic, operands, text); labels (Labels) map a label
-    to the index of the next instruction; pools map a label to the `.word`
-    values from it to the next instruction or directive.
+    to the index of the next instruction; pools map a label to the literal
+    words (`.word`, `.long`) from it to the next instruction or directive.
+
+    Literal data is never executed: the parser drops it from the instruction
+    stream, so a block of it must start where no instruction falls through,
+    after an unconditional `b`, a `bx`, a `pop` of PC, a write of PC or a far
+    jump.  Data at the entry, or after any other instruction, refuses.
     """
     functions, outside, current, thumb_func, name = {}, [], None, False, None
     for raw in text.splitlines():
@@ -1143,6 +1166,7 @@ def parse_assembly(text):
                 if label[1] in functions:
                     raise SemanticError(f"function {label[1]} is defined twice")
                 name, thumb_func, pending, owners, aligned = label[1], False, [], [], False
+                falls = True                    # execution starts at the entry
                 current = functions[name] = ([], Labels(), {})
                 continue
             if line == ".thumb_func":
@@ -1158,7 +1182,10 @@ def parse_assembly(text):
             pending.append(label[1])
             labels[label[1]] = len(instructions)
             continue
-        if line.startswith(".word"):
+        data = LITERAL_DATA.match(line)
+        if data:
+            if falls:
+                raise SemanticError(f"literal data in the executable path: `{line}`")
             for owner in pending:
                 pools[owner] = []
                 if aligned:
@@ -1166,9 +1193,9 @@ def parse_assembly(text):
             owners, pending = owners + pending, []
             if not owners:
                 raise SemanticError("literal word without a label")
-            word = parse_word(line[len(".word"):])
-            for owner in owners:
-                pools[owner].append(word)
+            for word in literal_words(data[1], data[2]):
+                for owner in owners:
+                    pools[owner].append(word)
             continue
         aligned = re.fullmatch(r"\.align\s+2\s*,\s*0", line) is not None
         if line.startswith("."):
@@ -1179,7 +1206,9 @@ def parse_assembly(text):
         labels.code.update(pending)
         pending, owners = [], []
         mnemonic, _, operands = re.sub(r"\s+", " ", line).partition(" ")
-        if mnemonic.lower() == "bl" and comment.strip() == "far jump":
+        far = mnemonic.lower() == "bl" and comment.strip() == "far jump"
+        falls = falls_through(mnemonic.lower(), split_operands(operands), far)
+        if far:
             labels.far.add(len(instructions))
         instructions.append((mnemonic.lower(), split_operands(operands), line))
     if current is not None:
