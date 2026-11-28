@@ -112,6 +112,25 @@ class SharedFarDefaultTests(pool_tests.PoolFixture):
         with self.assertRaisesRegex(ValueError, 'owner switch excludes local BL control'):
             self.walk(f)
 
+    # The inputs of the three tests above, each with the policies it turns off. With the owner switch far
+    # jumps on, each is admitted: every same-owner BL is the far-jump rule's `bl .Ln`, and no path reads the
+    # continuation it leaves in LR.
+    FAR_JUMP_INPUTS = (
+        ('test_disabled_keeps_one_arm_only', SHARED, ('SHARED_FAR_DEFAULT',)),
+        ('test_bls_to_another_block_refuse: case to done', dict(guard=FAR, case1='movs r0, #1\nbl done'), ()),
+        ('test_bls_to_another_block_refuse: one shared, one elsewhere',
+         dict(guard=FAR, case1='movs r0, #1\nbl default', case0='mov r0, sp\nbl callee\nbl done'), ()),
+        ('test_bls_to_another_block_refuse: case to the default without the far guard',
+         dict(case1='movs r0, #1\nbl default'), ()),
+        ('test_the_far_guard_is_required_even_when_targets_agree',
+         dict(case1='movs r0, #1\nbl far', case0='mov r0, sp\nbl callee\nbl far', extra='far: movs r0, #2\nb done\n'),
+         ()),
+    )
+
+    test_the_far_jumps_take_these_inputs = far.FarDefaultTests.test_the_far_jumps_take_these_inputs
+    test_each_input_with_lr_read_at_a_target_still_refuses = \
+        far.FarDefaultTests.test_each_input_with_lr_read_at_a_target_still_refuses
+
     def test_a_shared_jump_cannot_return_through_its_own_lr(self):
         # Every shared BL loses LR: a `bx lr` in the shared target is no return.
         f = self.fixture(guard='bls dispatch\nbl far', case1='movs r0, #1\nbl far', extra='far: movs r0, #0\nbx lr\n')
@@ -208,6 +227,33 @@ class NativeSharedFarDefaultTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
             match.main()
         self.assertIn('owner-switch data-buffer proof: owner switch excludes local BL control', str(stop.exception.code))
+
+    def test_the_far_jumps_take_the_owner_with_the_shared_rule_off(self):
+        # The test above's input with the owner switch far jumps on: both far BLs to the shared tail are the
+        # far-jump rule's jumps, so the owner matches on the plain schema under that rule's lines, and its
+        # report replays only with that rule. The same shape with LR read at the target refuses
+        # (SharedFarDefaultTests.test_each_input_with_lr_read_at_a_target_still_refuses).
+        import shutil
+        import far_jump_profile as far_jump
+        root = Path(self.temporary.name) / 'far-jumps'
+        shutil.copytree(self.root, root)
+        with patch.object(owner_switch.SHARED_FAR_DEFAULT, 'enabled', False), \
+                patch.dict(os.environ, FFTA_ROM=str(root / 'baserom.bin')), \
+                patch.object(sys, 'argv', ['match.py', '--root', str(root), '0x08000200']), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(match.main(), 0)
+        self.assertIn('verdict MATCH - byte identical', output.getvalue())
+        report = (root / 'docs/match/08000200.md').read_text()
+        self.assertEqual(data_calls.verification(report), data_buffer.SCHEMA)
+        line, = [line for line in report.splitlines() if line.startswith(owner_switch.LINE)]
+        self.assertIn(owner_switch.FAR_JUMPS_RULE.format(schema=far_jump.SCHEMA, count=2), line)
+        self.assertNotIn('far default', line)
+        self.assertTrue(any(text.startswith(far_jump.LINE) for text in report.splitlines()))
+        with patch.dict(os.environ, FFTA_ROM=str(root / 'baserom.bin')), \
+                patch.object(owner_switch.SHARED_FAR_DEFAULT, 'enabled', False):
+            self.assertTrue(evidence.report_matches(report, root, data_calls.A))
+            with patch.object(owner_switch.FAR_JUMPS, 'enabled', False):
+                self.assertFalse(evidence.report_matches(report, root, data_calls.A))
 
     def test_a_tampered_line_fails(self):
         lines = self.report.splitlines()
