@@ -62,9 +62,9 @@ class SignedWideToDoubleTests(unittest.TestCase):
         report = (self.root / "docs/match/081428E4.md").read_text()
         self.assertIn(f"{END-START}/{END-START} bytes", report)
         self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, START))
-        self.assertFalse(profile.report_matches(report.replace("__muldf3", "__adddf3"), self.root, START))
+        self.assertFalse(profile.report_matches(report_fixtures.uncarried(report.replace("__muldf3", "__adddf3")), self.root, START))
         source.write_text("#define GLUE(a,b) a ## b\nextern double GLUE(__float,sidf)(int);\n" + SOURCE)
-        self.assertFalse(profile.report_matches(report, self.root, START))
+        self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, START))
         runner = match.Runner(match.DEFAULT_CC, root=self.root, timeout=120)
         with runner.workspace() as work:
             _, _, original = match.compile_object(runner, work, self.args, self.root, START, "src/081428E4.c")

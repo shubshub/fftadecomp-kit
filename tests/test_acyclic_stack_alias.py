@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
 import match_evidence
 import standing_premise
+import report_fixtures
 
 SOURCE = '''unsigned int func_08010000(unsigned int choose, unsigned int value)
 {
@@ -193,10 +194,10 @@ class CompilerAdmissionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'manifest differs'):
             owner.verify(data, self.A, result[6], result[3], result[4], result[5], wrong,
                          bindings=result[1]['bindings'], selector=owner.ACYCLIC_SELECTOR)
-        self.assertFalse(owner.report_matches(report.replace('"state_budget":4096',
-                                                              '"state_budget":4095'), self.root, self.A))
-        self.assertFalse(owner.report_matches(report.replace(owner.ACYCLIC_SCHEMA,
-                                                              owner.SCHEMA), self.root, self.A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report.replace('"state_budget":4096',
+                                                              '"state_budget":4095')), self.root, self.A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report.replace(owner.ACYCLIC_SCHEMA,
+                                                              owner.SCHEMA)), self.root, self.A))
         import status
         import rebuild
         self.assertEqual(rebuild.saved_profile_arguments(report, self.root, self.A),

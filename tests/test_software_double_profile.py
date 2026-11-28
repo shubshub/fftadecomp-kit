@@ -339,7 +339,7 @@ class SoftwareDoubleTests(unittest.TestCase):
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root / "src/08000000.c").write_text(source.replace("a * b", "a + b"))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_canonical_add_multiply_addresses_and_wrong_link_rejected(self):
         self.assertEqual(profile.OPERATIONS["__adddf3"], 0x08143080)

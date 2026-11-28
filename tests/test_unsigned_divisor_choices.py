@@ -241,7 +241,7 @@ class UnsignedDivisorChoicesTests(unittest.TestCase):
                         self.report(root, selector=profile.SELECTOR),
                         report + f'* function-address thunks: {profile.CHOICES_SELECTOR}\n',
                         report.replace('"divisor_choices":', '"extra":')):
-                self.assertFalse(thunks.report_matches(bad, root, A))
+                self.assertFalse(thunks.report_matches(report_fixtures.uncarried(bad), root, A))
             with patch.object(thunks, 'verify_source', side_effect=ValueError('fresh source differs')):
                 self.assertFalse(thunks.report_matches(report, root, A))
 

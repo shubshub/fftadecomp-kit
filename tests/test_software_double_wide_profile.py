@@ -71,10 +71,10 @@ class SoftwareDoubleWideTests(fixture.SoftwareDoubleTests):
         with opening,reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
             self.assertFalse(profile.report_matches(
-                report.replace('"__divdi3"]','"__muldi3"]'),self.root,BASE))
+                report_fixtures.uncarried(report.replace('"__divdi3"]','"__muldi3"]')),self.root,BASE))
             path=self.root/'src/08000000.c'
             path.write_text(SOURCE.replace('/ (left - right)','* (left - right)'))
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
 
     def test_bindings_require_the_explicit_software_double_profile(self):
         error=self.refused(SOURCE,lambda runner,workspace,original: match.link_calls(

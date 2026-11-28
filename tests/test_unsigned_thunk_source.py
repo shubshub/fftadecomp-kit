@@ -574,7 +574,7 @@ class UnsignedThunkSourceTests(unittest.TestCase):
             for number, bad in enumerate(tampered):
                 with self.subTest(number=number):
                     self.assertNotEqual(bad, report)
-                    self.assertFalse(thunks.report_matches(bad, root, A))
+                    self.assertFalse(thunks.report_matches(report_fixtures.uncarried(bad), root, A))
             with patch.object(thunks, 'verify_source', side_effect=ValueError('fresh C/ELF differs')):
                 self.assertFalse(thunks.report_matches(report, root, A))
 

@@ -85,10 +85,10 @@ class SoftwareDoubleTargetRemainderTests(division_fixture.SoftwareDoubleDivision
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             self.assertFalse(profile.report_matches(
-                report.replace(profile.summary(self.manifest), profile.SUMMARY), self.root, BASE))
+                report_fixtures.uncarried(report.replace(profile.summary(self.manifest), profile.SUMMARY)), self.root, BASE))
             source = self.root / 'src/08000000.c'
             source.write_text(SOURCE.replace('% denominator', '% 7'))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_old_bounded_policy_and_manifest_format_are_unchanged(self):
         self.fixture()

@@ -299,15 +299,15 @@ class KnownQueryDivisionCompilerTests(unittest.TestCase):
         self.assertTrue(owner.selected(report))
         self.assertTrue(owner.report_matches(report_fixtures.uncarried(report), self.root, A))
         # Every hostile replay changes a bound input or claimed observation.
-        self.assertFalse(owner.report_matches(report.replace('maximum_additional_stack_bytes":4',
-                                                             'maximum_additional_stack_bytes":8'), self.root, A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report.replace('maximum_additional_stack_bytes":4',
+                                                             'maximum_additional_stack_bytes":8')), self.root, A))
         source = self.root/'src/08010000.c'
         source.write_text(SOURCE+'\n')
-        self.assertFalse(owner.report_matches(report, self.root, A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report), self.root, A))
         source.write_text(SOURCE)
         path = self.root/'config/functions.json'
         path.write_bytes(self.mapping+b' ')
-        self.assertFalse(owner.report_matches(report, self.root, A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report), self.root, A))
         path.write_bytes(self.mapping)
         with self.assertRaises(ValueError):
             owner.original_bindings(self.original, A, self.rom, self.mapping, b'{}',
