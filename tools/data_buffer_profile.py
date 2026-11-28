@@ -120,7 +120,9 @@ def owner_switch_frame(proof, calls, function_relocations, instructions):
     owner with a fixed frame and at least one call (the shape match.py retries), with no stack address in a
     dead register at a call, no function literal and no summarised division runtime call.  A `_call_via_rN`
     thunk call stands only outside the division leaf retry, beside the owner switch's recorded call-via
-    provenance proof armed for its target (the owner switch frame thunks schema).
+    provenance proof armed for its target (the owner switch frame thunks schema).  The owner has one table
+    and no far jump: several tables and far jumps (owner_switch_buffer_profile.TABLES, FAR_JUMPS) are
+    admitted only beside an inspected buffer call.
     """
     import match
     import function_thunk_profile as thunk
@@ -131,6 +133,9 @@ def owner_switch_frame(proof, calls, function_relocations, instructions):
             owner.complete is not True or type(proof) is not match.BufferCallProof or proof.stack_arguments is not True or \
             not calls or not match.uses_stack_frame(instructions):
         raise ValueError("data-buffer evidence requires an inspected buffer call")
+    if len(owner.layouts()) != 1 or owner.far_jumps:
+        # The schema's reach is the one-table owner it was reviewed for; no report needs more.
+        raise ValueError("owner switch frame proof excludes several tables and far jumps")
     if proof.dead_registers is not None and proof.dead_registers.observed():
         # A call admitted because its callee overwrites a stack address in R0-R3 still received one.
         raise ValueError("owner switch frame proof excludes stack addresses passed in dead registers")

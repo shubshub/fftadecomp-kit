@@ -208,6 +208,30 @@ class AssembledTablesTests(unittest.TestCase):
         with patch.object(owner_switch.TABLES, "enabled", False):
             self.assertTablesRefused("owner switch requires one guarded table without scalar words")
 
+    def test_the_owner_switch_frame_schema_keeps_one_table(self):
+        # With no buffer call, data_buffer_profile.owner_switch_frame used to take a clean two-table owner.
+        # That schema keeps the one table it was reviewed for (test_owner_switch_frame admits it), so several
+        # tables need an inspected buffer call; the composed proof refuses at the same check.
+        import struct
+        f = self.fixture(body=caller(first="movs r0, #0\nmovs r1, #0\nbl callee")
+                         .replace("case1: ldr r3, [r4]\n", "case1: ldr r3, objword\nldr r3, [r3]\nstr r3, [r4]\n")
+                         .replace("case2: add r0, sp, #4\n", "case2: movs r0, #1\n")
+                         + ".balign 4, 0\nobjword: .word 0x02001000\n")
+        calls, words = self.linked(f)
+        proof = self.plain(f)
+        instructions = owner_switch.walk(proof, f["data"], A, calls, words)
+        self.assertFalse(proof.buffer_evidence())
+        self.assertEqual(len(proof.owner_switch.layouts()), 2)
+        self.assertTrue(match.uses_stack_frame(instructions))
+        frame = "owner switch frame proof excludes several tables and far jumps"
+        with self.assertRaisesRegex(ValueError, frame):
+            data_buffer.owner_switch_frame(proof, calls, {}, instructions)
+        offset = max(at for at in range(0, len(f["data"]) - 3, 4)
+                     if struct.unpack_from("<I", f["data"], at)[0] == 0x02001000)
+        with self.assertRaisesRegex(ValueError, frame):
+            data_buffer.prove(f["data"], A, f["rom"], f["mapping"], b'{"gObj": "0x02001000"}', calls,
+                              {offset: ("gObj", 0x02001000)}, None, index=f["index"], switch_relocations=words)
+
     def test_an_owner_without_a_table_still_refuses(self):
         straight = self.fixture(body="push {lr}\nsub sp, #8\nmov r0, sp\nbl callee\nadd sp, #8\npop {r1}\nbx r1")
         with self.assertRaisesRegex(ValueError, "owner switch requires one guarded table without scalar words"):
