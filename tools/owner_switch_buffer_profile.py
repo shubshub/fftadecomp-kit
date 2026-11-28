@@ -144,6 +144,39 @@ def require(condition, message):
         raise ValueError(message)
 
 
+# agbcc's far jumps beside the owner switch: the kit's X1 rule (far_jump_profile) on the owner's own walk.
+FAR_JUMPS_RULE = ('far jumps ({schema}) at {count} sites: each the canonical pair to an instruction of the owner '
+                  'graph that is no symbol start, walked by X1')
+
+
+class FarJumps:
+    """Same-owner BLs of the owner switch as X1 far jumps; False restores `owner switch excludes local BL control`."""
+    enabled = True
+
+
+FAR_JUMPS = FarJumps()
+
+
+def far_jumps(instructions, address, end, branches, calls, starts):
+    """{site: target} of the owner graph's same-owner BLs once each is X1's far-jump candidate.
+
+    branches are owner_graph_profile.graph's same-owner BL edges, instructions its decoded code
+    ranges (a table, pool or pointer word is never one).  Each site must be far_jump.target's
+    canonical pair with no call binding; each target an instruction of the owner graph and no mapped
+    symbol start.  The walk takes them through X1's own branch, which marks them and proves LR dead.
+    """
+    import far_jump_profile as far_jump
+    require(FAR_JUMPS.enabled and far_jump.POLICY.enabled and branches, 'owner switch excludes local BL control')
+    jumps = {}
+    for site, destination in sorted(branches.items()):
+        instruction = instructions.get(site)
+        require(instruction is not None and far_jump.target(instruction, address, end, calls) == destination and
+                destination in instructions, 'owner switch far jump requires the canonical pair to an owner instruction')
+        require(destination not in starts, f'owner switch far jump at 0x{site:08X} targets a symbol start')
+        jumps[site] = destination
+    return jumps
+
+
 def link_layout(relocations, table):
     """match.selected_switch_layout's last link-time fallback: the unique partition into 2..MAX_TABLES tables.
 
@@ -254,10 +287,19 @@ class OwnerSwitch:
         self.returns = frozenset(int(site, 16) for site in refinement['returns'])
         self.returns_end = bool(self.returns) and not any(edges[site] for site in self.returns)
         require(plain or not branches, 'owner switch excludes local BL control')
-        # The walk takes this arm as a jump; match.verify_leaf_instructions re-derives it.
-        # Several tables take no local BL at all.
-        require(not (several and branches), 'owner switch excludes local BL control')
-        self.branches = far_default(switches[0], address, branches)
+        # The walk takes the far default arm as a jump; match.verify_leaf_instructions re-derives it.
+        # Several tables, or any BL the far default rule refuses, take every same-owner BL as an X1
+        # far jump instead (far_jumps); the two are never mixed.
+        self.far_jumps = {}
+        try:
+            require(not (several and branches), 'owner switch excludes local BL control')
+            self.branches = far_default(switches[0], address, branches)
+        except ValueError:
+            if not FAR_JUMPS.enabled:
+                raise
+            self.branches = {}
+            self.far_jumps = far_jumps(instructions, address, address + len(data), branches, actual,
+                                       frozenset(int(row['rom'], 16) for row in proof.entries))
         require(dict(linked) == words and dict(calls) == actual,
                 'owner switch differs from its linked relocations')
         layout = {key: value for key, value in switches[0].items() if key != 'schema'}
@@ -296,6 +338,10 @@ class OwnerSwitch:
             target, = set(self.branches.values())
             self.record['shared_far_default'] = dict(policy=SHARED_FAR_DEFAULT_NAME, target=target,
                                                      sites=sorted(self.branches))
+        if self.far_jumps:
+            import far_jump_profile as far_jump
+            self.record['far_jumps'] = dict(policy=far_jump.SCHEMA, edges=[
+                [site - address, destination - address] for site, destination in sorted(self.far_jumps.items())])
         self.cursor = None
         from menu_local_cursor import OWNER, END, MenuCursor
         if plain and address == OWNER and address + len(data) == END:
@@ -340,6 +386,7 @@ class OwnerSwitch:
             arm = record['shared_far_default']
             detail += '; ' + SHARED_FAR_DEFAULT_RULE.format(
                 name=arm['policy'], target=arm['target'], sites=', '.join(f'0x{site:08X}' for site in arm['sites']))
+        detail += self.far_jumps_detail(record)
         lines = [f'{LINE}: `{POLICY}` 0x{record["address"]:08X}: dispatch at 0x{record["transfer"]:08X}, '
                  f'bound {record["switch"]["bound"]}, {len(record["successors"])} successors, '
                  f'table {record["table_words_sha256"][:16]}; {POINTER_RULE}{detail}']
@@ -349,6 +396,14 @@ class OwnerSwitch:
         if 'exit_scratch' in record:
             lines.extend(self.exit_scratch_lines(record['exit_scratch']))
         return lines
+
+    @staticmethod
+    def far_jumps_detail(record):
+        """The owner switch line's statement of its X1 far jumps; their edges are X1's own `* far jumps:` line."""
+        if 'far_jumps' not in record:
+            return ''
+        jumps = record['far_jumps']
+        return '; ' + FAR_JUMPS_RULE.format(schema=jumps['policy'], count=len(jumps['edges']))
 
     def tables_lines(self, record):
         """The several-table owner's line: each table as the single table states it."""
@@ -360,8 +415,9 @@ class OwnerSwitch:
             if 'pool_policy' in table['switch']:
                 text += ', ' + pool.RULE.format(words=table['switch']['interposed_words'])
             tables.append(text)
+        local = self.far_jumps_detail(record) or '; no local BL'
         lines = [f'{LINE}: `{TABLES_NAME}` 0x{record["address"]:08X}: {len(tables)} tables ('
-                 + '; '.join(tables) + f'); {TABLES_POINTER_RULE}; no local BL']
+                 + '; '.join(tables) + f'); {TABLES_POINTER_RULE}{local}']
         if 'thunks' in record:
             import owner_switch_thunk_profile as owner_thunks
             lines.extend(owner_thunks.lines(record['thunks']))

@@ -3039,6 +3039,31 @@ table behind its literal pool):
 `owner_switch_buffer_profile.TABLES.enabled = False` restores the link
 refusal.
 
+#### agbcc far jumps beside the owner switch
+
+agbcc emits `bl .Ln` to a label of its own function when a branch does not
+reach with a Thumb B. The kit's far-jump rule (`far_jump_profile`,
+`thumb-same-owner-far-jump-v1`) walks such a pair as a jump on default walks
+only, and the owner switch walk is not one, so an owner switch with same-owner
+BLs was refused (`owner switch excludes local BL control`) unless every one was
+its guard's far default arm. Now, when the far default rule refuses, the owner
+switch takes every same-owner BL of its authenticated owner graph as that
+rule's far jump (`owner_switch_buffer_profile.FAR_JUMPS`):
+
+* each site is the far-jump rule's candidate: the canonical unconditional pair,
+  a target strictly inside the owner, and no call binding;
+* each target is an instruction of the owner graph, so never a table, pool or
+  pointer word, and no mapped symbol start;
+* the walk takes exactly those sites through the far-jump rule's own branch
+  (each instruction marked, so every successor rule sees it), and the
+  far-jump rule proves that no path from a target reads LR before writing it;
+  every return is re-proved from the saved entry LR.
+
+A far default arm and far jumps never mix. The owner switch line names the
+far jumps, and the far-jump rule's own `* far jumps:` line states the edges.
+`owner_switch_buffer_profile.FAR_JUMPS.enabled = False` (or the far-jump
+rule's own policy) restores the refusal.
+
 ### Jump tables behind their dispatch's literal pool
 
 agbcc ends a jump-table dispatch with `mov pc, rN`, an unconditional transfer,

@@ -5910,6 +5910,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     cursor = None
     # The owner switch's own far default arm (owner_switch_buffer_profile.far_default).
     owner_switch_branches = {}
+    # The owner switch's X1 far jumps (owner_switch_buffer_profile.far_jumps), authenticated from its graph.
+    owner_switch_far_jumps = {}
     # A several-table owner switch: every table's layout and {transfer: successors}.
     switch_layouts, owner_switch_transfers = None, {}
     if switch_relocations is not None:
@@ -5920,6 +5922,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
         if owner_switch:
             cursor = buffer_proof.owner_switch.cursor
             owner_switch_branches = dict(buffer_proof.owner_switch.branches)
+            owner_switch_far_jumps = dict(buffer_proof.owner_switch.far_jumps)
         root_buffer_switch = owner_switch or root_switch_context(buffer_proof, data, address,
             validated_calls, switch_relocations, switch_data_relocations)
         if not thumb or buffer_proof is not None and not root_buffer_switch or call_resolver is not None:
@@ -6112,8 +6115,11 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                      addressed_signed_runtime.local_branches(addressed_signed_runtime_context)) and
                         len(operands) == 1 and operands[0].type == ARM_OP_IMM and
                         address <= operands[0].imm < end)
-        if not local_branch and calling and far_jump_walk and \
+        if not local_branch and calling and (far_jump_walk or current in owner_switch_far_jumps) and \
                 far_jump.target(instruction, address, end, calls) is not None:
+            if owner_switch_far_jumps and \
+                    far_jump.target(instruction, address, end, calls) != owner_switch_far_jumps.get(current):
+                raise ValueError("owner switch far jump differs from its authenticated owner graph")
             far_jumps.add(current)
             far_jump.mark(instruction)
             local_branch = True
@@ -6972,6 +6978,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
         # external BL; what is left is that no path reads the continuation a far jump left in LR.
         if set(local_branches) != far_jumps:
             raise ValueError("far jumps combine with no other local-branch context")
+        if owner_switch_far_jumps and local_branches != owner_switch_far_jumps:
+            raise ValueError("owner switch walk took far jumps other than its authenticated ones")
         far_jump.check_dead(instructions, edges, local_branches)
     elif local_branches:
         from local_long_branch_profile import prove_frame
