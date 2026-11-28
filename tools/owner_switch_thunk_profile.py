@@ -122,15 +122,17 @@ def link_admits(name, target, function_relocations, switch_thunks, function_thun
         not function_thunks and name in function_thunk.ALIASES and function_thunk.ALIASES[name] == target
 
 
-def link_retries(error, default_route, switch_relocations, switch_thunks):
+def link_retries(error, default_route, switch_relocations, switch_thunks, function_relocations):
     """match.py's default link: whether its strict link's thunk refusal is retried with frame_thunks.
 
-    Only the default route's own-table link outside the retry, refused for exactly LINK_EXCLUSION; the
-    retried link's owner must then reach the owner switch frame thunks schema, or main reports this
-    refusal first."""
+    Only the default route's own-table link outside the retry, with no function literal, refused for
+    exactly LINK_EXCLUSION; the retried link's owner must then reach the owner switch frame thunks schema,
+    or main reports this refusal first.  The strict link records every function literal before it reaches
+    the switch's targets, and link_admits refuses a thunk beside one, so such an owner keeps the strict
+    link's refusal as it was."""
     return THUNKS.enabled and OUTSIDE_RETRY.enabled and not _leaf().active() and default_route is True and \
-        bool(switch_relocations) and switch_thunks is None and type(error) is ValueError and \
-        str(error) == LINK_EXCLUSION
+        bool(switch_relocations) and switch_thunks is None and not function_relocations and \
+        type(error) is ValueError and str(error) == LINK_EXCLUSION
 
 
 def thunk_sites(calls):

@@ -2689,12 +2689,15 @@ outside it every external call is an ordinary or an inspected call, as the
 proof already models them.
 
 Only an explicit opt-in reaches it. `match.py`'s default link is strict as
-before. Only when that link refuses exactly a canonical thunk beside the
-owner's own table (`switch evidence excludes object, callback and runtime-thunk
-bindings`) does it link again with `owner_switch_thunks`, and the data-buffer
-proof that attempt drives passes `frame_thunks` to the owner switch walk. That
-attempt must end in the schema below. If it does not, the strict link's
-refusal is reported first, followed by why the attempt failed:
+before. Only when that link refuses a call-via target beside the owner's own
+table (`switch evidence excludes object, callback and runtime-thunk bindings`),
+outside the retry, with no function literal and no switch-thunk selector, does
+it link again with `owner_switch_thunks`. The data-buffer proof that attempt
+drives passes `frame_thunks` to the owner switch walk. The relinked link admits
+only a canonical thunk, so any other target refuses again. A function-literal
+owner is never relinked and keeps the strict refusal unchanged. The attempt must
+end in the schema below. If it does not, the strict link's refusal is reported
+first, followed by why the attempt failed:
 
 ```
 switch evidence excludes object, callback and runtime-thunk bindings; owner-switch frame thunks: ...
@@ -2718,9 +2721,10 @@ beside the owner switch thunks line and any per-site premise lines:
 An owner without a thunk call keeps `elf-symbol-thumb-data-owner-switch-frame-v1`
 and its report. Outside the retry, a buffer-call owner takes no thunk (`owner
 switch thunks outside the division leaf retry require the owner switch frame
-schema`). Replay recomputes the walk, the proof and both lines, so a report
-that drops the thunks line, moves a site or claims the thunk-free schema is
-refused. `owner_switch_thunk_profile.OUTSIDE_RETRY.enabled = False` restores
+schema`). Inside the retry the frame schema takes no thunk at all, because the
+retry's thunks follow its own rule. Replay recomputes the walk, the proof and
+both lines. It refuses a report that drops the thunks line, moves a site or
+claims the thunk-free schema, and a thunk-free report that claims this one. `owner_switch_thunk_profile.OUTSIDE_RETRY.enabled = False` restores
 the retry-only rule and every refusal above.
 
 ### Compiler `__modsi3` as a leaf call in the default buffer walk
