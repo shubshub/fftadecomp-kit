@@ -376,6 +376,20 @@ class CompiledBoundTests(unittest.TestCase):
         (finding,) = match.unit_findings(root, A)
         self.assertTrue(finding.startswith("include/zero.h:1: ERROR: zero-length-member: `end`"), finding)
 
+    def test_a_unit_larger_than_one_argument_is_judged(self):
+        # a unit is mostly shared headers: one of over 200 KB, more than Linux lets one argument carry (128 KiB),
+        # is written to the pedantic and the deletion compiles without a command line carrying it
+        bulk = "".join(f"extern int unknown_{index:05d};\n" for index in range(8000))
+        self.assertGreater(len(bulk), 200_000)
+        line = line_of(HEADER_ZL, "MEMBER")
+        findings = match.unit_findings(self.root("unsigned char end[HEADER_ZERO];", "#define HEADER_ZERO 0\n" + bulk),
+                                       A)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertTrue(findings[0].startswith(f"src/{A:08X}.c:{line}: ERROR: zero-length-member: `end`"), findings)
+        self.assertEqual(match.unit_findings(self.root("unsigned char end[1];", bulk), A), [])
+        root = self.root("unsigned char end[HEADER_ZERO];", "#define HEADER_ZERO 0\n" + bulk)
+        self.assertEqual(match.unit_check(root, A, None), findings[0])
+
     def test_the_census_probes_are_found(self):
         # rv-plaus's census probes: every one is a zero-size array to agbcc, and none is decided in the file
         line = line_of(HEADER_ZL, "MEMBER")
