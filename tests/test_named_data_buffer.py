@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match
 import match_evidence
+import report_fixtures
 import named_data_buffer_profile as buffers
 import owner_admission_profile as owner
 
@@ -117,7 +118,8 @@ class NativeTests(unittest.TestCase):
         cls.environment = patch.dict(os.environ,FFTA_ROM=str(cls.root/'baserom.bin'))
         cls.environment.start()
         cls.result = owner.build(cls.root,A,selector=buffers.SELECTOR)
-        cls.report = owner.render(A,cls.result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(A,cls.result),cls.root,A)
 
     @classmethod
     def tearDownClass(cls):
@@ -156,7 +158,7 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(match_evidence.report_matches(self.report,self.root,A))
         self.assertIn(hashlib.sha256(self.original).hexdigest(),self.report)
         changed = self.report.replace('"original_elf_sha256":"','"original_elf_sha256":"0')
-        self.assertFalse(match_evidence.report_matches(changed,self.root,A))
+        self.assertFalse(report_fixtures.replay(changed,self.root,A))
 
     def test_stale_source_and_objects_refused(self):
         for filename in ('src/08010000.c','config/data_symbols.json','symbols/functions.txt'):
@@ -164,7 +166,7 @@ class NativeTests(unittest.TestCase):
             original = path.read_bytes()
             try:
                 path.write_bytes(original+b'\n')
-                self.assertFalse(match_evidence.report_matches(self.report,self.root,A))
+                self.assertFalse(report_fixtures.replay(self.report,self.root,A))
             finally:
                 path.write_bytes(original)
 

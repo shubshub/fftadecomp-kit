@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
+import report_fixtures
 import movement_path_prefix as path
 import test_packed_transfer_task as native
 
@@ -18,7 +19,8 @@ class MovementPathTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_MOVEMENT_PATH_ROOT']).resolve()
         cls.result = owner.build(cls.root, path.OWNER, selector=path.named.MOVEMENT_PATH_SELECTOR)
         cls.body, cls.manifest, _, cls.mapping, cls.index, cls.objects, cls.rom, _, cls.elf = cls.result
-        cls.report = owner.render(path.OWNER, cls.result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(path.OWNER, cls.result), cls.root, path.OWNER)
 
     def test_canonical_report_and_closed_bindings(self):
         import match
@@ -26,7 +28,7 @@ class MovementPathTests(unittest.TestCase):
         self.assertEqual(self.body, self.rom[0x989AC:0x98A88])
         self.assertTrue(report_matches(self.report, self.root, path.OWNER))
         self.assertIn('"path_argument":5', self.report)
-        self.assertFalse(report_matches(self.report.replace('"path_argument":5', '"path_argument":4'),
+        self.assertFalse(report_fixtures.replay(self.report.replace('"path_argument":5', '"path_argument":4'),
                                         self.root, path.OWNER))
         image = match.elf_image(self.elf)
         roles, targets = owner.original_bindings(image, path.OWNER, self.rom, self.mapping, self.objects,

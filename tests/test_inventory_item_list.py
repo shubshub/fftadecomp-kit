@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import inventory_item_list as items
 import owner_admission_profile as admission
+import report_fixtures
 from match_evidence import report_matches
 
 SELECTOR = items.named.ITEM_LIST_SELECTOR
@@ -27,11 +28,11 @@ class InventoryItemListTests(unittest.TestCase):
         original, _ = admission.original_bindings(items.match.elf_image(self.elf), items.OWNER,
             self.rom, self.mapping, self.objects, selector=SELECTOR, index=self.index)
         self.assertEqual(original, items.bindings())
-        report = admission.render(items.OWNER, self.result)
+        report = report_fixtures.carried(admission.render(items.OWNER, self.result), self.root, items.OWNER)
         self.assertTrue(report_matches(report, self.root, items.OWNER))
         changed = report.replace('"maximum_rows":252', '"maximum_rows":256')
         self.assertNotEqual(changed, report)
-        self.assertFalse(report_matches(changed, self.root, items.OWNER))
+        self.assertFalse(report_fixtures.replay(changed, self.root, items.OWNER))
 
     def test_bindings_owner_and_index(self):
         def verify(body=self.body, mapping=self.mapping, index=self.index, bindings=None, address=items.OWNER):

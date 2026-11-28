@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import library_units as units
 import match
 from match_evidence import mapping_snapshot, report_matches
+import report_fixtures
 import unit_double_constructor as make
 
 
@@ -28,6 +29,8 @@ class ConstructorTests(unittest.TestCase):
         cls.mapping = mapping_snapshot(cls.root)
         cls.index = index_snapshot(cls.root)
         cls.body, cls.report = make.build(cls.root, make.ADDRESS)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, make.ADDRESS)
         tool = units.resolve(make.TOOLCHAIN)
         runner = match.Runner(tool['cc'], root=cls.root, timeout=120)
         args = argparse.Namespace(cc=tool['cc'], flags=tool['flags'], cpp=match.DEFAULT_CPP,

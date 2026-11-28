@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match
 import match_evidence
+import report_fixtures
 import owner_admission_profile as owner
 
 SOURCE = '''typedef unsigned int u32;
@@ -118,7 +119,9 @@ class NativeAdmissionTests(unittest.TestCase):
         cls.environment.start()
         cls.result = owner.build(cls.root, cls.A)
         cls.manifest = cls.result[1]
-        cls.report = owner.render(cls.A, cls.result)
+        # what the selector renders, and the saved report: match.py adds the standing frame premise line
+        cls.rendered = owner.render(cls.A, cls.result)
+        cls.report = report_fixtures.carried(cls.rendered, cls.root, cls.A)
         report = cls.root / 'docs/match/08010000.md'
         report.parent.mkdir(parents=True)
         report.write_text(cls.report)
@@ -155,24 +158,24 @@ class NativeAdmissionTests(unittest.TestCase):
         original = source.read_bytes()
         try:
             source.write_bytes(original+b'\n/* changed source identity */\n')
-            self.assertFalse(match_evidence.report_matches(self.report, self.root, self.A))
+            self.assertFalse(report_fixtures.replay(self.report, self.root, self.A))
         finally:
             source.write_bytes(original)
         header = self.root / 'include/added.h'
         try:
             header.write_text('typedef unsigned int changed_header;\n')
-            self.assertFalse(match_evidence.report_matches(self.report, self.root, self.A))
+            self.assertFalse(report_fixtures.replay(self.report, self.root, self.A))
         finally:
             header.unlink()
 
     def test_changed_report_fingerprint_refused(self):
-        self.assertFalse(owner.report_matches(self.report.replace('"fingerprint":"',
+        self.assertFalse(owner.report_matches(self.rendered.replace('"fingerprint":"',
                                                                  '"fingerprint":"0'), self.root, self.A))
 
     def test_trailing_or_duplicate_evidence_refused(self):
-        self.assertFalse(owner.report_matches(self.report+'extra\n', self.root, self.A))
-        evidence = next(line for line in self.report.splitlines() if line.startswith('* owner runtime evidence:'))
-        self.assertFalse(owner.report_matches(self.report+evidence+'\n', self.root, self.A))
+        self.assertFalse(owner.report_matches(self.rendered+'extra\n', self.root, self.A))
+        evidence = next(line for line in self.rendered.splitlines() if line.startswith('* owner runtime evidence:'))
+        self.assertFalse(owner.report_matches(self.rendered+evidence+'\n', self.root, self.A))
 
     def test_wrong_runtime_identity_refused(self):
         rom = bytearray(self.rom)
