@@ -64,8 +64,8 @@ import function_thunk_profile as function_thunk
 
 SCHEMA = 'owner-switch-call-via-provenance-v1'
 LINE = '* buffer owner switch thunks'
-RULE = ('no call-via register, and no argument register of a thunk call or of an inspected call, may hold a '
-        'dispatch table register or a post-BL link register of the owner, tracked through the owner\'s '
+RULE = ('no call-via register, and no register r0-r12 that a thunk target or an inspected callee can see, may '
+        'hold a dispatch table register or a post-BL link register of the owner, tracked through the owner\'s '
         'registers, and the owner stores none; the table pointer is read only by the dispatch')
 PREMISE_LINE = '* buffer owner switch thunks premise'
 PREMISE = ('an ordinary call: its results are unknown values, its memory effects are not modelled, and it uses '
