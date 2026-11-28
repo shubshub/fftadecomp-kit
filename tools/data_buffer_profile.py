@@ -18,10 +18,15 @@ Schemas for matcher paths that reach a buffer call with named data:
   only that schema's demand for an inspected buffer call is not made, and the
   report says so in its buffer-calls line.  Only the shape match.py retries
   qualifies: a fixed frame and at least one call.  An owner with a stack address
-  in a dead register at a call, a ``_call_via_rN`` thunk call or a function
-  literal refuses, and one with a summarised division runtime call keeps the
-  plain refusal (``OWNER_SWITCH_FRAME.enabled = False`` restores it for every
-  owner).
+  in a dead register at a call or a function literal refuses, and one with a
+  summarised division runtime call keeps the plain refusal
+  (``OWNER_SWITCH_FRAME.enabled = False`` restores it for every owner).
+* ``elf-symbol-thumb-data-owner-switch-frame-thunks-v1``: the same walk with
+  canonical ``_call_via_rN`` thunk calls, taken only beside the owner switch's
+  recorded call-via provenance proof, armed for each thunk's own target
+  (``owner_switch_thunk_profile``, armed outside the division leaf retry by
+  ``OUTSIDE_RETRY``).  Any other thunk call refuses, and outside the retry a
+  buffer-call owner takes no thunk.
 
 Both require typed provenance for every reached RAM or ROM address-domain
 literal word, as the complete-owner selectors do; untyped words in the fixed
@@ -48,7 +53,10 @@ SCHEMA = "elf-symbol-thumb-data-buffer-calls-v1"
 FUNCTION_SCHEMA = "elf-symbol-thumb-function-data-buffer-calls-v1"
 MENU_LIST_SCHEMA = "elf-symbol-thumb-menu-list-long-branches-v1"
 OWNER_SWITCH_FRAME_SCHEMA = "elf-symbol-thumb-data-owner-switch-frame-v1"
-SCHEMAS = (SCHEMA, FUNCTION_SCHEMA, MENU_LIST_SCHEMA, OWNER_SWITCH_FRAME_SCHEMA)
+# The same walk with canonical call-via thunk calls, under the owner switch's recorded call-via provenance.
+OWNER_SWITCH_FRAME_THUNKS_SCHEMA = "elf-symbol-thumb-data-owner-switch-frame-thunks-v1"
+FRAME_SCHEMAS = (OWNER_SWITCH_FRAME_SCHEMA, OWNER_SWITCH_FRAME_THUNKS_SCHEMA)
+SCHEMAS = (SCHEMA, FUNCTION_SCHEMA, MENU_LIST_SCHEMA) + FRAME_SCHEMAS
 PREMISE = "premise, not checked: named objects do not overlap any live stack"
 SUMMARIES = {
     SCHEMA: "typed ABS32 object literals beside the ROM-checked version-2 buffer proof; "
@@ -60,6 +68,10 @@ SUMMARIES = {
     OWNER_SWITCH_FRAME_SCHEMA: "typed ABS32 object literals beside the version-2 walk of the owner's "
                                "authenticated guarded switch, with no buffer call, call-via thunk or function "
                                "literal; every reached RAM/ROM address word typed; " + PREMISE,
+    OWNER_SWITCH_FRAME_THUNKS_SCHEMA: "typed ABS32 object literals beside the version-2 walk of the owner's "
+                                      "authenticated guarded switch, with no buffer call or function literal and "
+                                      "its canonical call-via thunk calls under the owner switch's recorded call-via "
+                                      "provenance proof; every reached RAM/ROM address word typed; " + PREMISE,
 }
 MARKER = "* data buffer"
 CALLS_FIELD = "* data buffer calls: "
@@ -97,7 +109,7 @@ OWNER_SWITCH_HARDWARE = OwnerSwitchHardware()
 
 
 def calls_field(schema):
-    return FRAME_FIELD if schema == OWNER_SWITCH_FRAME_SCHEMA else CALLS_FIELD
+    return FRAME_FIELD if schema in FRAME_SCHEMAS else CALLS_FIELD
 
 
 def owner_switch_frame(proof, calls, function_relocations, instructions):
@@ -125,8 +137,13 @@ def owner_switch_frame(proof, calls, function_relocations, instructions):
         # A summarised division runtime site counts as the inspected call only under that leaf's own
         # evidence rule (signed_remainder_leaf_profile); this schema never stands in for it.
         raise ValueError("data-buffer evidence requires an inspected buffer call")
-    # Every `_call_via_rN` entry, in any ROM mirror, lies in the reserved thunk range.
-    if function_relocations or any(thunk.reserved(target) for target in calls.values()):
+    # Every `_call_via_rN` entry, in any ROM mirror, lies in the reserved thunk range.  A thunk call stands
+    # only beside the owner switch's recorded call-via provenance proof, armed for its own target
+    # (owner_switch_thunk_profile): no register a thunk target can see may hold a code address of the owner.
+    import owner_switch_thunk_profile as owner_thunks
+    thunks = [target for target in calls.values() if thunk.reserved(target)]
+    if function_relocations or thunks and (owner_thunks.table_pointer(proof) is None or
+                                           not all(owner_thunks.armed(proof, target) for target in thunks)):
         raise ValueError("owner switch frame proof excludes call-via thunks and function literals")
     return True
 
@@ -210,7 +227,7 @@ def numeric_hardware(data, address, mapping, instructions, calls, words, remaini
 
 def prove(data, address, rom, mapping, objects, calls, data_relocations, function_relocations=None, *,
           index=None, switch_relocations=None, dma_fills=None, premises=None, store_bound_premises=False,
-          fresh_blocks=None, readonly_initializer=None):
+          fresh_blocks=None, readonly_initializer=None, frame_thunks=False):
     """The composed proof for linked bytes; returns (instructions, buffer proof, schema, manifest).
 
     calls maps each BL site to its target, data_relocations each typed object word
@@ -231,6 +248,8 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     False, the default, leaves that rule off for callers that do not pass the file.
     readonly_initializer, the link's readonly_initializer_profile binding, types the owner's literal
     words that address the bound `.rodata` initialiser; the manifest records it.
+    frame_thunks, the owner switch frame thunks schema's opt-in (match.py's retried default link and
+    that schema's replay), arms the owner switch's call-via provenance outside the division leaf retry.
     """
     import closure_slot_profile as closure
     import match
@@ -304,7 +323,7 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     if switch_relocations:
         # The owner's own jump table; only the plain proof takes it (owner_switch_buffer_profile).
         import owner_switch_buffer_profile as owner_switch
-        instructions = owner_switch.walk(proof, data, address, calls, switch_relocations)
+        instructions = owner_switch.walk(proof, data, address, calls, switch_relocations, frame_thunks)
     elif schema == FUNCTION_SCHEMA:
         walk = lambda candidate: match.verify_leaf_instructions(
             data, address, True, calls, buffer_proof=candidate, menu_list_frame=frame)
@@ -346,10 +365,16 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
                 # The caller keeps this recorder: either retry's walk starts it afresh.
                 reset = (lambda: dma_fills.__init__(dma_fills.rom, dma_fills.premises)) if dma_fills is not None else None
                 instructions, proof = closure.retry(error, run, rebuild, data, address, premises, reset=reset)
+    import owner_switch_thunk_profile as owner_thunks
     if not proof.buffer_evidence():
-        # Only the plain proof's owner switch walk, with no thunk or function literal, goes on without one.
+        # Only the plain proof's owner switch walk, with no function literal and with any thunk call under
+        # its recorded call-via provenance, goes on without one.
         owner_switch_frame(proof, calls, function_relocations, instructions)
-        schema = OWNER_SWITCH_FRAME_SCHEMA
+        schema = OWNER_SWITCH_FRAME_THUNKS_SCHEMA if any(thunk.reserved(target) for target in calls.values()) \
+            else OWNER_SWITCH_FRAME_SCHEMA
+    elif owner_thunks.table_pointer(proof) is not None and not match.remainder_leaf.active():
+        # Outside the division leaf retry the call-via provenance stands beside the frame schema only.
+        raise ValueError("owner switch thunks outside the division leaf retry require the owner switch frame schema")
     match.verify_data_literals(instructions, address, literals)
     thunk.verify_literal_bindings(data, address, instructions, calls, mapping, function_relocations)
     if any(thunk.reserved(target) for target in calls.values()):
@@ -405,8 +430,10 @@ def selected(report):
         f"* verification: `{schema}`" in (line.strip() for line in lines) for schema in SCHEMAS)
 
 
-def verify_source(root, address, data, rom, mapping, objects, source_digest, dma_fills=None):
-    """Recompile and relink the captured source, then rerun the composed proof."""
+def verify_source(root, address, data, rom, mapping, objects, source_digest, dma_fills=None, frame_thunks=False):
+    """Recompile and relink the captured source, then rerun the composed proof.
+
+    frame_thunks: the report states the owner switch frame thunks schema, so the link and proof opt in."""
     from match import (DEFAULT_CC, DEFAULT_CPP, DEFAULT_AS, DEFAULT_OBJCOPY, DEFAULT_LD, DEFAULT_FLAGS,
                        DEFAULT_WSL_PATH, Runner, compile_object, link_calls, _run_replay_process,
                        plausibility_result)
@@ -450,7 +477,7 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                 got, calls, literals = link_calls(runner, workspace, args, original, address, mapping,
                                                   len(rom), rom, objects, functions, switches,
                                                   allow_switch_data=True, function_literal_thunks=True,
-                                                  readonly_initializer=binding)
+                                                  readonly_initializer=binding, owner_switch_thunks=frame_thunks)
             if got != data:
                 raise ValueError("data-buffer fresh complete bytes differ")
             import default_stack_index_profile as default_index
@@ -460,7 +487,8 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                            switch_relocations=switches, dma_fills=dma_fills,
                            premises=default_index.snapshot(root),
                            store_bound_premises=store_bound.snapshot(root),
-                           fresh_blocks=fresh_block.snapshot(root), readonly_initializer=binding or None)
+                           fresh_blocks=fresh_block.snapshot(root), readonly_initializer=binding or None,
+                           frame_thunks=frame_thunks)
             checker = Path(__file__).with_name("plausible.py")
             checked = _run_replay_process([sys.executable, str(checker), "--quiet", "--addr",
                                            f"0x{address:08X}", "--json"] +
@@ -568,7 +596,7 @@ def report_matches(report, root, address):
                 quoted("* mapping SHA-256: ") != mapping_fingerprint(functions) or \
                 quoted("* data symbols SHA-256: ") != mapping_fingerprint(objects) or \
                 single("* control flow: ") not in (CALL_SUMMARY, "closed leaf CFG") or \
-                single("* buffer calls: ") != (NO_BUFFER_CALLS if schema == OWNER_SWITCH_FRAME_SCHEMA
+                single("* buffer calls: ") != (NO_BUFFER_CALLS if schema in FRAME_SCHEMAS
                                                else STACK_BUFFER_SUMMARY) or \
                 single(calls_field(schema)) != SUMMARIES[schema] or \
                 quoted("* compiler: ") != f"{DEFAULT_CC} {DEFAULT_FLAGS}" or \
@@ -594,7 +622,8 @@ def report_matches(report, root, address):
         fills = dma_fill.Fills(rom, dma_fill_premise.snapshot(root)) if dma_lines else None
         from callee_saved_watch import LINE_PREFIX, premise_lines
         instructions, proof, proved_schema, proved = verify_source(
-            root, address, data, rom, functions, objects, source_digest, fills)
+            root, address, data, rom, functions, objects, source_digest, fills,
+            frame_thunks=schema == OWNER_SWITCH_FRAME_THUNKS_SCHEMA)
         if fills is not None:
             dma_fill.check_report(fills, lines)
         framed = uses_stack_frame(instructions)

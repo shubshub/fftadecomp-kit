@@ -299,10 +299,12 @@ def retries(manifest, args, calls, data_relocations, function_relocations, thumb
         set(manifest) <= PLAIN_FIELDS and 'preload' not in manifest['switch']
 
 
-def walk(proof, data, address, calls, linked):
+def walk(proof, data, address, calls, linked, frame_thunks=False):
     """Bind the owner's switch to proof and run the unchanged plain walk over it.
 
-    calls and linked are the linked object's direct calls and switch relocations.
+    calls and linked are the linked object's direct calls and switch relocations.  frame_thunks, the
+    owner switch frame schema's opt-in (data_buffer_profile), arms the call-via provenance proof outside
+    the division leaf retry (owner_switch_thunk_profile.arm).
     """
     import match
     owner = OwnerSwitch(proof, data, address, calls, linked)
@@ -319,7 +321,7 @@ def walk(proof, data, address, calls, linked):
     # Canonical call-via thunks in the division leaf retry (owner_switch_thunk_profile): armed here,
     # admitted by the walk, proved over the owner graph after it.
     import owner_switch_thunk_profile as owner_thunks
-    owner_thunks.arm(owner, proof, calls)
+    owner_thunks.arm(owner, proof, calls, frame_thunks)
     instructions = match.verify_leaf_instructions(data, address, True, calls, buffer_proof=proof,
                                                   switch_relocations=words)
     require({item.address for item in instructions} == owner.instructions,

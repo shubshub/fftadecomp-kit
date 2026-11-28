@@ -2647,9 +2647,10 @@ Such an owner is now admitted under its own schema,
 * no call received a stack address in a dead register (`owner switch frame
   proof excludes stack addresses passed in dead registers`): the dead-register
   rule admits such a call uninspected, but it did receive one;
-* the owner has no `_call_via_rN` thunk call and no function literal (`owner
-  switch frame proof excludes call-via thunks and function literals`), so no
-  call-via register can carry the table pointer or a table word;
+* the owner has no function literal, and no `_call_via_rN` thunk call except
+  under the owner switch's recorded call-via provenance (below; otherwise
+  `owner switch frame proof excludes call-via thunks and function literals`),
+  so no call-via register can carry the table pointer or a table word;
 * no call is a summarised division runtime site: that site counts as the
   inspected call only under the division leaf's own rule, and refuses here as
   before.
@@ -2666,6 +2667,61 @@ Replay recomputes the walk, so a report that states either line for an owner
 with a buffer call, or the buffer summary for one without, is refused. The
 schema adds no premise. Any other proof with no buffer call keeps the refusal,
 and `data_buffer_profile.OWNER_SWITCH_FRAME.enabled = False` restores it.
+
+#### Call-via thunks beside the owner switch frame schema
+
+The frame schema refused every `_call_via_rN` thunk call, and the link refused
+one beside the owner's table before any walk (`switch evidence excludes object,
+callback and runtime-thunk bindings`). The owner switch thunk proof
+(`owner_switch_thunk_profile`, "Call-via thunks beside the retry's owner
+switch" below) closes what that refusal guards. Over the authenticated owner
+graph it shows that no register a thunk target or an inspected callee can see
+holds a dispatch register or a post-BL link register of the owner, that the
+owner stores none, and that only the dispatch reads the table pointer. Every
+other call holding such a register is closed by the dead-register proof or
+gets its own premise line.
+
+That proof was armed only inside the division leaf retry. Outside the retry it
+is now armed for the default plain proof, which summarises no runtime: a proof
+that summarises runtimes belongs to the retry and stays unarmed. Nothing in the
+analysis depends on the retry. The retry only adds summarised runtimes, and
+outside it every external call is an ordinary or an inspected call, as the
+proof already models them.
+
+Only an explicit opt-in reaches it. `match.py`'s default link is strict as
+before. Only when that link refuses exactly a canonical thunk beside the
+owner's own table (`switch evidence excludes object, callback and runtime-thunk
+bindings`) does it link again with `owner_switch_thunks`, and the data-buffer
+proof that attempt drives passes `frame_thunks` to the owner switch walk. That
+attempt must end in the schema below. If it does not, the strict link's
+refusal is reported first, followed by why the attempt failed:
+
+```
+switch evidence excludes object, callback and runtime-thunk bindings; owner-switch frame thunks: ...
+```
+
+The schema's replay opts in the same way. Every other link, selector and walk
+(`call_bindings`, `owner_switch_buffer_profile.walk` without the opt-in) keeps
+its refusal.
+
+The frame schema takes a thunk call only when that proof is recorded in the
+owner switch record and armed for the thunk's own target. Such an owner is
+admitted under its own schema,
+`elf-symbol-thumb-data-owner-switch-frame-thunks-v1`
+(`data_buffer_profile.OWNER_SWITCH_FRAME_THUNKS_SCHEMA`), whose field says so,
+beside the owner switch thunks line and any per-site premise lines:
+
+```
+* data owner switch frame: typed ABS32 object literals beside the version-2 walk of the owner's authenticated guarded switch, with no buffer call or function literal and its canonical call-via thunk calls under the owner switch's recorded call-via provenance proof; every reached RAM/ROM address word typed; premise, not checked: named objects do not overlap any live stack
+```
+
+An owner without a thunk call keeps `elf-symbol-thumb-data-owner-switch-frame-v1`
+and its report. Outside the retry, a buffer-call owner takes no thunk (`owner
+switch thunks outside the division leaf retry require the owner switch frame
+schema`). Replay recomputes the walk, the proof and both lines, so a report
+that drops the thunks line, moves a site or claims the thunk-free schema is
+refused. `owner_switch_thunk_profile.OUTSIDE_RETRY.enabled = False` restores
+the retry-only rule and every refusal above.
 
 ### Compiler `__modsi3` as a leaf call in the default buffer walk
 
