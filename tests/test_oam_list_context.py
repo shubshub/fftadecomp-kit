@@ -186,10 +186,11 @@ class ListContextTests(unittest.TestCase):
             oam.check_indices(mapping, changed, self.objects)
         with self.assertRaises(ValueError):
             oam.check_indices(mapping, index, dict(self.objects, data_03002F60=0x03003168))
-        # This partial fixture lacks the whole-game library samples. Capture
-        # the production collector's individual native decisions for these owners.
+        # A root of just these owners lacks the whole-game library samples. Capture
+        # the production collector's individual native decisions for them.
         results = {}
-        status.collect(self.root, True, quiet=True, jobs=2, _publication_results=results)
+        status.collect(report_fixtures.status_root(self, self.root, oam.MEMBERS), True, quiet=True,
+                       jobs=2, _publication_results=results)
         for address, end in zip(oam.MEMBERS, (*oam.MEMBERS[1:], oam.END)):
             count, length, failures, verified = results[oam.source(address)]
             self.assertEqual(
