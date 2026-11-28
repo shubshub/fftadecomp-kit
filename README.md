@@ -5992,13 +5992,15 @@ ROM. Otherwise both listings are counted per mnemonic, operands ignored
 (register numbers, stack offsets and label numbers move with the allocation).
 The original must have more loads (literal-pool loads `ldr rN, .Ln` and
 loads based on sp, which are spill reloads and stack arguments, not counted),
-more compares or tests (`cmp`, `cmn`, `tst`, `and`), or a frame only the
-test explains: the collapsed form pushes no lr, and the original's frame saves
-lr alone (agbcc gives a leaf whose test branch it later removes a lone
-`push {lr}`) or serves a call the collapsed form lacks. A frame that also saves
-callee-saved registers can come from the pressure of keeping the condition
-live, so it never counts on its own. A difference in register allocation alone
-refuses. Each report
+more compares or tests (`cmp`, `cmn`, `tst`, `and`), a call only the
+condition makes (a `bl` to a symbol, such as the `bl __divsi3` of `if (a / b)`,
+recorded as `call`), or a frame only the test explains (`frame`): the collapsed
+function pushes no lr, and the original's saves lr alone (agbcc gives a leaf
+whose test branch it later removes a lone `push {lr}`), with no extra call and
+no extra far branch (`bl .Ln`, which could give the frame through code size
+alone). A frame that also saves callee-saved registers can come from the
+pressure of keeping the condition live, so it never counts on its own. A
+difference in register allocation alone refuses. Each report
 of such a source prints one `* inert test trace: ...` record per test: what
 it keeps, both sizes, and every instruction that differs. The record follows
 the `* source plausibility: plausible` line and any allowlisted volatile

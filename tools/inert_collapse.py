@@ -12,9 +12,9 @@ classifies what the original keeps that the collapsed form does not:
   original must have more loads (`ldr`, `ldrh`, `ldrb`, `ldrsh`, `ldrsb`, not
   counting `ldr rN, .Ln` literal-pool loads or loads based on sp, which are
   spill reloads and stack arguments), more compares or tests (`cmp`,
-  `cmn`, `tst`, `and`), or a frame only the test explains (frame: the
-  collapsed listing pushes no lr, and the original's frame saves lr alone or
-  serves a call the collapsed listing lacks).
+  `cmn`, `tst`, `and`), a call only the condition makes (call), or a frame only
+  the test explains (frame: the collapsed function pushes no lr, and the
+  original's frame saves lr alone, with no extra call or far branch).
   Operands carry register numbers, stack offsets and label numbers, which move
   with the allocation, so they never count.  A difference in register
   allocation alone is refused.
@@ -39,6 +39,7 @@ POOL_LOAD = re.compile(r"^ldr\s+\S+\s*,\s*(?:\.L\w*|=)")
 STACK_LOAD = re.compile(r"^ldr\w*\s+\w+\s*,\s*\[sp\b")
 # a call: a bl to a symbol (a bl to a local label is a far branch, not a call)
 CALL = re.compile(r"^bl\s+(?!\.L)\S")
+FAR_BRANCH = re.compile(r"^bl\s+\.L")
 LR_PUSH = re.compile(r"^push\s*\{[^}]*\blr\b")
 LONE_LR_PUSH = re.compile(r"^push\s*\{\s*lr\s*\}$")
 REGISTER = re.compile(r"\b(?:r(?:1[0-2]|[0-9])|sl|fp|ip|sb)\b")
@@ -135,34 +136,43 @@ def counts(listing):
     return loads, tests
 
 
+def called(original, collapsed):
+    """does a function of the original listing make more calls (a bl to a symbol) than in the collapsed one: a
+    call only the condition makes, such as the `bl __divsi3` of `if (a / b)`?"""
+    mine, theirs = functions(original), functions(collapsed)
+    calls = lambda listing: sum(1 for instruction in listing if CALL.match(instruction))
+    return any(calls(mine[name]) > calls(theirs[name]) for name in mine.keys() & theirs.keys())
+
+
 def frame(original, collapsed):
     """does a function of the original listing keep a frame that only the test explains (framed, per function)?
 
-    The collapsed listing must push no lr at all (a frameless leaf), and the original's frame must either
-    save lr alone or serve a call the collapsed listing lacks.  agbcc gives a leaf whose test branch it
-    later removes a lone `push {lr}` (every probe of a frameless leaf shows it: the frame is laid out while
-    the branch exists), and a call in the condition needs a frame of its own.  A frame that also saves
-    callee-saved registers can come from the register pressure of keeping the condition live, so on its
-    own it never counts; nor does any frame difference when both listings have one."""
+    The collapsed function must push no lr at all (a frameless leaf), and the original's must save lr alone.
+    agbcc gives a leaf whose test branch it later removes a lone `push {lr}` (every probe of a frameless leaf
+    shows it: the frame is laid out while the branch exists).  A frame that also saves callee-saved registers
+    can come from the register pressure of keeping the condition live, and a frame for a call is the call's
+    (called), so neither counts here; nor does a frame when the original has more far branches (`bl .Ln`,
+    which use lr) than the collapsed form, since code size alone could then give it; nor any frame difference
+    when both listings have one."""
     mine, theirs = functions(original), functions(collapsed)
     return any(framed(mine[name], theirs[name]) for name in mine.keys() & theirs.keys())
 
 
 def framed(original, collapsed):
     """frame() for one function's instructions in each listing"""
-    pushes = [instruction for instruction in original if LR_PUSH.match(instruction)]
-    if not pushes or any(LR_PUSH.match(instruction) for instruction in collapsed):
+    count = lambda pattern, listing: sum(1 for instruction in listing if pattern.match(instruction))
+    if not count(LR_PUSH, original) or count(LR_PUSH, collapsed) or count(CALL, original) > count(CALL, collapsed) \
+            or count(FAR_BRANCH, original) > count(FAR_BRANCH, collapsed):
         return False
-    calls = lambda listing: sum(1 for instruction in listing if CALL.match(instruction))
-    return any(LONE_LR_PUSH.match(instruction) for instruction in pushes) or calls(original) > calls(collapsed)
+    return count(LONE_LR_PUSH, original) > 0
 
 
 def trace(original, collapsed):
     """(kinds, extra, missing): what the original listing keeps that the collapsed one does not.
 
     kinds compares per-mnemonic counts, operands ignored: load (more loads that
-    are neither literal-pool nor sp-based), test (more cmp, cmn, tst or and) and
-    frame (see frame()).
+    are neither literal-pool nor sp-based) and test (more cmp, cmn, tst or and);
+    then call (called()) and frame (frame()).
     extra and missing are the instructions whose normalised forms the other
     listing lacks, in listing order and with label numbers dropped, for the
     record: they show the reviewer what differs, and never decide."""
@@ -183,6 +193,8 @@ def trace(original, collapsed):
 
     extra, missing = pick(first, over), pick(second, under)
     kinds = [kind for kind, mine, theirs in zip(("load", "test"), counts(first), counts(second)) if mine > theirs]
+    if called(original, collapsed):
+        kinds.append("call")
     if frame(original, collapsed):
         kinds.append("frame")
     return kinds, extra, missing
