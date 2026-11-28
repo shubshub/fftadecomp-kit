@@ -37,7 +37,8 @@ ROM_END = function_thunk.END
 THUNK_SETS = "".join(f".thumb_set via{register}, 0x{function_thunk.START + 4 * register | 1:08X}\n"
                      for register in range(15))
 # A clean thunk call: the register comes from memory through the caller's own pointer (r4).
-CLEAN = "ldr r3, [r4]\nbl via3"
+# The dispatch leaves the case address in r0 and the table base in r1: a clean thunk call clears both.
+CLEAN = "movs r0, #0\nmovs r1, #0\nldr r3, [r4]\nbl via3"
 
 
 def tools_present():
@@ -53,9 +54,10 @@ class AssembledProvenanceTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
 
-    def fixture(self, *, case0="mov r0, sp\nbl callee", case1=CLEAN, case2="add r0, sp, #4\nbl callee",
+    def fixture(self, *, case0="mov r0, sp\nmovs r1, #0\nbl callee", case1=CLEAN,
+                case2="add r0, sp, #4\nmovs r1, #0\nbl callee",
                 prologue="push {r4, lr}\nsub sp, #8\nadds r4, r1, #0\n",
-                epilogue="add sp, #8\npop {r4}\npop {r1}\nbx r1\n", body=None):
+                epilogue="add sp, #8\npop {r4}\npop {r1}\nbx r1\n", body=None, callee=CALLEE, child="bx lr"):
         """caller(index, out): test_owner_switch_buffers' three-entry guarded table, thunks indexed."""
         caller = (prologue + "cmp r0, #2\nbhi default\n"
                   "dispatch: lsls r0, r0, #2\nldr r1, pointer\nadds r0, r0, r1\nldr r0, [r0]\nmov pc, r0\n"
@@ -68,8 +70,8 @@ class AssembledProvenanceTests(unittest.TestCase):
         assembly.write_text(".syntax unified\n.arch armv4t\n.thumb\n.text\n" + THUNK_SETS +
                             ".global caller, caller_end, callee, callee_end, child, child_end\n"
                             f"caller:\n{caller}\ncaller_end:\n.org 0x100\n"
-                            f"callee:\n{CALLEE}\ncallee_end:\n.org 0x200\n"
-                            "child:\nbx lr\nchild_end:\n")
+                            f"callee:\n{callee}\ncallee_end:\n.org 0x200\n"
+                            f"child:\n{child}\nchild_end:\n")
         for command in (
                 [match.DEFAULT_AS, "-mthumb-interwork", str(assembly), "-o", str(self.root / "f.o")],
                 [match.DEFAULT_LD, f"-Ttext=0x{A:08X}", "-e", "caller", str(self.root / "f.o"),
@@ -131,7 +133,9 @@ class AssembledProvenanceTests(unittest.TestCase):
         proof = self.walk(f)
         record = proof.owner_switch.evidence()
         site = next(site for site, target in self.linked(f)[0].items() if target == function_thunk.START + 12)
-        self.assertEqual(record["thunks"], dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]]))
+        self.assertEqual(record["thunks"], dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]], closed=[],
+                                                premises=[]))
+        self.assertEqual(len(proof.loop_replay_lines()), 2)
         lines = proof.loop_replay_lines()
         self.assertEqual(lines[1], f"{owner_thunks.LINE}: `{owner_thunks.SCHEMA}` call-via at 0x{site:08X} (r3): "
                                    f"{owner_thunks.RULE}")
@@ -139,11 +143,11 @@ class AssembledProvenanceTests(unittest.TestCase):
 
     def test_clean_flows_are_admitted(self):
         for name, case in (
-                ("overwritten before the call", "adds r3, r0, #0\nldr r3, [r4]\nbl via3"),
-                ("constant in an argument", "ldr r2, [r4]\nmovs r0, #1\nbl via2"),
+                ("overwritten before the call", "adds r3, r0, #0\nmovs r0, #0\nmovs r1, #0\nldr r3, [r4]\nbl via3"),
+                ("constant in an argument", "ldr r2, [r4]\nmovs r0, #1\nmovs r1, #2\nbl via2"),
                 ("a callee result with clean arguments",
                  "movs r0, #0\nmovs r1, #0\nbl child\nadds r3, r0, #0\nbl via3"),
-                ("the stale case word compared only", "cmp r0, #0\nldr r3, [r4]\nbl via3")):
+                ("the stale case word compared only", "cmp r0, #0\n" + CLEAN)):
             with self.subTest(name=name):
                 proof = self.walk(self.fixture(case1=case))
                 self.assertIn("thunks", proof.owner_switch.evidence())
@@ -175,20 +179,79 @@ class AssembledProvenanceTests(unittest.TestCase):
         self.assertProvenanceRefused("owner switch thunk register may hold a code address",
                                      case1="movs r0, #0\nbl child\nmov r3, lr\nbl via3")
 
-    def test_a_callee_result_is_an_unknown_value(self):
-        # The ordinary-call premise, stated in the report line: child (`bx lr`) hands r0 back, and the
-        # walk takes a callee's results as unknown values, as T1/T2 trust a thunk through any callee
-        # result.  The owner's own flow stays closed: the callee-saved and LR cases refuse.
-        proof = self.walk(self.fixture(case1="bl child\nbl via0"))
-        self.assertIn("ordinary-call premise", proof.loop_replay_lines()[1])
+    def test_a_callee_result_is_an_unknown_value_under_its_own_premise_line(self):
+        # The ordinary-call premise, stated per relying site: child (`bx lr`) receives the case address
+        # and the table base and hands r0 back; the walk takes a callee's results as unknown values, as
+        # T1/T2 trust a thunk through any callee result.  The owner's own flow stays closed: the
+        # callee-saved and LR cases refuse.
+        f = self.fixture(case1="bl child\nbl via0")
+        proof = self.walk(f)
+        site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
+        record = proof.owner_switch.evidence()["thunks"]
+        self.assertEqual(record["premises"], [[site, f["symbols"]["child"], [[0, ["case address"]], [1, ["table base"]]]]])
+        self.assertEqual(record["closed"], [])
+        lines = proof.loop_replay_lines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[2], f"{owner_thunks.PREMISE_LINE}: call at 0x{site:08X} to 0x{f['symbols']['child']:08X} "
+                                   f"receives r0 (case address), r1 (table base): {owner_thunks.PREMISE}")
+
+    def test_a_call_whose_callee_writes_the_arguments_first_is_closed(self):
+        for child, method, extra in (("movs r0, #0\nmovs r1, #0\nbx lr", "entry", {}),
+                                     ("push {lr}\nbl callee\npop {r0}\nbx r0", "through calls",
+                                      dict(callee="movs r0, #0\nmovs r1, #0\nbx lr", case0="movs r0, #0",
+                                           case2="movs r0, #0"))):
+            with self.subTest(method=method):
+                f = self.fixture(case1="bl child\n" + CLEAN, child=child, **extra)
+                proof = self.walk(f)
+                site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
+                record = proof.owner_switch.evidence()["thunks"]
+                self.assertEqual(record["closed"], [[site, f["symbols"]["child"], [0, 1], method]])
+                self.assertEqual(record["premises"], [])
+                lines = proof.loop_replay_lines()
+                self.assertEqual(len(lines), 2)
+                self.assertTrue(lines[1].endswith(f"; {owner_thunks.CLOSED} at 0x{site:08X} "
+                                                  f"(0x{f['symbols']['child']:08X} r0/r1, {method})"), lines[1])
+
+    def test_an_inspected_callee_cannot_launder_a_dispatch_register(self):
+        # rv-W8T M1: the callee receives a frame address, so the walk models its memory; the stale
+        # table base it stores into the frame would come back as the thunk target.
+        for callee in ("str r1, [r0]\nmovs r0, #0\nbx lr",
+                       "strh r1, [r0]\nlsrs r1, r1, #16\nstrh r1, [r0, #2]\nmovs r0, #0\nbx lr"):
+            with self.subTest(callee=callee):
+                self.assertProvenanceRefused(r"refuses a code-derived r1 \(table base\) at the inspected call at 0x",
+                                             case0="movs r0, #0", case2="movs r0, #0", callee=callee,
+                                             case1="mov r0, sp\nbl callee\nldr r3, [sp]\nbl via3")
+
+    def test_a_thunk_call_cannot_hand_a_code_derived_argument(self):
+        # rv-W8T M2: the unknown target receives r0-r3 and r12.
+        for case, named in (("ldr r3, [r4]\nbl via3", r"r0 \(case address\), r1 \(table base\)"),
+                            ("mov r12, r0\n" + CLEAN, r"r12 \(case address\)"),
+                            ("adds r2, r1, #4\n" + CLEAN, r"r2 \(table base\)")):
+            with self.subTest(case=case):
+                self.assertProvenanceRefused(f"owner switch thunk call hands a code-derived {named} to its target",
+                                             case1=case)
+
+    def test_a_summarised_runtime_result_keeps_its_operand_kinds(self):
+        # A division runtime's result is a function of its operands (table base / 1 is the table base):
+        # given child as a summarised runtime, its result keeps the kinds; as an ordinary call it is the
+        # premise.
+        f = self.fixture(case1="adds r0, r1, #0\nbl child\nadds r3, r0, #0\nmovs r0, #0\nmovs r1, #0\nbl via3")
+        proof = self.walk(f)
+        self.assertEqual(len(proof.owner_switch.evidence()["thunks"]["premises"]), 1)
+        instructions, edges = proof.owner_switch.graph
+        layout = proof.owner_switch.record["switch"]
+        sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
+        with self.assertRaisesRegex(ValueError, r"thunk register may hold a code address of the owner at 0x[0-9A-F]+ \(r3\)"):
+            owner_thunks.prove(f["data"], A, instructions, edges, layout, sites,
+                               runtimes=frozenset((f["symbols"]["child"],)))
 
     def test_a_join_keeps_either_path(self):
         self.assertProvenanceRefused("owner switch thunk register may hold a code address",
                                      case1="cmp r4, #0\nbeq 1f\nadds r3, r0, #0\nb 2f\n1:\nldr r3, [r4]\n"
-                                           "2:\nbl via3")
+                                           "2:\nmovs r0, #0\nmovs r1, #0\nbl via3")
         self.assertProvenanceRefused("owner switch thunk register may hold a code address",
                                      case1="cmp r4, #0\nbeq 1f\nldr r3, [r4]\nb 2f\n1:\nadds r3, r0, #0\n"
-                                           "2:\nbl via3")
+                                           "2:\nmovs r0, #0\nmovs r1, #0\nbl via3")
 
     def test_a_callee_saved_register_keeps_its_taint_across_calls(self):
         f = self.fixture(prologue="push {r4, r5, lr}\nsub sp, #8\nadds r4, r1, #0\n",
@@ -225,7 +288,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact owner graph"):
             owner_thunks.prove(f["data"], A, instructions, {**edges, A + len(f["data"]): ()}, layout, {site: 3})
         self.assertEqual(owner_thunks.prove(f["data"], A, instructions, edges, layout, {site: 3}),
-                         dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]]))
+                         dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]], relying=[]))
         # A dispatch that is not the five-op sequence (one of its instructions missing from the graph).
         gone = A + layout["dispatch"] + 4
         short = {address: item for address, item in instructions.items() if address != gone}
@@ -235,9 +298,10 @@ class AssembledProvenanceTests(unittest.TestCase):
             owner_thunks.prove(f["data"], A, short, rerouted, layout, {site: 3})
 
     def test_the_analysis_core_refuses_a_program_counter_read(self):
-        # The refinement and the walk both refuse `add rN, pc` before the proof could see it; the proof
-        # refuses it on its own as well, so it never depends on either.  Here the clean case's
-        # `ldr r3, [r4]` is replaced, in the proof's input only, by `add r3, pc` at the same address.
+        # The refinement and the walk both refuse `add rN, pc` and `adr` before the proof could see
+        # them; the proof refuses them on its own as well (capstone reports no PC read for `adr`), so
+        # it never depends on either.  Here the clean case's `ldr r3, [r4]` is replaced, in the
+        # proof's input only, at the same address.
         f = self.fixture()
         proof = self.walk(f)
         instructions, edges = proof.owner_switch.graph
@@ -248,10 +312,12 @@ class AssembledProvenanceTests(unittest.TestCase):
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
         replaced = dict(instructions)
-        replaced[site] = next(decoder.disasm(bytes.fromhex("7b44"), site))
-        self.assertEqual((replaced[site].mnemonic, replaced[site].op_str), ("add", "r3, pc"))
-        with self.assertRaisesRegex(ValueError, "refuses a program-counter read"):
-            owner_thunks.prove(f["data"], A, replaced, edges, layout, sites)
+        for raw, form in (("7b44", ("add", "r3, pc")), ("01a3", ("adr", "r3, #4")), ("00a3", ("adr", "r3, #0"))):
+            with self.subTest(form=form):
+                replaced[site] = next(decoder.disasm(bytes.fromhex(raw), site))
+                self.assertEqual((replaced[site].mnemonic, replaced[site].op_str), form)
+                with self.assertRaisesRegex(ValueError, "refuses a program-counter read"):
+                    owner_thunks.prove(f["data"], A, replaced, edges, layout, sites)
         with self.assertRaisesRegex(ValueError, "structural inventory is not closed|program-counter"):
             self.walk(self.fixture(case1="add r3, pc\nbl via3"))
 
@@ -259,7 +325,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         # The authenticated layout writes the case word into the accumulator, which `lsls` and `adds`
         # write too; the proof's contract is every register the sequence writes, layout aside.  Here
         # the case word goes to r2 (`ldr r2, [r0]; mov pc, r2`), in the proof's input only.
-        f = self.fixture(case1="bl via2")
+        f = self.fixture(case1="movs r0, #0\nmovs r1, #0\nbl via2")
         proof = self.walk(f)
         instructions, edges = proof.owner_switch.graph
         layout = proof.owner_switch.record["switch"]
@@ -315,7 +381,7 @@ class AssembledProvenanceTests(unittest.TestCase):
 
     def test_a_noncanonical_thunk_refuses(self):
         with self.assertRaisesRegex(ValueError, "canonical _call_via_r0.._call_via_r12"):
-            self.walk(self.fixture(case1="ldr r3, [r4]\nbl via13"))
+            self.walk(self.fixture(case1="movs r0, #0\nmovs r1, #0\nldr r3, [r4]\nbl via13"))
 
     def test_an_owner_without_thunks_has_no_record(self):
         proof = self.walk(self.fixture(case1="movs r0, #1"))
@@ -363,9 +429,10 @@ class AssembledProvenanceTests(unittest.TestCase):
             function_thunk.verify_own_span_literals(f["data"], A, instructions, None)
 
 
-# A switch owner with a buffer call, typed data, a callback through a thunk and one division.
+# A switch owner with a buffer call, typed data, a callback through a thunk and one division.  The callback
+# takes two arguments, so neither argument register still holds a dispatch register at the thunk call.
 SWITCH_THUNK = base.HEADER + """extern void func_08000400(u16 value, u16 *out);
-u32 func_08000200(u32 phase, int value, void (*hook)(int))
+u32 func_08000200(u32 phase, int value, void (*hook)(int, int))
 {
     u16 buffer[4];
 
@@ -375,13 +442,13 @@ u32 func_08000200(u32 phase, int value, void (*hook)(int))
         return buffer[0] + %(division)s;
     case 1:
         data_02000000[0] = 5;
-        hook(value);
+        hook(value, 1);
         return 1;
     case 2:
         func_08000400(2, buffer);
         return buffer[3];
     case 3:
-        hook(2);
+        hook(2, value);
         return 3;
     case 4:
         data_02000000[1] = 3;
@@ -514,7 +581,7 @@ class CompiledThunkSwitchTests(unittest.TestCase):
 
     def test_a_second_table_still_refuses(self):
         source = (SWITCH_THUNK % dict(division="value % 7")).replace(
-            "    return 0;\n}", "    switch (value) {\n    case 0: return 7;\n    case 1: hook(8); return 9;\n"
+            "    return 0;\n}", "    switch (value) {\n    case 0: return 7;\n    case 1: hook(8, 0); return 9;\n"
             "    case 2: return 11;\n    case 3: data_02000000[2] = 1; return 12;\n    case 4: return 13;\n    }\n"
             "    return 0;\n}")
         root = self.fixture("two_tables", source)
