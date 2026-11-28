@@ -16,6 +16,7 @@ import library_units as units
 import match
 import match_evidence as evidence
 import software_float_profile as runtime
+import report_fixtures
 import unit_double_multiply as mul
 from test_unit_double_add_parts import OriginalCPU, ieee_bits, ieee_value, RECORD, FIXED, ONE, SIGN, INF, QUIET
 
@@ -62,6 +63,8 @@ class DoubleMultiplyTests(unittest.TestCase):
         cls.mapping, cls.index = evidence.mapping_snapshot(cls.root), runtime.index_snapshot(cls.root)
         cls.objects = evidence.data_snapshot(cls.root)
         cls.body, cls.report = mul.build(cls.root, mul.ADDRESS)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, mul.ADDRESS)
         tool = units.resolve(mul.TOOLCHAIN)
         runner = match.Runner(tool['cc'], root=cls.root, timeout=120)
         args = argparse.Namespace(cc=tool['cc'], flags=tool['flags'], cpp=match.DEFAULT_CPP,

@@ -11,6 +11,7 @@ import flash_reader_install as install
 import library_units as units
 import match
 import match_evidence as evidence
+import report_fixtures
 import test_flash_program_byte as program_tests
 
 
@@ -22,6 +23,8 @@ class NativeTests(unittest.TestCase):
         cls.rom = Path(evidence.report_rom_path(cls.root)).read_bytes()
         cls.original = cls.rom[install.ADDRESS - install.erase.BASE:install.END - install.erase.BASE]
         cls.linked, cls.report = install.build(cls.root, install.ADDRESS)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, install.ADDRESS)
         tool = units.resolve(install.TOOLCHAIN)
         args = argparse.Namespace(cc=tool['cc'], flags=tool['flags'], cpp=match.DEFAULT_CPP,
                                   assembler=match.DEFAULT_AS, objcopy=match.DEFAULT_OBJCOPY)
@@ -38,8 +41,8 @@ class NativeTests(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 altered = self.report.replace(fragment, fragment + '0')
                 self.assertNotEqual(altered, self.report)
-                self.assertFalse(evidence.report_matches(altered, str(self.root), install.ADDRESS))
-        self.assertFalse(evidence.report_matches(self.report, str(self.root), install.READER))
+                self.assertFalse(report_fixtures.replay(altered, str(self.root), install.ADDRESS))
+        self.assertFalse(report_fixtures.replay(self.report, str(self.root), install.READER))
 
     def test_original_and_duplicate_relocation_identity(self):
         image = match.elf_image(self.raw)

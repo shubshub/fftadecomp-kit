@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import library_units as units
 import match
 import match_evidence as evidence
+import report_fixtures
 import status
 import unit_float_multiply_profile as multiply
 
@@ -85,6 +86,8 @@ class NativeTests(unittest.TestCase):
 
     def test_canonical_replay_and_forgery(self):
         body, report = multiply.build(self.root, self.addr, self.args)
+        # match.py adds the standing frame premise line to what the selector renders
+        report = report_fixtures.carried(report, self.root, self.addr)
         self.assertEqual(units.sha(body), "ddb81777890d79690a3c02c5d524f54fcf019175aa88f81f1355ef91fb70e10e")
         self.assertTrue(evidence.report_matches(report, self.root, self.addr))
         args = argparse.Namespace(**vars(self.args), label=None, emit=None, no_write=True)
@@ -92,9 +95,9 @@ class NativeTests(unittest.TestCase):
         with redirect_stdout(output):
             self.assertEqual(multiply.issue(self.root, self.addr, args), 0)
         self.assertEqual(status.matcher_extent(output.getvalue()), len(body))
-        self.assertFalse(evidence.report_matches(report.replace("171,", "170,", 1), self.root, self.addr))
+        self.assertFalse(report_fixtures.replay(report.replace("171,", "170,", 1), self.root, self.addr))
         _, _, digest, _ = units.binding(report)
-        self.assertFalse(evidence.report_matches(report.replace(digest, "0"*64), self.root, self.addr))
+        self.assertFalse(report_fixtures.replay(report.replace(digest, "0"*64), self.root, self.addr))
         code = (self.root / self.src).read_text()
         code = "extern long long __muldi3(long long, long long);\n" + code.replace(
             "(long long)a->fraction * (long long)b->fraction", "__muldi3(a->fraction, b->fraction)")

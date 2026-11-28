@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import flash_sector_verify as flash
 import match_evidence as evidence
+import report_fixtures
 import software_float_profile as runtime
 import test_flash_program_byte as program_tests
 
@@ -20,6 +21,8 @@ class NativeTests(unittest.TestCase):
         cls.rom = Path(evidence.report_rom_path(cls.root)).read_bytes()
         cls.original = cls.rom[flash.ADDRESS - flash.bank.BASE:flash.END - flash.bank.BASE]
         cls.linked, cls.report = flash.build(cls.root, flash.ADDRESS)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, flash.ADDRESS)
 
     def test_complete_replay_and_provenance(self):
         self.assertEqual((self.linked, len(self.linked)), (self.original, 152))
@@ -28,8 +31,8 @@ class NativeTests(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 altered = self.report.replace(fragment, fragment + '1')
                 self.assertNotEqual(altered, self.report)
-                self.assertFalse(evidence.report_matches(altered, str(self.root), flash.ADDRESS))
-        self.assertFalse(evidence.report_matches(self.report, str(self.root), flash.COMPARE))
+                self.assertFalse(report_fixtures.replay(altered, str(self.root), flash.ADDRESS))
+        self.assertFalse(report_fixtures.replay(self.report, str(self.root), flash.COMPARE))
         inputs = evidence.mapping_snapshot(self.root), runtime.index_snapshot(self.root), evidence.data_snapshot(self.root)
         for address in (flash.COMPARE + 0x10, flash.COMPARE_END, flash.ADDRESS + 0x5c,
                         flash.ADDRESS + 0x82, flash.CALLER + 0x2e, flash.THUNK, flash.bank.SETUPS[0] + 28):

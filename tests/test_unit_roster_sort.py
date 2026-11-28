@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
+import report_fixtures
 import unit_roster_sort as roster
 
 
@@ -21,10 +22,10 @@ class UnitRosterSortTests(unittest.TestCase):
         import match
         from match_evidence import report_matches
 
-        report = owner.render(roster.OWNER, self.result)
+        report = report_fixtures.carried(owner.render(roster.OWNER, self.result), self.root, roster.OWNER)
         self.assertTrue(report_matches(report, self.root, roster.OWNER))
         self.assertIn('"reverse_reads":192', report)
-        self.assertFalse(report_matches(report.replace('"reverse_reads":192', '"reverse_reads":8'),
+        self.assertFalse(report_fixtures.replay(report.replace('"reverse_reads":192', '"reverse_reads":8'),
                                         self.root, roster.OWNER))
         self.assertEqual(self.body, self.rom[0x71DC8:0x72130])
         image = match.elf_image(self.elf)

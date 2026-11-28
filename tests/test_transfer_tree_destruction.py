@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match_evidence
 import owner_admission_profile as owner
+import report_fixtures
 import transfer_tree_destruction as tree
 
 
@@ -19,7 +20,8 @@ class TransferTreeTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_TRANSFER_TREE_ROOT']).resolve()
         result = owner.build(cls.root, tree.OWNER, selector=tree.SELECTOR)
         cls.body, cls.manifest, _, cls.mapping, cls.index, cls.objects, cls.rom, _, cls.elf = result
-        cls.report = owner.render(tree.OWNER, result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(tree.OWNER, result), cls.root, tree.OWNER)
 
     def test_native_report_preserves_callback_scope(self):
         self.assertEqual(self.body, self.rom[0x58A4:0x5954])
@@ -33,7 +35,7 @@ class TransferTreeTests(unittest.TestCase):
                          ('"initialized_event_bytes":[0,1]', '"initialized_event_bytes":[0,1,2]'),
                          ('176/176 bytes', '175/176 bytes')):
             self.assertIn(old, self.report)
-            self.assertFalse(match_evidence.report_matches(self.report.replace(old,new), self.root, tree.OWNER))
+            self.assertFalse(report_fixtures.replay(self.report.replace(old,new), self.root, tree.OWNER))
 
     def test_changed_callback_traversal_providers_and_sentinel(self):
         for offset in (0x58B0, 0x58BA, 0x58DA, 0x5908, 0x5936, 0x5950, 0x598A,

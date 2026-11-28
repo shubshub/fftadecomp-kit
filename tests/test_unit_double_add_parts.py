@@ -15,6 +15,7 @@ import library_units as units
 import match
 from match_evidence import data_snapshot, mapping_snapshot, report_matches
 import software_float_profile as runtime
+import report_fixtures
 import unit_double_add_parts as add
 
 A, B, T = 0x02000100, 0x02000200, 0x02000300
@@ -114,6 +115,8 @@ class AddPartsTests(unittest.TestCase):
         cls.rom = Path(rom_path(cls.root)).read_bytes()
         cls.mapping, cls.index, cls.objects = mapping_snapshot(cls.root), runtime.index_snapshot(cls.root), data_snapshot(cls.root)
         cls.body, cls.report = add.build(cls.root, add.ADDRESS)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, add.ADDRESS)
         tool = units.resolve(add.TOOLCHAIN)
         runner = match.Runner(tool['cc'], root=cls.root, timeout=120)
         args = argparse.Namespace(cc=tool['cc'], flags=tool['flags'], cpp=match.DEFAULT_CPP,

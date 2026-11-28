@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
+import report_fixtures
 import movement_tile_stop as tile
 import test_packed_transfer_task as native
 
@@ -26,9 +27,9 @@ class TileStopTests(unittest.TestCase):
         from match_evidence import report_matches
 
         self.assertEqual(self.body, self.rom[0x99FB0:0x9A018])
-        report = owner.render(tile.OWNER, self.result)
+        report = report_fixtures.carried(owner.render(tile.OWNER, self.result), self.root, tile.OWNER)
         self.assertTrue(report_matches(report, self.root, tile.OWNER))
-        self.assertFalse(report_matches(report.replace('"divisor":10', '"divisor":11'), self.root, tile.OWNER))
+        self.assertFalse(report_fixtures.replay(report.replace('"divisor":10', '"divisor":11'), self.root, tile.OWNER))
         image = match.elf_image(self.elf)
         roles, targets = owner.original_bindings(image, tile.OWNER, self.rom, self.mapping, self.objects,
                                                 selector=tile.overlay.named.MOVEMENT_TILE_SELECTOR, index=self.index)

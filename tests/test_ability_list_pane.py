@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import ability_list_pane as pane
 import owner_admission_profile as admission
+import report_fixtures
 
 
 @unittest.skipUnless(os.getenv('FFTA_ABILITY_PANE_ROOT'), 'requires the USA ROM, ability pane source and agbcc')
@@ -25,10 +26,10 @@ class AbilityListPaneTests(unittest.TestCase):
         self.assertEqual(original,pane.bindings())
         self.assertEqual(targets['func_080CD480'],(pane.LOOKUP,False))
         self.assertEqual(self.body,self.rom[0x7B928:0x7BA3C])
-        report = admission.render(pane.OWNER,self.result)
+        report = report_fixtures.carried(admission.render(pane.OWNER,self.result),self.root,pane.OWNER)
         self.assertTrue(report_matches(report,self.root,pane.OWNER))
         self.assertIn('"maximum_iterations":26',report)
-        self.assertFalse(report_matches(report.replace('"maximum_iterations":26','"maximum_iterations":27'),
+        self.assertFalse(report_fixtures.replay(report.replace('"maximum_iterations":26','"maximum_iterations":27'),
                                         self.root,pane.OWNER))
 
     def test_native_table_extents_and_returning_query_domain(self):

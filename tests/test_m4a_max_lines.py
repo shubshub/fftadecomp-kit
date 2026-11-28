@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import addressed_signed_runtime_profile as profile
 import m4a_max_lines as lines
+import report_fixtures
 
 
 class M4aPolicyTests(unittest.TestCase):
@@ -61,13 +62,13 @@ class M4aNativeTests(unittest.TestCase):
         self.assertFalse(any(row[1] == lines.SYMBOL for row in m['data_bindings']))
         self.assertEqual(m['native_buffers']['bios_fill']['sites'][0][0], 0x08145486)
         self.assertEqual(len(m['m4a_callback_rows']), 3)
-        t = profile.render(self.result)
+        t = report_fixtures.carried(profile.render(self.result), self.root, lines.ADDRESS)
         self.assertTrue(evidence.report_matches(t, str(self.root), lines.ADDRESS))
         for old, new in [('"kind":"SHN_ABS/STT_NOTYPE"', '"kind":"object"'),
                          ('"mixer_member_offset":12', '"mixer_member_offset":13')]:
             with self.subTest(new=new):
                 self.assertIn(old, t)
-                self.assertFalse(evidence.report_matches(t.replace(old, new), str(self.root), lines.ADDRESS))
+                self.assertFalse(report_fixtures.replay(t.replace(old, new), str(self.root), lines.ADDRESS))
 
     def test_wrong_original_symbol_wrong_linked_type_address_or_heap_alias_refused(self):
         def bind(image, selector=lines.SELECTOR, objects=None):
