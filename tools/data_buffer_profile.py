@@ -478,7 +478,8 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                 got, calls, literals = link_calls(runner, workspace, args, original, address, mapping,
                                                   len(rom), rom, objects, functions, switches,
                                                   allow_switch_data=True, function_literal_thunks=True,
-                                                  readonly_initializer=binding, owner_switch_thunks=frame_thunks)
+                                                  readonly_initializer=binding, owner_switch_thunks=frame_thunks,
+                                                  owner_switch_tables=True)
             if got != data:
                 raise ValueError("data-buffer fresh complete bytes differ")
             import default_stack_index_profile as default_index

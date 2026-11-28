@@ -1117,7 +1117,8 @@ def call_bindings(image, name, address, mapping, rom_size,
                    allow_double_data=False, signed_runtime_profile=None, unsigned_runtime_profile=None, thunk_pool_words=5, umod_r1_profile=None, multiple_switch_profile=None,
                    allow_self_call=False, switch_interposed_pool=False, unsigned_thunk_profile=None,
                    switch_function_literals=False, switch_thunks=None, function_literal_thunks=False,
-                   readonly_initializer=None, owner_switch_thunks=False):
+                   readonly_initializer=None, owner_switch_thunks=False,
+                   owner_switch_tables=False):
     """Bind external Thumb calls and explicitly mapped absolute data words.
 
     owner_switch_thunks, main's retried default link only (owner_switch_thunk_profile.link_retries) and
@@ -1662,7 +1663,7 @@ def call_bindings(image, name, address, mapping, rom_size,
                           data_relocations if data_relocations else None, allow_preloaded_switch,
                           allow_switch_constants=allow_switch_constants,
                           multiple_switch_profile=multiple_switch_profile,
-                          interposed_pool=switch_interposed_pool))
+                          interposed_pool=switch_interposed_pool, owner_switch_tables=owner_switch_tables))
         if "preload" in layout and calls:
             raise ValueError("preloaded switches do not support calls")
     if not (calls or data_relocations or function_relocations or switch_relocations) or \
@@ -1693,7 +1694,7 @@ def linked_function_bytes(original, linked, name, address, calls, targets, data_
                           allow_double_data=False, signed_runtime_profile=None, unsigned_runtime_profile=None, thunk_pool_words=5, umod_r1_profile=None, multiple_switch_profile=None,
                           switch_interposed_pool=False, unsigned_thunk_profile=None,
                           switch_function_literals=False, function_literal_thunks=False,
-                          readonly_initializer=None, rom_image=b""):
+                          readonly_initializer=None, rom_image=b"", owner_switch_tables=False):
     """Validate exact placement and the linker's complete modification surface.
 
     readonly_initializer, a binding from readonly_initializer_profile, admits exactly its `.rodata`
@@ -1996,7 +1997,8 @@ def linked_function_bytes(original, linked, name, address, calls, targets, data_
                           data_relocations if data_relocations else None, allow_preloaded_switch,
                           allow_switch_constants=allow_switch_constants,
                           multiple_switch_profile=multiple_switch_profile,
-                          interposed_pool=switch_interposed_pool))
+                          interposed_pool=switch_interposed_pool,
+                          owner_switch_tables=owner_switch_tables))
         if "preload" in layout and calls:
             raise ValueError("preloaded switches do not support calls")
     if any(before_byte != after_byte and position not in patched
@@ -2061,7 +2063,8 @@ def link_calls(runner, workspace, args, original, address, mapping, rom_size,
                allow_double_data=False, signed_runtime_profile=None, unsigned_runtime_profile=None, thunk_pool_words=5, umod_r1_profile=None,
                allow_self_call=False, switch_interposed_pool=False, unsigned_thunk_profile=None,
                switch_function_literals=False, switch_thunks=None, function_literal_thunks=False,
-               readonly_initializer=None, owner_switch_thunks=False):
+               readonly_initializer=None, owner_switch_thunks=False,
+               owner_switch_tables=False):
     function_thunk.check_pool_opt_in(thunk_pool_words, function_thunks)
     if umod_r1_profile is not None:
         from umod_r1_thunk_profile import check_link_context
@@ -2101,7 +2104,8 @@ def link_calls(runner, workspace, args, original, address, mapping, rom_size,
                                                     switch_thunks=switch_thunks,
                                                     function_literal_thunks=function_literal_thunks,
                                                     readonly_initializer=readonly_initializer,
-                                                    owner_switch_thunks=owner_switch_thunks)
+                                                    owner_switch_thunks=owner_switch_thunks,
+                                                    owner_switch_tables=owner_switch_tables)
     data_names = {binding[0] for binding in data_relocations.values()}
     linked = link_typed_targets(runner, workspace, args, name, address, targets, data_names,
                                 readonly_initializer=readonly_initializer)
@@ -2120,7 +2124,8 @@ def link_calls(runner, workspace, args, original, address, mapping, rom_size,
                                   unsigned_thunk_profile=unsigned_thunk_profile,
                                   switch_function_literals=switch_function_literals,
                                   function_literal_thunks=function_literal_thunks,
-                                  readonly_initializer=readonly_initializer, rom_image=rom_image),
+                                  readonly_initializer=readonly_initializer, rom_image=rom_image,
+                                  owner_switch_tables=owner_switch_tables),
             calls, data_relocations)
 
 
@@ -2740,7 +2745,7 @@ def check_switch_thunk_opt_in(selector, allow_switch_data, function_thunks, *inc
 
 def selected_switch_layout(data, address, relocations, data_relocations=None,
                            allow_preloaded_switch=False, *, allow_switch_constants=False,
-                           multiple_switch_profile=None, interposed_pool=False):
+                           multiple_switch_profile=None, interposed_pool=False, owner_switch_tables=False):
     check_switch_pool_opt_in(interposed_pool, True,
                              allow_switch_constants, multiple_switch_profile)
     if interposed_pool:
@@ -2761,28 +2766,29 @@ def selected_switch_layout(data, address, relocations, data_relocations=None,
             all(type(offset) is int for offset in relocations) and \
             preloaded_switch_encoding(data, address, min(relocations)) is not None:
         return preloaded_switch_layout(data, address, relocations, data_relocations)
-    def table(words):
-        try:
-            return switch_layout(data, address, words, data_relocations, allow_backward_cases=True)
-        except ValueError as error:
-            if not pool_table_rule.POLICY.enabled:
-                raise
+    if type(owner_switch_tables) is not bool:
+        raise ValueError("owner switch tables opt-in must be Boolean")
+    try:
+        return switch_layout(data, address, relocations, data_relocations, allow_backward_cases=True)
+    except ValueError as error:
+        if pool_table_rule.POLICY.enabled:
             # Only where the fixed layouts refuse: the table behind its dispatch's literal pool
             # (interposed_pool_switch). No walk takes this descriptor as it is: the buffer-free
             # switch walk re-derives its fixed layout and refuses, and the owner-switch
             # data-buffer proof re-derives the table from the ROM bytes.
             try:
-                return switch_layout(data, address, words, data_relocations, interposed_pool=True)
+                return switch_layout(data, address, relocations, data_relocations, interposed_pool=True)
             except ValueError:
-                raise error from None
-    try:
-        return table(relocations)
-    except ValueError as error:
-        # Only where one table refuses: several tables, each checked as a lone table
-        # (owner_switch_buffer_profile.TABLES, which refuses here when disabled). Only the
+                pass
+        if not owner_switch_tables:
+            raise error from None
+        # Only where one table refuses, and only for the links that main and the data-buffer replay
+        # make on the default path: several tables, each checked exactly as this function checks a
+        # lone table (owner_switch_buffer_profile.TABLES, which refuses here when disabled). Only the
         # owner-switch data-buffer proof takes them, re-derived from the ROM bytes.
         try:
-            return owner_switch_buffer.link_layout(relocations, table)
+            return owner_switch_buffer.link_layout(relocations, lambda words: selected_switch_layout(
+                data, address, words, data_relocations))
         except ValueError:
             raise error from None
 
@@ -7818,7 +7824,8 @@ def main():
                                       switch_thunks=thunk_switch_selector,
                                       function_literal_thunks=default_call_route(args, unit_context),
                                       readonly_initializer=binding,
-                                      owner_switch_thunks=owner_switch_thunks), binding)
+                                      owner_switch_thunks=owner_switch_thunks,
+                                      owner_switch_tables=True), binding)
                 try:
                     got, calls, data_relocations, readonly_binding = link(False)
                 except ValueError as link_error:
@@ -7994,7 +8001,8 @@ def main():
                     "switch": selected_switch_layout(got, addr, switch_relocations,
                                                      data_relocations if data_relocations else None,
                                                      allow_preloaded_switch=True,
-                                                     interposed_pool=pool_switch_profile)}
+                                                     interposed_pool=pool_switch_profile,
+                                                     owner_switch_tables=True)}
                 preloaded_profile = "preload" in switch_evidence["switch"]
                 if data_relocations:
                     objects = parse_data_symbols(data_mapping)
