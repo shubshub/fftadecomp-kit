@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import menu_roster_pointer_list as listing
 import owner_admission_profile as admission
+import report_fixtures
 
 SELECTOR = listing.filters.named.ROSTER_FILTER_SELECTOR
 
@@ -31,10 +32,10 @@ class MenuRosterPointerListTests(unittest.TestCase):
                                  'func_08071DC8': (listing.filters.roster.OWNER, False),
                                  'func_080C7EA4': (listing.ACCESSOR, False)})
         self.assertEqual(self.body, self.rom[0x67FFC:0x6807C])
-        report = admission.render(address, self.result)
+        report = report_fixtures.carried(admission.render(address, self.result), self.root, address)
         self.assertTrue(report_matches(report, self.root, address))
         self.assertIn('"enabled_allocation":22', report)
-        self.assertFalse(report_matches(report.replace('"enabled_allocation":22', '"enabled_allocation":24'),
+        self.assertFalse(report_fixtures.replay(report.replace('"enabled_allocation":22', '"enabled_allocation":24'),
                                         self.root, address))
 
     def test_original_code_and_role_mutations(self):

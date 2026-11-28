@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
 import packed_transfer_task as task
+import report_fixtures
 
 
 @unittest.skipUnless(os.getenv('FFTA_TRANSFER_TASK_ROOT'), 'requires USA ROM, agbcc and the transfer task source')
@@ -18,7 +19,8 @@ class TransferTaskTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_TRANSFER_TASK_ROOT']).resolve()
         cls.result = owner.build(cls.root, task.OWNER, selector=task.SELECTOR)
         cls.body, cls.manifest, _, cls.mapping, cls.index, cls.objects, cls.rom, _, cls.elf = cls.result
-        cls.report = owner.render(task.OWNER, cls.result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(task.OWNER, cls.result), cls.root, task.OWNER)
 
     def test_report_and_native_count_domain(self):
         from match_evidence import report_matches
@@ -28,7 +30,7 @@ class TransferTaskTests(unittest.TestCase):
         for old, new in (('"max_count":5453', '"max_count":5454'), ('204/204 bytes', '203/204 bytes'),
                          ('"allocation_success_proved":false', '"allocation_success_proved":true')):
             self.assertIn(old, self.report)
-            self.assertFalse(report_matches(self.report.replace(old, new), self.root, task.OWNER))
+            self.assertFalse(report_fixtures.replay(self.report.replace(old, new), self.root, task.OWNER))
         self.assertEqual(task.count_domain(self.rom)['counts_checked'], 65536)
         self.assertEqual(task.allocation(5453), (65500, 65528, 65512))
         self.assertLess(task.allocation(5454)[1], task.allocation(5454)[2])

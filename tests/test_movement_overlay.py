@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
 import movement_overlay as overlay
+import report_fixtures
 import test_packed_transfer_task as native
 
 
@@ -25,9 +26,9 @@ class MovementOverlayTests(unittest.TestCase):
 
         self.assertEqual(len(self.body), 294)
         self.assertEqual(self.body, self.rom[0x98A88:0x98BAE])
-        report = owner.render(overlay.OWNER, self.result)
+        report = report_fixtures.carried(owner.render(overlay.OWNER, self.result), self.root, overlay.OWNER)
         self.assertTrue(report_matches(report, self.root, overlay.OWNER))
-        self.assertFalse(report_matches(report.replace('"divisor":10', '"divisor":11'), self.root, overlay.OWNER))
+        self.assertFalse(report_fixtures.replay(report.replace('"divisor":10', '"divisor":11'), self.root, overlay.OWNER))
         image = match.elf_image(self.elf)
         roles, targets = owner.original_bindings(image, overlay.OWNER, self.rom, self.mapping, self.objects,
                                                 selector=overlay.named.MOVEMENT_OVERLAY_SELECTOR, index=self.index)

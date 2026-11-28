@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import owner_admission_profile as owner
+import report_fixtures
 import unit_roster_sort as roster
 
 
@@ -23,7 +24,7 @@ class RosterSortWrapperTests(unittest.TestCase):
         import match
         from match_evidence import report_matches
 
-        report = owner.render(roster.SORT, self.result)
+        report = report_fixtures.carried(owner.render(roster.SORT, self.result), self.root, roster.SORT)
         self.assertEqual(self.body, self.rom[0x87D98:0x87F0A])
         actual, targets = owner.original_bindings(match.elf_image(self.elf), roster.SORT, self.rom,
                 self.mapping, self.objects, selector=self.selector, index=self.index)
@@ -32,7 +33,7 @@ class RosterSortWrapperTests(unittest.TestCase):
         self.assertEqual(targets, {'func_0808A0B4': (roster.PARTITION, False)})
         self.assertTrue(report_matches(report, self.root, roster.SORT))
         self.assertIn('"reverse_reads":192', report)
-        self.assertFalse(report_matches(report.replace('"reverse_reads":192', '"reverse_reads":8'),
+        self.assertFalse(report_fixtures.replay(report.replace('"reverse_reads":192', '"reverse_reads":8'),
                                         self.root, roster.SORT))
 
     def test_changed_original_caller_child_and_roles(self):

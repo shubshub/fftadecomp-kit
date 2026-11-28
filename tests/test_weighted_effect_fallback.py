@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import match_evidence
 import owner_admission_profile as owner
+import report_fixtures
 import signed_divmod_profile as driver
 import weighted_effect_profile as effect
 import weighted_effect_fallback as fallback
@@ -36,10 +37,12 @@ class WeightedFallback(unittest.TestCase):
                          [(0, 10, 27), (11, 35, 22), (36, 70, 35), (71, 95, 24), (96, 100, -1)])
         self.assertEqual(len(manifest["callback"]["selected_closure"]), 13)
         self.assertEqual(manifest["equipment_fallback"]["call"], 0x0812D988)
-        self.assertTrue(match_evidence.report_matches(driver.render(self.result), self.root, fallback.ADDRESS))
+        # match.py adds the standing frame premise line to what the selector renders
+        self.assertTrue(match_evidence.report_matches(
+            report_fixtures.carried(driver.render(self.result), self.root, fallback.ADDRESS), self.root, fallback.ADDRESS))
         changed = copy.deepcopy(self.result)
         changed["manifest"]["equipment_fallback"]["target_offset"] = 0x16
-        self.assertFalse(match_evidence.report_matches(driver.render(changed), self.root, fallback.ADDRESS))
+        self.assertFalse(report_fixtures.replay(driver.render(changed), self.root, fallback.ADDRESS))
 
     def test_original_roles_and_mutated_dependencies(self):
         manifest = self.result["manifest"]

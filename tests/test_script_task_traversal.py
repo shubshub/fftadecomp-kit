@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match
 import match_evidence
 import owner_admission_profile as owner
+import report_fixtures
 import script_task_traversal as walk
 
 
@@ -21,7 +22,8 @@ class ScriptTraversalTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_SCRIPT_TRAVERSAL_ROOT']).resolve()
         result = owner.build(cls.root,walk.OWNER,selector=walk.SELECTOR)
         cls.body,cls.manifest,_,cls.mapping,cls.index,cls.objects,cls.rom,_,cls.elf = result
-        cls.report = owner.render(walk.OWNER,result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(walk.OWNER,result),cls.root,walk.OWNER)
 
     def test_saved_report_and_source_scope(self):
         self.assertEqual(self.body,self.rom[0x5A24:0x5AFE])
@@ -32,7 +34,7 @@ class ScriptTraversalTests(unittest.TestCase):
         for old,new in [('"arbitrary_callbacks_proved":false','"arbitrary_callbacks_proved":true'),
                         ('"retained_event_address":false','"retained_event_address":true'),('218/218 bytes','217/218 bytes')]:
             self.assertIn(old,self.report)
-            self.assertFalse(match_evidence.report_matches(self.report.replace(old,new),self.root,walk.OWNER))
+            self.assertFalse(report_fixtures.replay(self.report.replace(old,new),self.root,walk.OWNER))
 
     def test_changed_owner_callback_constructor_and_fade_routes(self):
         for offset in (0x5A3C,0x5A58,0x5A64,0x5A70,0x5A78,0x5A80,0x5AA4,0x5AB4,0x5ADC,0x5AEC,

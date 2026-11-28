@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match
 import match_evidence
 import owner_admission_profile as owner
+import report_fixtures
 import transfer_task_constructor as ctor
 
 
@@ -21,7 +22,8 @@ class TransferConstructorTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_TRANSFER_CONSTRUCTOR_ROOT']).resolve()
         result = owner.build(cls.root, ctor.OWNER, selector=ctor.SELECTOR)
         cls.body, cls.manifest, _, cls.mapping, cls.index, cls.objects, cls.rom, _, cls.elf = result
-        cls.report = owner.render(ctor.OWNER, result)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(owner.render(ctor.OWNER, result), cls.root, ctor.OWNER)
 
     def test_native_saved_report_and_bounded_contract(self):
         self.assertEqual(self.body, self.rom[0x5954:0x5A22])
@@ -33,7 +35,7 @@ class TransferConstructorTests(unittest.TestCase):
                         ('"arbitrary_callback_effects_proved":false', '"arbitrary_callback_effects_proved":true'),
                         ('206/206 bytes', '205/206 bytes')):
             self.assertIn(old, self.report)
-            self.assertFalse(match_evidence.report_matches(self.report.replace(old,new), self.root, ctor.OWNER))
+            self.assertFalse(report_fixtures.replay(self.report.replace(old,new), self.root, ctor.OWNER))
 
     def test_changed_original_providers_and_layouts(self):
         for offset in (0x5966,0x5970,0x5984,0x599C,0x59B0,0x59B8,0x59C2,0x59EA,0x59EE,0x5A02,
