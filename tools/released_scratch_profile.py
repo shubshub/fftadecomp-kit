@@ -156,19 +156,6 @@ def keeps_refusal(proof, before, error):
     return proof.released_events != before
 
 
-def ledgers(proof):
-    """This rule's ledgers as they stand (the rows, kills, unmarked reads and marked calls), for a pass
-    whose other records are dropped (dead_register.DeadStackRegisters.prefer): they are kept."""
-    return (set(proof.released_scratch), set(proof.released_kills), set(proof.released_unmarked),
-            dict(proof.released_calls))
-
-
-def restore(proof, kept):
-    """Put back what `ledgers` returned."""
-    proof.released_scratch, proof.released_kills, proof.released_unmarked = (set(values) for values in kept[:3])
-    proof.released_calls = dict(kept[3])
-
-
 def released(proof, callee):
     """The registers a callee hands back released (rule 2)."""
     if not applies(proof):

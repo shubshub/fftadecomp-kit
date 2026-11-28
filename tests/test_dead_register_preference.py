@@ -8,9 +8,11 @@ callee-saved checker is rolled back; the released-scratch rule's ledgers stay.  
 to func_b, which writes it: an inspected buffer call, without which the inspection of func_c is kept (it would be
 the proof's only buffer call).
 """
+import json
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,6 +182,125 @@ class DeadRegisterPreferenceTests(unittest.TestCase):
             self.assertTrue(proof._premised_since(saved))
             proof._restore_ledgers(saved)
             self.assertFalse(proof._premised_since(saved))
+
+    def prove_default(self):
+        """prove() with the default path's plain stack-buffer proof (copy and switch summaries, forwarded slots), a
+        store-bound pass attached, and records an earlier pass left in its store-bound and motion ledgers."""
+        import store_bound_premise_profile as store_bound
+        rom, mapping = bytes(self.rom), json.dumps(self.entries).encode()
+        body = rom[fixture.OWNER - fixture.BASE:self.symbols["owner_end"] - fixture.BASE]
+        proof = match.BufferCallProof(rom, mapping, stack_arguments=True, loop_replay=True, bios_wrappers=True,
+                                      copy_helper_index=b"", switch_callee_index=b"", dead_registers=True,
+                                      call_via_targets=True, forward_slots=True)
+        proof.store_bounds = store_bound.StoreBounds(fixture.OWNER, {(fixture.OWNER, fixture.OWNER): None})
+        proof.store_bounds.refusing[(fixture.OWNER, fixture.OWNER)] = 1
+        proof.motion_summaries.observations["earlier"] = {}
+        match.verify_leaf_instructions(body, fixture.OWNER, True, buffer_proof=proof, call_resolver=proof.target,
+                                       incoming_narrow_reads=True)
+        return proof
+
+    def test_the_ledger_kinds_name_every_ledger(self):
+        self.assertEqual(set(match.LEDGER_KINDS), set(match.Ledgers._fields))
+
+    def test_each_ledger_kind(self):
+        # Each premise-bearing record counts, and no evidence record does, on the default path's proof with the
+        # store-bound and motion ledgers (their earlier records are no change).
+        self.build_functions(owner("func_c"), {"func_c": "push {lr}\nmovs r3, #0\nmovs r0, #0\npop {r1}\nbx r1"})
+        proof = self.prove_default()
+        # Every ledger already holds a record (rv-137-2): a field read in the wrong place, empty at the time,
+        # would otherwise pass.
+        early = fixture.OWNER
+        proof.loop_replays.setdefault(early, set()).add((early, (), (), ((early, 4),), (), ()))
+        proof.bios_summaries.scalar[early] = {}
+        proof.call_via_records[(early, early + 1)] = {"premises": [[early, early + 1, 3, "crossed"]]}
+        proof.forward_trusted_calls.add((0, early, early + 1))
+        proof.forward_releases.setdefault(early, set()).add(-8)
+        proof.forward_callee_releases.add(early)
+        proof.store_bounds.pruned[(early, early + 2, early)] = 1
+        proof.iwram_image_calls.add((early, DESTINATION))
+        proof.fresh_block_uses.add((early, early + 2, early + 4))
+        proof.released_calls[(early, early, early, (2,))] = {}
+        proof.released_unmarked.add((early, 3))
+        saved = proof._snapshot_ledgers()
+        self.assertEqual(proof._premised_since(saved), [])
+        self.assertEqual(proof._released_calls_since(saved), set())
+        site = self.site_of("func_c")[0]
+        proof.released_calls[(site, site, site, (2,))] = {}
+        self.assertEqual(proof._released_calls_since(saved), {(site, site, site, (2,))})
+        proof._restore_ledgers(saved)
+        self.assertEqual(set(proof.released_calls), {(early, early, early, (2,))})
+        premise = dict(
+            loop_replays=lambda: proof.loop_replays.setdefault(site, set()).add((site, (), (), ((site, 4),), (), ())),
+            bios=lambda: proof.bios_summaries.scalar.update({site: {}}),
+            call_via_records=lambda: proof.call_via_records.setdefault((site, site + 1), {"premises": []})[
+                "premises"].append([site, site + 1, 3, "crossed"]),
+            forward_trusted_calls=lambda: proof.forward_trusted_calls.add((0, site, site + 1)),
+            forward_releases=lambda: proof.forward_releases.setdefault(site, set()).add(-4),
+            forward_callee_releases=lambda: proof.forward_callee_releases.add(site),
+            store_bounds=lambda: proof.store_bounds.pruned.update({(site, site + 2, site): 1}),
+            motion=lambda: proof.motion_summaries.observations.update({"site": {}}),
+            iwram_image_calls=lambda: proof.iwram_image_calls.add((site, DESTINATION)),
+            fresh_block_uses=lambda: proof.fresh_block_uses.add((site, site + 2, site + 4)))
+        evidence = dict(
+            loop_replays=lambda: proof.loop_replays.setdefault(site, set()).add((site, (), (), (), ((site, 1),), ())),
+            dependencies=lambda: proof.dependencies.update({site: b""}),
+            call_via_records=lambda: proof.call_via_records.setdefault((site, site + 1), {"premises": []}),
+            forward_slot_records=lambda: proof.forward_slot_records.add((site, site, 0, 0)),
+            split_joins=lambda: proof.split_joins.update({(site, site, 0, 0, 0): None}),
+            dead=lambda: proof.dead_registers.calls.update({(site, site, ()): {}}),
+            copies=lambda: proof.copy_summaries.observations.update({"site": {}}),
+            switches=lambda: proof.switch_callees.records.update({site: {}}))
+        for kind, grows in (("premise", premise), ("evidence", evidence)):
+            for name, grow in grows.items():
+                with self.subTest(kind=kind, ledger=name):
+                    grow()
+                    self.assertEqual(proof._premised_since(saved), [name] if kind == "premise" else [])
+                    proof._restore_ledgers(saved)
+                    self.assertEqual(proof._premised_since(saved), [])
+
+    def test_a_ledger_without_a_kind_counts_as_premise_bearing(self):
+        self.build_functions(owner("func_c"), {"func_c": "push {lr}\nmovs r3, #0\nmovs r0, #0\npop {r1}\nbx r1"})
+        proof = self.prove_default()
+        saved = proof._snapshot_ledgers()
+        proof.dependencies[self.site_of("func_c")[0]] = b""
+        self.assertEqual(proof._premised_since(saved), [])
+        with patch.dict(match.LEDGER_KINDS):
+            del match.LEDGER_KINDS["dependencies"]
+            self.assertEqual(proof._premised_since(saved), ["dependencies"])
+
+    def test_the_preference_with_store_bound_and_motion_ledgers(self):
+        # T1's shape on the default path's proof, whose snapshots carry the store-bound and motion ledgers with
+        # an earlier pass's records: the inspection gives way, and those records stay as they were.
+        self.build_functions(owner("func_c"), {"func_c": image_call()})
+        proof = self.prove_default()
+        self.assertEqual(self.dead_sites(proof), set(self.site_of("func_c")))
+        self.assertEqual(iwram.calls(proof), set())
+        self.assertEqual(proof.store_bounds.refusing, {(fixture.OWNER, fixture.OWNER): 1})
+        self.assertEqual(proof.store_bounds.pruned, {})
+        self.assertEqual(set(proof.motion_summaries.observations), {"earlier"})
+
+    def test_a_store_bound_or_motion_premise_is_not_premise_free(self):
+        # func_c's inspection states nothing of its own, but a store bound or a motion wrapper summary recorded
+        # during it (as when func_c replays a reviewed row callee, or calls a pinned wrapper) is a premise: the
+        # dead-register proof is kept, and the record goes with the inspection.
+        self.build_functions(owner("func_c"), {"func_c": "push {lr}\nmovs r3, #0\nmovs r0, #0\npop {r1}\nbx r1"})
+        callee = self.symbols["func_c"]
+        original = match.BufferCallProof._replayed_arguments
+        for ledger, record in (
+                ("store_bounds", lambda proof: proof.store_bounds.pruned.update({(callee, callee, 0): 1})),
+                ("motion", lambda proof: proof.motion_summaries.observations.update({"func_c": {}}))):
+            def replayed(proof, address, *args, **kwargs):
+                result = original(proof, address, *args, **kwargs)
+                if address == callee:
+                    record(proof)
+                return result
+            with self.subTest(ledger=ledger):
+                self.assertEqual(self.dead_sites(self.prove_default()), set())
+                with patch.object(match.BufferCallProof, "_replayed_arguments", replayed):
+                    proof = self.prove_default()
+                self.assertEqual(self.dead_sites(proof), set(self.site_of("func_c")))
+                self.assertEqual(proof.store_bounds.pruned, {})
+                self.assertEqual(set(proof.motion_summaries.observations), {"earlier"})
 
     def test_a_dropped_inspection_leaves_no_cached_callee_saved_result(self):
         # rv-137-2's P1, at this rule: func_c (covered) keeps its frame in R4 across func_t, whose call through

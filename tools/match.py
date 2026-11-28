@@ -20,6 +20,7 @@ instruction the compiler decided differently.
 """
 
 import argparse
+import collections
 import contextlib
 import hashlib
 import io
@@ -3820,6 +3821,46 @@ def plain_stack_use(instruction):
         sp_immediate_access(instruction) is not None
 
 
+# Every ledger an inspection writes (BufferCallProof._snapshot_ledgers), by name.  The forwarded-slot ledgers are
+# None on a proof without the default forwarding, the store-bound and motion ledgers on one without those rules.
+Ledgers = collections.namedtuple("Ledgers", (
+    "loop_replays", "dependencies", "callee_clobbers", "callee_trusted", "far_jumps", "bios", "copies", "switches",
+    "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
+    "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
+    "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses"))
+
+# What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
+# premise (dead_register.DeadStackRegisters.prefer):
+# * "premise": records whose report lines state a premise.  The inspection is premise-bearing when one is new:
+#   a loop replay that trusts a register across an unwalked call, a BIOS summary, a call-via target resting on
+#   crossed calls, a forwarded-slot release or trusted call, a store bound (STORE premise; its measure pass ends
+#   paths unverified), a motion wrapper summary, a boot-image call or a fresh-block row;
+# * "evidence": premise-free records, dropped with a replaced inspection as the refused-inspection fallback drops
+#   them (the call is then one the walk does not inspect);
+# * "kept": the released-scratch rule's ledgers, which a later call of an inner callee reads; a replaced
+#   inspection leaves them as they are (they only ever mark and refuse).
+# A ledger with no entry here counts as premise-bearing whenever it changes.
+LEDGER_KINDS = dict(
+    loop_replays="premise", dependencies="evidence", callee_clobbers="evidence", callee_trusted="evidence",
+    far_jumps="evidence", bios="premise", copies="evidence", switches="evidence", dead="evidence",
+    split_joins="evidence", call_via_records="premise", call_via_effective="evidence", forward_slot_records="evidence",
+    forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
+    store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
+    released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise")
+
+
+def _ledger_premised(name, before, after):
+    """Whether ledger ``name`` went from ``before`` to ``after`` with a new record that states a premise."""
+    if before == after:
+        return False
+    if name == "loop_replays":         # a replay that trusts nothing states none (its pruned edges are proved)
+        return any(record[3] for callee, records in after.items() for record in records - before.get(callee, set()))
+    if name == "call_via_records":     # a target the walk resolved from a fact states none
+        return any(len(record["premises"]) > len(before.get(key, {}).get("premises", ()))
+                   for key, record in after.items())
+    return True
+
+
 class BufferCallProof:
     word_provenance = False
     callee_frames = False
@@ -4167,84 +4208,91 @@ class BufferCallProof:
         return result
 
     def _snapshot_ledgers(self):
-        """Every ledger an inspection writes, so an aborted or replaced pass leaves no record."""
-        return (({callee: set(records) for callee, records in self.loop_replays.items()},
-                 dict(self.dependencies), dict(self.callee_clobbers), dict(self.callee_trusted),
-                 dict(self.far_jumps)),
-                self.bios_summaries.copy() if self.bios_summaries is not None else None,
-                None if self.copy_summaries is None else
-                (dict(self.copy_summaries.contracts), dict(self.copy_summaries.observations)),
-                dict(self.switch_callees.records) if self.switch_callees is not None else None,
-                self.dead_registers.snapshot() if self.dead_registers is not None else None,
-                dict(self.split_joins),
-                ({key: dict(record) for key, record in self.call_via_records.items()},
-                 dict(self.call_via_effective)),
-                (set(self.forward_slot_records), set(self.forward_trusted_calls),
-                 {site: set(words) for site, words in self.forward_releases.items()},
-                 set(self.forward_callee_releases))
-                # Only the default forwarding proofs: the opt-in forwarding policies keep their ledgers as before.
-                if self.default_forwarding else None,
-                self.store_bounds.snapshot() if self.store_bounds is not None else None,
-                self.motion_summaries.snapshot() if self.motion_summaries is not None else None,
-                (set(self.released_scratch), set(self.released_kills), set(self.released_unmarked),
-                 dict(self.released_calls)),
-                set(self.iwram_image_calls),
-                set(self.fresh_block_uses))
+        """Every ledger an inspection writes (``Ledgers``), so an aborted or replaced pass leaves no record."""
+        forward = (set(self.forward_slot_records), set(self.forward_trusted_calls),
+                   {site: set(words) for site, words in self.forward_releases.items()},
+                   set(self.forward_callee_releases)) \
+            if self.default_forwarding else (None,) * 4
+        # Only the default forwarding proofs: the opt-in forwarding policies keep their ledgers as before.
+        return Ledgers(
+            loop_replays={callee: set(records) for callee, records in self.loop_replays.items()},
+            dependencies=dict(self.dependencies), callee_clobbers=dict(self.callee_clobbers),
+            callee_trusted=dict(self.callee_trusted), far_jumps=dict(self.far_jumps),
+            bios=self.bios_summaries.copy() if self.bios_summaries is not None else None,
+            copies=None if self.copy_summaries is None else
+            (dict(self.copy_summaries.contracts), dict(self.copy_summaries.observations)),
+            switches=dict(self.switch_callees.records) if self.switch_callees is not None else None,
+            dead=self.dead_registers.snapshot() if self.dead_registers is not None else None,
+            split_joins=dict(self.split_joins),
+            call_via_records={key: dict(record) for key, record in self.call_via_records.items()},
+            call_via_effective=dict(self.call_via_effective),
+            forward_slot_records=forward[0], forward_trusted_calls=forward[1], forward_releases=forward[2],
+            forward_callee_releases=forward[3],
+            store_bounds=self.store_bounds.snapshot() if self.store_bounds is not None else None,
+            motion=self.motion_summaries.snapshot() if self.motion_summaries is not None else None,
+            released_rows=set(self.released_scratch), released_kills=set(self.released_kills),
+            released_unmarked=set(self.released_unmarked), released_calls=dict(self.released_calls),
+            iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses))
 
-    def _premised_since(self, saved):
-        """Whether an inspection since ``saved`` (``_snapshot_ledgers``) used a premise rule of this proof:
-        a fresh-block row, a boot IWRAM image call, or a call-via target resting on crossed calls."""
-        via = saved[6][0]
-        return bool(set(self.fresh_block_uses) - saved[12] or set(self.iwram_image_calls) - saved[11] or
-                    any(len(record["premises"]) > len(via.get(key, {}).get("premises", ()))
-                        for key, record in self.call_via_records.items()))
+    def _premised_since(self, saved, now=None):
+        """The ledgers in which an inspection since ``saved`` (``_snapshot_ledgers``; ``now``, the ledgers as
+        they stand) recorded something that states a premise (``LEDGER_KINDS``), or that changed without a
+        kind; empty when it stated none."""
+        now = now if now is not None else self._snapshot_ledgers()
+        return [name for name in Ledgers._fields if LEDGER_KINDS.get(name) not in ("evidence", "kept") and
+                (_ledger_premised(name, getattr(saved, name), getattr(now, name))
+                 if name in LEDGER_KINDS else getattr(saved, name) != getattr(now, name))]
 
     def _released_calls_since(self, saved):
         """The calls an inspection since ``saved`` marked with a released callee frame address."""
-        return set(self.released_calls) - set(saved[10][3])
+        return set(self.released_calls) - set(saved.released_calls)
+
+    @staticmethod
+    def _keeping(saved, inspected):
+        """``saved`` with the "kept" ledgers (``LEDGER_KINDS``) as ``inspected`` has them."""
+        return saved._replace(**{name: getattr(inspected, name) for name, kind in LEDGER_KINDS.items()
+                                 if kind == "kept"})
 
     def _restore_ledgers(self, saved):
-        snapshot, bios_snapshot, copy_snapshot, switch_snapshot, dead_snapshot, split_snapshot, via_snapshot, \
-            forward_snapshot, bound_snapshot, motion_snapshot, released_snapshot, image_snapshot, fresh_snapshot = saved
-        if bound_snapshot is not None:
-            self.store_bounds.restore(bound_snapshot)
-        if motion_snapshot is not None:
-            self.motion_summaries.restore(motion_snapshot)
-        self.iwram_image_calls = set(image_snapshot)
-        self.fresh_block_uses = set(fresh_snapshot)
-        if forward_snapshot is not None:
-            for ledger, values in zip((self.forward_slot_records, self.forward_trusted_calls), forward_snapshot):
+        if saved.store_bounds is not None:
+            self.store_bounds.restore(saved.store_bounds)
+        if saved.motion is not None:
+            self.motion_summaries.restore(saved.motion)
+        self.iwram_image_calls = set(saved.iwram_image_calls)
+        self.fresh_block_uses = set(saved.fresh_block_uses)
+        if self.default_forwarding:
+            for ledger, values in ((self.forward_slot_records, saved.forward_slot_records),
+                                   (self.forward_trusted_calls, saved.forward_trusted_calls),
+                                   (self.forward_releases, saved.forward_releases),
+                                   (self.forward_callee_releases, saved.forward_callee_releases)):
                 ledger.clear()
                 ledger.update(values)
-            self.forward_releases.clear()
-            self.forward_releases.update(forward_snapshot[2])
-            self.forward_callee_releases.clear()
-            self.forward_callee_releases.update(forward_snapshot[3])
         self.split_joins.clear()
-        self.split_joins.update(split_snapshot)
+        self.split_joins.update(saved.split_joins)
         self.call_via_records.clear()
-        self.call_via_records.update(via_snapshot[0])
+        self.call_via_records.update(saved.call_via_records)
         self.call_via_effective.clear()
-        self.call_via_effective.update(via_snapshot[1])
+        self.call_via_effective.update(saved.call_via_effective)
         self.released_scratch, self.released_kills, self.released_unmarked = \
-            (set(values) for values in released_snapshot[:3])
-        self.released_calls = dict(released_snapshot[3])
-        for ledger, values in zip((self.loop_replays, self.dependencies, self.callee_clobbers, self.callee_trusted,
-                                   self.far_jumps), snapshot):
+            set(saved.released_rows), set(saved.released_kills), set(saved.released_unmarked)
+        self.released_calls = dict(saved.released_calls)
+        for ledger, values in ((self.loop_replays, saved.loop_replays), (self.dependencies, saved.dependencies),
+                               (self.callee_clobbers, saved.callee_clobbers),
+                               (self.callee_trusted, saved.callee_trusted), (self.far_jumps, saved.far_jumps)):
             ledger.clear()
             ledger.update(values)
-        if bios_snapshot is not None:
-            self.bios_summaries.restore(bios_snapshot)
-        if copy_snapshot is not None:
+        if saved.bios is not None:
+            self.bios_summaries.restore(saved.bios)
+        if saved.copies is not None:
             for ledger, values in zip((self.copy_summaries.contracts, self.copy_summaries.observations),
-                                      copy_snapshot):
+                                      saved.copies):
                 ledger.clear()
                 ledger.update(values)
-        if switch_snapshot is not None:
+        if saved.switches is not None:
             self.switch_callees.records.clear()
-            self.switch_callees.records.update(switch_snapshot)
-        if dead_snapshot is not None:
-            self.dead_registers.restore(dead_snapshot)
+            self.switch_callees.records.update(saved.switches)
+        if saved.dead is not None:
+            self.dead_registers.restore(saved.dead)
 
     def _replayed_arguments(self, address, arguments, stack, incoming, protected, **context):
         if self.runtime_summaries is not None and self.runtime_summaries.covers(address):
