@@ -18,6 +18,7 @@ import ignored_leaf_alias_profile as ignored
 import owner_admission_profile as owner
 import match_evidence
 import standing_premise
+import report_fixtures
 
 CALLER = ('push {lr}\nsub sp, #8\nmov r1, sp\nmovs r0, #0\n'
           'bl callee\nadd sp, #8\npop {r1}\nbx r1')
@@ -275,9 +276,9 @@ class CompilerLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'manifest differs'):
             owner.verify(caller_data,self.A,rom,mapping,index,objects,wrong,
                 bindings=result[1]['bindings'],selector=ignored.SELECTOR)
-        self.assertFalse(owner.report_matches(report.replace(ignored.SCHEMA,owner.ACYCLIC_SCHEMA),
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report.replace(ignored.SCHEMA,owner.ACYCLIC_SCHEMA)),
                                               self.root,self.A))
-        self.assertFalse(owner.report_matches(report.replace('"r1"','"r0"'),self.root,self.A))
+        self.assertFalse(owner.report_matches(report_fixtures.uncarried(report.replace('"r1"','"r0"')),self.root,self.A))
         # Each identity/input can independently stale otherwise exact caller
         # bytes. Restore the original bytes after every negative control.
         controls={self.root/'src/08010000.c':CALLER_SOURCE.encode()+b'\n',
@@ -290,12 +291,12 @@ class CompilerLifecycleTests(unittest.TestCase):
             with self.subTest(stale_input=path.name):
                 try:
                     path.write_bytes(changed)
-                    self.assertFalse(owner.report_matches(report,self.root,self.A))
+                    self.assertFalse(owner.report_matches(report_fixtures.uncarried(report),self.root,self.A))
                 finally:path.write_bytes(original)
         header=self.root/'include/added.h'
         try:
             header.write_text('typedef unsigned int fixture_word;\n')
-            self.assertFalse(owner.report_matches(report,self.root,self.A))
+            self.assertFalse(owner.report_matches(report_fixtures.uncarried(report),self.root,self.A))
         finally:header.unlink()
         import status
         import rebuild

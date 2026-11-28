@@ -38,7 +38,7 @@ class SoftwareDoubleDivisionTests(fixture.SoftwareDoubleTests):
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
             path=self.root/'src/08000000.c'
             path.write_text(SOURCE.replace('numerator / denominator','numerator / 7'))
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
 
     def test_original_elf_alias_addend_and_wrong_link_refused(self):
         self.fixture(SOURCE)

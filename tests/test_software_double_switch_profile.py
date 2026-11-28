@@ -85,7 +85,7 @@ class SoftwareDoubleSwitchTests(unittest.TestCase):
         with opening,reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
             path=self.root/'src/08000000.c';path.write_text(SOURCE.replace('7.0','8.0'))
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
 
     def test_switch_dynamic_division_and_bounded_remainder_keep_typed_context(self):
         source=SOURCE.replace('case 4: return (double)func_08000200(value);',

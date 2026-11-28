@@ -37,7 +37,7 @@ class SoftwareDoubleModTests(fixture.SoftwareDoubleTests):
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root/'src/08000000.c').write_text(SOURCE.replace('% 7', '% 9'))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_remainder_domain_and_divisor_are_not_assumed(self):
         for source in (SOURCE.replace('(short)(int)', '(int)'),
@@ -198,11 +198,11 @@ int func_08000000(double value) { return (short)(int)(value+(double)samples[1])%
             path=self.root/'config/data_symbols.json'
             raw=path.read_bytes()
             path.write_text('{"samples":"0x08394354"}')
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
             path.write_bytes(raw)
             path=self.root/'include/objects.h'
             path.write_text('extern const unsigned short samples[];\n')
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
         for field in ('data','remainder'):
             manifest=copy.deepcopy(self.manifest)
             del manifest[field]

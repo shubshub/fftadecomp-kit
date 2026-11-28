@@ -41,7 +41,7 @@ class SoftwareDoubleNegationTests(unittest.TestCase):
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root / "src/08000000.c").write_text(SOURCE.replace("-value", "value"))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_negation_does_not_require_unproved_numeric_operand_bounds(self):
         # Unsigned two's-complement negation is also naturally emitted under

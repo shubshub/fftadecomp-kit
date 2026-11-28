@@ -54,7 +54,7 @@ class SoftwareDoubleUnsignedTests(unittest.TestCase):
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root / "src/08000000.c").write_text(SOURCE.replace("return result;", "return 0;"))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_word_conversion_and_negation_are_original_compiler_helpers(self):
         for source, names in (("unsigned int func_08000000(double v) { return (unsigned int)v; }", {"__fixunsdfsi"}),

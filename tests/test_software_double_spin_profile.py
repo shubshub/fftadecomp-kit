@@ -81,11 +81,11 @@ class SoftwareDoubleSpinTests(unittest.TestCase):
         opening, reading = self.patched_rom()
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
-            self.assertFalse(profile.report_matches(report.replace(match.inert_spin.CONTROL_FLOW,
-                                          'closed leaf CFG'),self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report.replace(match.inert_spin.CONTROL_FLOW,
+                                          'closed leaf CFG')),self.root,BASE))
             path=self.root/'src/08000000.c'
             path.write_text(SOURCE.replace('<= 2','<= 3'))
-            self.assertFalse(profile.report_matches(report,self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
 
     def test_manifest_must_pin_exact_policy_and_every_offset(self):
         self.fixture()
@@ -129,7 +129,7 @@ class SoftwareDoubleSpinTests(unittest.TestCase):
         opening,reading=self.patched_rom()
         with opening,reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report),self.root,BASE))
-            self.assertFalse(profile.report_matches(report+'\n* inert spins: forged',self.root,BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report+'\n* inert spins: forged'),self.root,BASE))
         with self.assertRaisesRegex(ValueError,'requires a reachable nonreturning'):
             match.verify_leaf_instructions(self.body,BASE,True,self.calls,
                 double_context=(self.rom,self.mapping,self.index,self.bindings),inert_spin_context={})

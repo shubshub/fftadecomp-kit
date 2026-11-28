@@ -182,7 +182,7 @@ class FunctionThunkSwitchElfTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256((self.root / "original.o").read_bytes()).hexdigest(),
                          self.original_hash)
         (self.root / "src/08000000.c").write_text(SOURCE.replace("value - 7", "value - 8"))
-        self.assertFalse(profile.report_matches(report, self.root, BASE))
+        self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_default_legacy_linking_stays_closed(self):
         with self.assertRaises(ValueError):
@@ -323,7 +323,7 @@ class FunctionThunkSwitchElfTests(unittest.TestCase):
             original = (self.root / path).read_bytes()
             (self.root / path).write_bytes(original + b" ")
             with self.subTest(path=path):
-                self.assertFalse(profile.report_matches(report, self.root, BASE))
+                self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root / path).write_bytes(original)
 
     def test_explicit_thunk_names_and_nonfixed_compiler_configuration_remain_rejected(self):

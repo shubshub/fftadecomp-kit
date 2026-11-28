@@ -47,7 +47,7 @@ class PublicUnsignedConversionTests(unittest.TestCase):
         with opening, reading:
             self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
             (self.root / "src/08000000.c").write_text(SOURCE.replace("return (unsigned long long)value;", "return 0;"))
-            self.assertFalse(profile.report_matches(report, self.root, BASE))
+            self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, BASE))
 
     def test_exact_owner_has_full_identity_and_closed_restoring_abi(self):
         self.fixture(SOURCE)
@@ -94,7 +94,7 @@ class PublicUnsignedConversionTests(unittest.TestCase):
         report = (self.root / "docs/match/08142864.md").read_text()
         self.assertTrue(profile.report_matches(report_fixtures.uncarried(report), self.root, start))
         self.assertIn(f"{end-start}/{end-start} bytes", report)
-        self.assertFalse(profile.report_matches(report.replace("__gedf2", "__ltdf2"), self.root, start))
+        self.assertFalse(profile.report_matches(report_fixtures.uncarried(report.replace("__gedf2", "__ltdf2")), self.root, start))
         runner = match.Runner(match.DEFAULT_CC, root=self.root, timeout=120)
         with runner.workspace() as workspace:
             _, _, original = match.compile_object(runner, workspace, self.args, self.root, start, "src/08142864.c")
@@ -107,7 +107,7 @@ class PublicUnsignedConversionTests(unittest.TestCase):
                                         self.runtime_rom, double_bindings={}, double_index=self.index)
         # An unused, macro-pasted explicit runtime name leaves the ELF unchanged.
         source.write_text("#define CAT(a,b) a ## b\nextern int CAT(__ge,df2)(double,double);\n" + natural)
-        self.assertFalse(profile.report_matches(report, self.root, start))
+        self.assertFalse(profile.report_matches(report_fixtures.uncarried(report), self.root, start))
         with runner.workspace() as workspace:
             _, _, original = match.compile_object(runner, workspace, self.args, self.root, start, "src/08142864.c")
             with self.assertRaisesRegex(ValueError, "compiler-generated"):
