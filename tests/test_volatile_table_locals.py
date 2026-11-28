@@ -115,8 +115,39 @@ class BindingTests(unittest.TestCase):
                      prefix="extern void g(const Callback *copy);\n")
         self.refused(CONST, "copy = g_cb;\n    copy[0](0, 5);", "also named outside a body",
                      prefix="const Callback *copy;\n")
-        # assigned but never declared as such in a body (a member of the name elsewhere)
+        # assigned but never declared as such in a body
         self.refused(CONST, "copy = g_cb;\n    copy[0](0, 5);", "not declared as a pointer to its element type")
+
+    def test_a_member_of_the_local_s_name_is_refused(self):
+        bound = "const Callback *copy = g_cb;\n    copy[0](0, 5);\n    "
+        inside = "also named inside a struct, union, enum or initialiser"
+        # a struct or union in the body with a member of the name, called through `.` or `->` or only
+        # declared: the member's declaration is no declaration of the local (review finding)
+        for call in ("struct { const Callback *copy; } s;\n    " + bound + "s.copy[0](0, 5);",
+                     "struct { const Callback *copy; } s, *p = &s;\n    " + bound + "p->copy[0](0, 5);",
+                     "struct { const Callback *copy; } s;\n    " + bound + "s.copy = 0;",
+                     "struct __attribute__((packed)) { const Callback *copy; } s;\n    " + bound + "s.copy = 0;",
+                     "union { const Callback *copy; int n; } u;\n    " + bound + "u.n = 0;",
+                     bound + "void (*v[1])(void *, u32) = { copy[0] };"):
+            with self.subTest(call=call):
+                self.refused(CONST, call, inside)
+        # a member access of the name whose struct the text does not define is refused by itself
+        for call in ("struct S *p;\n    " + bound + "p->copy[0](0, 5);",
+                     "extern struct S g_t;\n    " + bound + "g_t.copy[0](0, 5);"):
+            with self.subTest(call=call):
+                self.refused(CONST, call, "a member of that name is used")
+        # a member at file scope, used through a pointer or only declared: body_uses counts its braces
+        for prefix, use in (("struct S { const Callback *copy; };\nextern struct S *g_s;\n", "g_s->copy[0](0, 5);"),
+                            ("struct S { const Callback *copy; };\n", "g_cb[0](1, 2);"),
+                            ("union U { int copy; };\n", "g_cb[0](1, 2);")):
+            with self.subTest(prefix=prefix):
+                self.refused(CONST, bound + use, "outside a function body", prefix=prefix)
+        # blocks of every statement kind still hold the local
+        self.assertEqual(self.bound(CONST, "const Callback *copy = g_cb;\n    if (n) {\n        copy[0](0, 5);\n"
+                                           "    } else {\n        copy[0](1, 2);\n    }\n    do {\n"
+                                           "        copy[0](2, 3);\n    } while (n);\n    switch (n) {\n"
+                                           "    case 1: {\n        copy[0](3, 4);\n    }\n    }",
+                                    prefix="extern int n;\n"), {"copy"})
 
     def test_without_the_element_type_the_binding_refuses_as_before(self):
         refusal = (None, "{name} is used other than as a direct call through its declared type")
