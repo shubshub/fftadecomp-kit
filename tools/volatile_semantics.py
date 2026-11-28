@@ -230,6 +230,18 @@ FAR_JUMP = "far-jump"
 # kit#375, rule T: match.py sets the compiler's memcpy binding that the copy80 route authenticated
 # ({"helper": address, "site": address, "selector": name}); without it memcpy stays untyped
 COMPILER_COPY = contextvars.ContextVar("compiler_copy_binding", default=None)
+# kit#616: match.py sets a DoubleHelpers, the pinned software-double helpers a call may reach by
+# name with their checked word interfaces; without one a helper call has no prototype and is refused
+DOUBLE_HELPERS = contextvars.ContextVar("software_double_helpers", default=None)
+# kit#616: the fixed call interface of every helper software_double_profile pins, (argument words
+# taken from r0-r3, result words returned from r0); a binary64 or a 64-bit integer is two words.
+# DoubleHelpers checks each row against the helper's pinned ROM body before a call relies on it.
+DOUBLE_INTERFACES = {"__floatsidf": (1, 2),
+                     "__fixdfsi": (2, 1), "__fixunsdfsi": (2, 1), "__truncdfsf2": (2, 1),
+                     "__floatdidf": (2, 2), "__fixunsdfdi": (2, 2), "__negdf2": (2, 2), "__negdi2": (2, 2),
+                     "__adddf3": (4, 2), "__subdf3": (4, 2), "__muldf3": (4, 2), "__divdf3": (4, 2),
+                     "__muldi3": (4, 2), "__divdi3": (4, 2),
+                     "__ltdf2": (4, 1), "__cmpdi2": (4, 1)}
 # kit#375, rule U: the signatures key of a callee's `void *` parameter indices
 VOID_POINTERS = "void-pointer-parameters"
 MAX_PATHS = 1024
@@ -2120,8 +2132,15 @@ class Executor:
         return arity
 
     def call(self, target, text, record, via=None):
+        helpers, helper = DOUBLE_HELPERS.get(), None
         if isinstance(target, str) and target in RUNTIME_ARITY:
             count, trusted = RUNTIME_ARITY[target], True
+        elif isinstance(target, str) and helpers is not None and target in helpers.words:
+            try:
+                helper = helpers.interface(target)
+            except SemanticError as error:
+                self.fail(text, str(error))
+            count, trusted = helper[0], True
         elif isinstance(target, tuple) and target[0] == "swi":
             count, trusted = 4, False        # BIOS calls take r0-r3 only
         elif isinstance(target, tuple) and target[0] == "via":
@@ -2150,7 +2169,12 @@ class Executor:
         interface = None
         if not trusted and isinstance(target, str) and self.interfaces is not None:
             interface = self.interfaces(target)
-        if interface is None:
+        if helper is not None:
+            # exact: the pinned body reads only its argument words and writes these on every path
+            record.guarded, record.derived = set(), target
+            record.interface = (helper[2], helper[3])
+            record.writes = set(helper[3]) | {"r12", "lr"}
+        elif interface is None:
             record.guarded = set() if trusted else set(ARGUMENT_REGISTERS) - named
         else:
             reads, writes = interface
@@ -2230,11 +2254,20 @@ class Executor:
             # the callee may hand the object's address back: its result stays opaque, and
             # may not become an address, a stored value, an argument or the return value
             self.whole_results.add(self.regs["r0"])
+        before, kept = {name: self.regs[name] for name in ("r1", "r2", "r3")}, set()
         for name in ("r1", "r2", "r3", "r12", "lr"):
             self.regs[name] = ("clobber", opaque, name)
+        if helper is not None:
+            # A written register, a two-word result's r1 included, is this call's own value.  One
+            # the helper may leave alone may keep what it held, so it compares with that too.
+            kept = {name for name in before if name not in helper[3]}
+            for name in kept:
+                self.regs[name] = ("clobber", opaque, name, before[name])
         if self.frame is not None:
             self.frame.returned(self, target, arguments)
+        kept &= self.derived
         self.derived -= {"r0", "r1", "r2", "r3", "r12", "lr"}
+        self.derived |= kept
         self.flags, self.flags_derived = ("clobber", opaque), False
         record.flags_written = True
         self.records.append(record)
@@ -2899,6 +2932,71 @@ class RomInterfaces:
                     for _, _, successors, _ in instructions.values() for successor in successors):
             raise SemanticError("callee CFG and decoding disagree")
         return instructions, address, returns
+
+
+class HelperCalls(list):
+    """the software-double helpers a passed check called, each with its checked interface, for record()"""
+    software_double_calls = True
+
+
+DOUBLE_NAME = "software-double-call-interface-v1"
+
+
+class DoubleHelpers:
+    """kit#616: the pinned software-double helpers a call may reach by name, and their interfaces.
+
+    DOUBLE_INTERFACES fixes how many words each helper takes from r0-r3 and how many it returns
+    from r0 (a double or a 64-bit integer is two words).  Nothing about a helper is
+    taken on trust from that table.  On the first helper call the profile's verify_identity pins
+    every helper body to the ROM and proves its closures: callee-saved registers and sp restored, a
+    return to the entry lr, no stack read at or above the entry sp and no write outside the
+    helper's own frame.  Then RomInterfaces reads the helper's pinned body: it must read exactly
+    its argument registers and write its result registers on every path.  Anything else, or an
+    interface that cannot be derived, refuses the call.  The result words are opaque values of the
+    call and its compared arguments; no IEEE arithmetic is modelled.
+    """
+
+    def __init__(self, rom, mapping, index):
+        import json
+        import software_double_profile as double
+        self.rom_image, self.mapping, self.index = rom, mapping, index
+        self.words = dict(DOUBLE_INTERFACES)
+        self.addresses = {**double.OPERATIONS, **double.WIDE_OPERATIONS}
+        self.rom = RomInterfaces(rom, json.loads(mapping))
+        self.pinned, self.checked, self.used = None, {}, set()
+
+    def interface(self, name):
+        """(argument words, result words, reads, writes) of a helper, or SemanticError"""
+        if self.pinned is None:
+            import software_double_profile as double
+            try:
+                double.verify_identity(self.rom_image, self.mapping, self.index)
+                self.pinned = True
+            except ValueError as error:
+                self.pinned = f"the software-double helpers are not pinned to this ROM: {error}"
+        if self.pinned is not True:
+            raise SemanticError(self.pinned)
+        if name not in self.checked:
+            arguments, results = self.words[name]
+            derived = self.rom(f"func_{self.addresses[name]:08X}")
+            if derived is None:
+                raise SemanticError(f"the ROM interface of {name} cannot be derived")
+            reads, writes = derived
+            if reads != frozenset(f"r{n}" for n in range(arguments)) or \
+                    not {f"r{n}" for n in range(results)} <= writes:
+                raise SemanticError(
+                    f"the ROM code of {name} reads {{{', '.join(sorted(reads))}}} and writes "
+                    f"{{{', '.join(sorted(writes))}}}, not its {arguments}-word arguments and "
+                    f"{results}-word result")
+            self.checked[name] = (arguments, results, reads, writes)
+        self.used.add(name)
+        return self.checked[name]
+
+    def record(self):
+        return HelperCalls(
+            f"{name} {self.checked[name][0]} in, {self.checked[name][1]} out (reads "
+            f"{{{', '.join(sorted(self.checked[name][2]))}}} writes {{{', '.join(sorted(self.checked[name][3]))}}})"
+            for name in sorted(self.used))
 
 
 # ---------------------------------------------------------------- comparison
@@ -3641,7 +3739,8 @@ def canonical_versions(value, events):
         if type(value[1]) is not int:
             raise SemanticError("a load depends on a raw call result its caller's trace pairing "
                                 "cannot renumber")
-        return (value[0], renumber(value[1])) + value[2:]
+        # a helper's clobber that may keep its register's old value carries that value last
+        return (value[0], renumber(value[1])) + tuple(canonical_versions(part, events) for part in value[2:])
     return tuple(canonical_versions(part, events) for part in value)
 
 
@@ -4270,6 +4369,19 @@ def compare(real_assembly, stripped_assembly, preprocessed, symbol, declaration,
     through its name.  interfaces, if given, is a RomInterfaces: the callees'
     argument registers derived from their ROM code.
     """
+    helpers = DOUBLE_HELPERS.get()
+    if helpers is not None:
+        helpers.used = set()
+    results = _compare_with_bios(real_assembly, stripped_assembly, preprocessed, symbol, declaration,
+                                 perturbed_assembly, interfaces)
+    if helpers is not None and helpers.used:
+        calls = helpers.record()
+        results = [result + (calls,) for result in results]
+    return results
+
+
+def _compare_with_bios(real_assembly, stripped_assembly, preprocessed, symbol, declaration, perturbed_assembly,
+                       interfaces):
     arguments = (real_assembly, stripped_assembly, preprocessed, symbol, declaration, perturbed_assembly)
     try:
         return _compare_bounded(*arguments, interfaces)
@@ -4338,6 +4450,10 @@ def _compare_compiles(real_assembly, stripped_assembly, preprocessed, symbol, de
         raise SemanticError("the real and stripped compiles define different functions")
     if normalised(real_outside) != normalised(stripped_outside):
         raise SemanticError("the real and stripped compiles differ outside their functions")
+    helpers = DOUBLE_HELPERS.get()
+    defined = sorted(set(real) & set(helpers.words)) if helpers is not None else []
+    if defined:
+        raise SemanticError(f"the source defines {defined[0]}, the name of a pinned software-double helper")
     names = set(real)
     for function in real.values():
         for index, (mnemonic, operands, _) in enumerate(function[0]):
@@ -4415,8 +4531,9 @@ def record(symbol, results, perturbed=False):
     for name, paths, read_modify_write, chained, *extra in results:
         loops = next((part for part in extra if getattr(part, "loop_induction", False)), None)
         bios = next((part for part in extra if getattr(part, "bios_calls", False)), None)
+        doubles = next((part for part in extra if getattr(part, "software_double_calls", False)), None)
         extra = [part for part in extra if not getattr(part, "loop_induction", False) and
-                 not getattr(part, "bios_calls", False)]
+                 not getattr(part, "bios_calls", False) and not getattr(part, "software_double_calls", False)]
         tested = next((part for part in extra if isinstance(part, tested_update.Rereads)), [])
         extra = [part for part in extra if not isinstance(part, tested_update.Rereads)]
         whole = next((part for part in extra if isinstance(part, WholeObjectArguments)), [])
@@ -4461,7 +4578,9 @@ def record(symbol, results, perturbed=False):
                      (f", {loops.describe()}" if loops else "") +
                      (f", BIOS calls by their GBATEK interfaces: {'; '.join(bios)} ({BIOS_NAME}, premise: "
                       f"{BIOS_PREMISE})" if bios else "") +
-                     (f", branch-proven constant stores: {'; '.join(constants)}" if constants else ""))
+                     (f", branch-proven constant stores: {'; '.join(constants)}" if constants else "") +
+                     (f", software-double helper calls by their pinned word interfaces, checked against "
+                      f"their ROM code: {'; '.join(doubles)} ({DOUBLE_NAME})" if doubles else ""))
     return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to the same "
             f"behaviour{', and a compile with the pinned bytes moved follows every pinned access' if perturbed else ''}; " +
             "; ".join(parts))

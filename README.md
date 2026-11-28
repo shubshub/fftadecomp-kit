@@ -6987,7 +6987,21 @@ symbolically along every path, and the check requires:
   dead load relied on as `callee interfaces from ROM: func_X reads {...}
   writes {...}`. Only ROM bytes and the function index
   are read, never source. Only the libgcc division helpers have an exact
-  interface otherwise. A BIOS call's code is not in the cartridge, so an
+  interface otherwise, apart from the pinned software-double helpers (kit#616).
+  A call to one of the sixteen helpers in `software_double_profile.OPERATIONS`
+  and `WIDE_OPERATIONS`, by its own name, compares a fixed number of argument
+  words: 1 for `__floatsidf`; 2 for the double-to-integer, integer-to-double,
+  truncation and negation helpers; 4 for the add, subtract, multiply and divide
+  helpers, `__ltdf2` and `__cmpdi2`. The table also gives each helper's 1 or 2
+  result words. Before a check relies on a row, the profile's identity check
+  pins every helper body and proves its closures, and the dataflow pass above
+  reads the helper's pinned body. The body must read exactly its argument
+  registers and write its result registers on every path. Any mismatch, an
+  interface that cannot be derived, or a source that defines a function of a
+  helper's name refuses the check. A register the helper may leave alone keeps
+  its old value, so it compares with that. The report names each helper used
+  under `software-double helper calls by their pinned word interfaces`.
+  A BIOS call's code is not in the cartridge, so an
   indexed `svc #n; bx lr` reads r0-r3 like any unknown callee; but a check
   that this refuses is run once more with each such wrapper of a listed
   call (Div, Sqrt, ArcTan2, CpuSet, CpuFastSet, BgAffineSet, ObjAffineSet,
