@@ -525,6 +525,111 @@ class IwramImageTests(unittest.TestCase):
         self.assertEqual(str(caught.exception), str(first.exception))
         self.assertEqual(iwram.calls(proof), set())
 
+    def build_functions(self, owner_body, functions):
+        """The owner and `functions` ({name: body}, each mapped), with img_quiet's symbol global."""
+        labels = [label for name in functions for label in (name, name + "_end")]
+        text = assembly(owner_body).replace(".global owner,", ".global img_quiet\n.global owner,", 1)
+        text = text.replace("owner_end:\n", ".global " + ", ".join(labels) + "\nowner_end:\n" + "".join(
+            f".balign 4\n{name}:\n{body}\n{name}_end:\n" for name, body in functions.items()), 1)
+        (self.root / "f.s").write_text(text)
+        self.build_text()
+        for name in functions:
+            self.entries.append({"rom": f"0x{self.symbols[name]:08X}", "end": f"0x{self.symbols[name + '_end']:08X}",
+                                 "mode": "thumb"})
+
+    def test_a_check_both_modes_refuse_leaves_no_cached_result(self):
+        # rv-137-2's P1.  func_c (inspected: the owner passes it its frame in R1, which it overwrites
+        # unread) keeps its own frame in R4 across func_t, whose call through _call_via_r3 (a target
+        # loaded from memory) is premised, and publishes the copy of R4 func_t hands back: its check
+        # refuses in both modes, and the dead-register fallback admits the call alias-free.  The
+        # owner then keeps its frame in R4 across func_t.  That check must compute func_t again and
+        # state its premise: the refused check leaves neither the premise nor the cached result.
+        import callee_saved_watch as watch
+        zero = "movs r0, #0\nmovs r1, #0\nmovs r2, #0\nmovs r3, #0\n"
+        func_t = (f"push {{lr}}\nldr r3, =0x02000050\nldr r3, [r3]\nt_call:\nbl 0x{R3:08X}\nadds r0, r4, #0\n"
+                  "pop {r1}\nbx r1\n.ltorg")
+        func_c = (f"push {{r4, lr}}\nsub sp, #8\nmovs r1, #0\nmov r4, sp\n{zero}bl func_t\nldr r1, =0x02000040\n"
+                  "str r0, [r1]\nadd sp, #8\npop {r4}\npop {r0}\nbx r0\n.ltorg")
+        owner = (f"push {{r4, lr}}\nsub sp, #8\nmov r1, sp\nmovs r0, #0\nbl func_c\nmov r4, sp\n{zero}bl func_t\n"
+                 "movs r0, #0\nmovs r1, #1\nstrh r1, [r4]\nadd sp, #8\npop {r4}\npop {r0}\nbx r0\n.ltorg")
+        self.build_functions(owner, {"func_t": func_t + "\n.global t_call", "func_c": func_c})
+        proof = self.prove()
+        site = self.symbols["t_call"]
+        self.assertTrue([record for record in watch.checker_for(proof).premises if site in record],
+                        "admitted without the premise func_t's unresolved call needs")
+
+    ZERO = "movs r0, #0\nmovs r1, #0\nmovs r2, #0\nmovs r3, #0\n"
+    QUIET = f"0x{DESTINATION:08X} + (img_quiet - img_start) + 1"
+
+    def keeping_frame_across(self, *callees):
+        """An owner that keeps its frame in R4 across a call to each of `callees` in turn."""
+        return ("push {r4, lr}\nsub sp, #8\nmov r4, sp\n" + "".join(f"{self.ZERO}bl {name}\n" for name in callees) +
+                "movs r3, #0\nstr r3, [r4]\nadd sp, #8\npop {r4}\npop {r0}\nbx r0\n.ltorg")
+
+    def test_a_repeated_check_does_not_use_the_first_mode_summaries(self):
+        # func_s calls img_quiet through _call_via_r2.  func_a and func_b each save the owner's R4,
+        # clear it and call func_s, so func_s is summarised there, not walked.  func_a's check admits
+        # in the first mode, whose summary of func_s leaves the image call unresolved under a premise.
+        # func_b first makes FORGOTTEN_CALLBACK's two calls, so its check is refused in the first mode
+        # and repeated, and the repeat summarises func_s again with img_quiet walked.  Each mode has
+        # its own summaries, so a check's records do not depend on which checks ran before it.
+        import callee_saved_watch as watch
+        func_s = f"push {{lr}}\nldr r2, ={self.QUIET}\ns_call:\nbl 0x{R2:08X}\npop {{r0}}\nbx r0\n.ltorg"
+        func_a = "push {r4, lr}\nmovs r4, #0\nmovs r0, #0\nbl func_s\npop {r4}\npop {r0}\nbx r0"
+        func_b = ("push {r4, lr}\nsub sp, #16\nldr r0, =func_cb + 1\nstr r0, [sp, #8]\nadd r0, sp, #4\n"
+                  f"ldr r2, ={self.QUIET}\nfirst:\nbl 0x{R2:08X}\nldr r3, [sp, #8]\nadds r0, r4, #0\n"
+                  f"bl 0x{R3:08X}\nmovs r4, #0\nmovs r0, #0\nbl func_s\nadd sp, #16\npop {{r4}}\npop {{r0}}\n"
+                  "bx r0\n.ltorg")
+        functions = {"func_s": func_s + "\n.global s_call", "func_a": func_a, "func_b": func_b, "func_cb": "bx lr"}
+
+        def run(*callees):
+            """The premises and image calls of func_s's call site, its addresses named (the owner's
+            length moves them)."""
+            self.build_functions(self.keeping_frame_across(*callees), functions)
+            proof = self.prove()
+            names = {self.symbols[name]: name for name in ("func_s", "s_call")}
+            site = self.symbols["s_call"]
+            return ({tuple(names.get(item, item) for item in record)
+                     for record in watch.checker_for(proof).premises if site in record},
+                    {("s_call", call[1]) for call in iwram.calls(proof) if call[0] == site})
+
+        self.build_functions(self.keeping_frame_across("func_b"), functions)
+        with self.assertRaisesRegex(ValueError, "the call-via thunk branches to the watched R3"):
+            self.prove_in("premise")
+        alone_a, alone_a_calls = run("func_a")
+        alone_b, alone_b_calls = run("func_b")
+        self.assertTrue(alone_a)
+        self.assertEqual(alone_a_calls, set())
+        self.assertEqual(alone_b, set())
+        self.assertTrue(alone_b_calls)
+        self.assertEqual(run("func_a", "func_b"), (alone_a, alone_b_calls))
+        self.assertEqual(run("func_b", "func_a"), (alone_a, alone_b_calls))
+
+    def test_a_repeated_check_has_the_probe_budget_of_a_fresh_check(self):
+        # func_r saves the owner's R4, clears it and calls func_rec, which recurses on a value read
+        # from memory: summarised, it is checked; walked instead, it nests too deeply.  func_r then
+        # reloads R4 and makes FORGOTTEN_CALLBACK's two calls, so its check is refused in the first
+        # mode and repeated.  The refused attempt's probe work is rolled back with it: under a budget
+        # of exactly what the check needs in the repeat's mode alone, the repeat still summarises
+        # func_rec.  One step less, and it cannot.
+        import callee_saved_watch as watch
+        func_rec = "push {lr}\ncmp r0, #0\nbeq 1f\nsubs r0, #1\nbl func_rec\n1:\npop {r1}\nbx r1"
+        func_r = ("push {r4, lr}\nsub sp, #16\nldr r1, =0x02000060\nldr r0, [r1]\nmovs r4, #0\nbl func_rec\n"
+                  "ldr r4, [sp, #16]\nldr r0, =func_cb + 1\nstr r0, [sp, #8]\nadd r0, sp, #4\n"
+                  f"ldr r2, ={self.QUIET}\nfirst:\nbl 0x{R2:08X}\nldr r3, [sp, #8]\nadds r0, r4, #0\n"
+                  f"bl 0x{R3:08X}\nadd sp, #16\npop {{r4}}\npop {{r0}}\nbx r0\n.ltorg")
+        self.build_functions(self.keeping_frame_across("func_r"),
+                             {"func_rec": func_rec, "func_r": func_r, "func_cb": "bx lr"})
+        with self.assertRaisesRegex(ValueError, "the call-via thunk branches to the watched R3"):
+            self.prove_in("premise")
+        work = watch.checker_for(self.prove_in("walk")).probe_work
+        self.assertGreater(work, 0)
+        with patch.object(watch, "PROBE_BUDGET", work):
+            self.assertIn(self.symbols["first"], {call[0] for call in iwram.calls(self.prove())})
+        with patch.object(watch, "PROBE_BUDGET", work - 1):
+            with self.assertRaises(ValueError):
+                self.prove()
+
     def test_a_check_the_first_mode_admits_is_not_repeated(self):
         # The 0x08019A8C shape: func_f overwrites the low half of a frame word holding a frame address,
         # gives img_quiet that word's address and stores the word's low half to memory.  Left
@@ -853,8 +958,9 @@ class SubprocessTests(unittest.TestCase):
 class RepeatedCheckSubprocessTests(unittest.TestCase):
     def test_a_repeated_check_at_issuance_and_in_replay(self):
         # BUFFER_ONLY's natural-C owner passes its buffer to func_08000400, which keeps it in R4 (and in
-        # no argument register) across its call of func_08000500 (FORGOTTEN_CALLBACK, func_cb at 0x08000600).  The callee-saved check
-        # of that call refuses in its first mode and admits repeated with every image call walked.
+        # no argument register) across its call of func_08000500 (FORGOTTEN_CALLBACK, func_cb at
+        # 0x08000600).  The callee-saved check of that call refuses in its first mode and admits
+        # repeated with every image call walked.
         # match.py, issuing as __main__, states the walked image call; the report replays, and does not
         # replay with the first mode alone.
         import callee_saved_watch as watch
@@ -862,7 +968,8 @@ class RepeatedCheckSubprocessTests(unittest.TestCase):
             probe = IwramImageTests("test_the_boot_copy_is_derived_from_the_rom")
             probe.root = Path(directory) / "probe"
             probe.root.mkdir()
-            (probe.root / "f.s").write_text(assembly("bx lr").replace(".global owner,", ".global img_quiet\n.global owner,", 1))
+            (probe.root / "f.s").write_text(
+                assembly("bx lr").replace(".global owner,", ".global img_quiet\n.global owner,", 1))
             probe.build_text()
             quiet = DESTINATION + probe.symbols["img_quiet"] - probe.symbols["img_start"]
             inner = IwramImageTests.FORGOTTEN_CALLBACK.replace("func_cb + 1", "0x08000601").replace(

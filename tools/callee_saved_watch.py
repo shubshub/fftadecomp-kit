@@ -903,29 +903,40 @@ class Checker:
         an image call unresolved forgets the frame words an escaped address may write, which can
         refuse later code that walking the routine keeps exact, while walking can leave bytes of
         unknown provenance that the premise does not.  Each mode is a complete check, so either
-        admission proves the call; if both refuse, the first refusal stands.  A check the first mode
-        admits is unchanged.  A top-level destination in the image keeps its call premise in both
-        modes: the first mode cannot refuse such a call, so it is never repeated."""
+        admission proves the call; if both refuse, the first refusal stands.  Each attempt is one
+        transaction (``_snapshot``, ``_rollback``): a refused attempt leaves no record and no cached
+        result behind, so a later check of the same callee computes it again with its records.  A
+        check the first mode admits is unchanged.  A top-level destination in the image keeps its
+        call premise in both modes: the first mode cannot refuse such a call, so it is never
+        repeated."""
         arguments = dict(caller=caller, site=site, known=known)
         if self.image_target is None or self.walk_images:
             return self._call(target, watched, constants, **arguments)
-        saved = self._ledgers()
+        # One transaction per attempt: a refused attempt leaves nothing behind, neither a record a
+        # report reads nor a cached result or summary whose records it would drop.
+        saved = self._snapshot()
         try:
             return self._call(target, watched, constants, **arguments)
         except WatchRefusal as refusal:
             first = refusal
-        self._restore(saved)
+        self._rollback(saved)
         self._image_mode(True)
+        walked = self._snapshot()
         try:
             return self._call(target, watched, constants, **arguments)
         except WatchRefusal:
-            self._restore(saved)
+            self._rollback(walked)
             raise first
         finally:
             self._image_mode(False)
 
     # The caches whose entries depend on how image calls are treated: each mode keeps its own.
     _MODE_CACHES = ("results", "continued", "isolated", "isolation_log", "probing", "assumed")
+    # Everything a check writes, in the current mode: what reports read (premises, mended, recursion,
+    # recursive, frames), what it caches with the records it made (the mode caches and the known-value
+    # probes), the spans it read, its probe budget and the image calls it resolved.  The ROM-derived
+    # caches (limits, leaves, heads) hold no record.
+    _TRANSACTION = _MODE_CACHES + ("premises", "mended", "recursion", "recursive", "frames", "probes", "spans")
 
     def _image_mode(self, walk):
         """Enter (``walk``) or leave the mode that walks every image call, swapping in its caches."""
@@ -938,19 +949,28 @@ class Checker:
             setattr(self, name, value)
         self.walk_images = walk
 
-    def _ledgers(self):
-        """What a check adds that reports read, and its probe budget: restored when it is repeated."""
-        return (set(self.premises), set(self.mended), {key: set(value) for key, value in self.recursion.items()},
-                {key: set(value) for key, value in self.recursive.items()},
-                None if self.trace is None else len(self.trace), self.probe_work, dict(self.spans),
+    def _snapshot(self):
+        """The state ``_rollback`` returns to: every field in ``_TRANSACTION`` (its sets of records
+        copied), the trace length, the probe budget and the proof's image calls."""
+        def copied(value):
+            if isinstance(value, dict):
+                return {key: set(item) if isinstance(item, set) else item for key, item in value.items()}
+            return type(value)(value)
+        return ({name: copied(getattr(self, name)) for name in self._TRANSACTION},
+                None if self.trace is None else len(self.trace), self.probe_work,
                 None if self.image_calls is None else set(self.image_calls))
 
-    def _restore(self, saved):
-        premises, mended, recursion, recursive, trace, work, spans, image_calls = saved
-        for ledger, values in ((self.premises, premises), (self.mended, mended), (self.recursion, recursion),
-                               (self.recursive, recursive), (self.spans, spans)):
-            ledger.clear()
-            ledger.update(values)
+    def _rollback(self, saved):
+        """Return to a ``_snapshot``, in place: the proof holds the image-call ledger, and the other
+        mode's caches are kept apart (``_image_mode``)."""
+        fields, trace, work, image_calls = saved
+        for name, value in fields.items():
+            current = getattr(self, name)
+            current.clear()
+            if isinstance(current, list):
+                current.extend(value)
+            else:
+                current.update(value)
         if trace is not None:
             del self.trace[trace:]
         self.probe_work = work
