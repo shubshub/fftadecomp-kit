@@ -26,6 +26,36 @@ import test_interposed_pool_switch as pool_tests
 
 A, B = pool_tests.A, pool_tests.B
 FAR = 'bls dispatch\nbl default'
+BL = re.compile(r'\bbl (\w+)$', re.M)
+
+
+def bl_targets(change):
+    """The same-owner labels a fixture change reaches by BL (`callee` is the external call)."""
+    return [label for text in change.values() for label in BL.findall(text) if label != 'callee']
+
+
+def lr_read(change):
+    """change with each same-owner BL sent through a block that reads LR first, then on to its label."""
+    def through(found):
+        return found.group(0) if found.group(1) == 'callee' else f'bl read_{found.group(1)}'
+    edited = {key: BL.sub(through, text) for key, text in change.items()}
+    edited['extra'] = edited.get('extra', '') + ''.join(
+        f'read_{label}: mov r2, lr\nb {label}\n' for label in sorted(set(bl_targets(change))))
+    return edited
+
+
+@contextlib.contextmanager
+def policies_off(names):
+    """Each named owner_switch_buffer_profile policy off for the block."""
+    with contextlib.ExitStack() as stack:
+        for name in names:
+            stack.enter_context(patch.object(getattr(owner_switch, name), 'enabled', False))
+        yield
+
+
+def far_jump_edges(record):
+    """The owner record's far jumps as (site, target) addresses."""
+    return [(A + site, A + target) for site, target in record['far_jumps']['edges']]
 
 
 class FarDefaultTests(pool_tests.PoolFixture):
@@ -92,6 +122,35 @@ class FarDefaultTests(pool_tests.PoolFixture):
         with patch.object(owner_switch.SHARED_FAR_DEFAULT, 'enabled', False), \
                 self.assertRaisesRegex(ValueError, 'owner switch excludes local BL control'):
             self.walk(self.fixture(guard=FAR, case1='movs r0, #1\nbl default'))
+
+    # The inputs of the three tests above, each with the policies it turns off. With the owner switch far
+    # jumps on, each is admitted: every same-owner BL is the far-jump rule's `bl .Ln` (as the far default
+    # arm is one), and no path reads the continuation it leaves in LR.
+    FAR_JUMP_INPUTS = (
+        ('test_kit_main_refuses_the_far_default', dict(guard=FAR), ('FAR_DEFAULT',)),
+        ('test_any_other_local_bl_refuses: in a case', dict(guard=FAR, case1='movs r0, #1\nbl done'), ()),
+        ('test_any_other_local_bl_refuses: without the far guard', dict(case1='movs r0, #1\nbl done'), ()),
+        ('test_a_second_bl_to_the_default_needs_the_shared_rule',
+         dict(guard=FAR, case1='movs r0, #1\nbl default'), ('SHARED_FAR_DEFAULT',)),
+    )
+
+    def test_the_far_jumps_take_these_inputs(self):
+        for name, change, off in self.FAR_JUMP_INPUTS:
+            with self.subTest(name=name), policies_off(off):
+                f = self.fixture(**change)
+                owner = self.walk(f).owner_switch
+                record = owner.evidence()
+                self.assertNotIn('far_default', record)
+                self.assertEqual(owner.branches, {})
+                self.assertEqual(sorted(owner.far_jumps.values()),
+                                 sorted(f['symbols'][label] for label in bl_targets(change)))
+                self.assertEqual(far_jump_edges(record), sorted(owner.far_jumps.items()))
+
+    def test_each_input_with_lr_read_at_a_target_still_refuses(self):
+        for name, change, off in self.FAR_JUMP_INPUTS:
+            with self.subTest(name=name), policies_off(off), self.assertRaisesRegex(
+                    ValueError, 'far jump: the continuation in LR is read at 0x'):
+                self.walk(self.fixture(**lr_read(change)))
 
     def test_a_bounded_index_leaf_takes_no_arm(self):
         # The stack-index leaf's owner switch keeps "no local BL", with or without the far guard.
@@ -284,6 +343,35 @@ class NativeFarDefaultTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
             match.main()
         self.assertIn('owner-switch data-buffer proof: owner switch excludes local BL control', str(stop.exception.code))
+
+    def test_the_far_jumps_take_each_owner_with_the_arm_rule_off(self):
+        # The test above's input with the owner switch far jumps on: the guard's far BL is the far-jump
+        # rule's jump, so each owner matches on the plain schema under that rule's lines, and its report
+        # replays only with that rule. The same shape with LR read at the target refuses
+        # (FarDefaultTests.test_each_input_with_lr_read_at_a_target_still_refuses).
+        import shutil
+        import far_jump_profile as far_jump
+        for name in self.runs:
+            with self.subTest(name=name):
+                root = Path(self.temporary.name) / ('far-jumps-' + name.replace(' ', '-'))
+                shutil.copytree(self.runs[name][0], root)
+                with patch.object(owner_switch.FAR_DEFAULT, 'enabled', False), \
+                        patch.dict(os.environ, FFTA_ROM=str(root / 'baserom.bin')), \
+                        patch.object(sys, 'argv', ['match.py', '--root', str(root), '0x08000200']), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(match.main(), 0)
+                self.assertIn('verdict MATCH - byte identical', output.getvalue())
+                report = (root / 'docs/match/08000200.md').read_text()
+                self.assertEqual(data_calls.verification(report), data_buffer.SCHEMA)
+                line, = [line for line in report.splitlines() if line.startswith(owner_switch.LINE)]
+                self.assertIn(owner_switch.FAR_JUMPS_RULE.format(schema=far_jump.SCHEMA, count=1), line)
+                self.assertNotIn('far default arm', line)
+                self.assertTrue(any(text.startswith(far_jump.LINE) for text in report.splitlines()))
+                with patch.dict(os.environ, FFTA_ROM=str(root / 'baserom.bin')), \
+                        patch.object(owner_switch.FAR_DEFAULT, 'enabled', False):
+                    self.assertTrue(evidence.report_matches(report, root, data_calls.A))
+                    with patch.object(owner_switch.FAR_JUMPS, 'enabled', False):
+                        self.assertFalse(evidence.report_matches(report, root, data_calls.A))
 
     def test_a_tampered_arm_line_fails(self):
         lines = self.runs['far'][3].splitlines()

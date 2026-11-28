@@ -204,6 +204,29 @@ class AssembledTablesTests(unittest.TestCase):
         self.assertTablesRefused("owner switch excludes local BL control",
                                  first_guard="cmp r0, #2\nbls dispatch\nbl second\n")
 
+    # The two tests above' inputs with the owner switch far jumps on: each BL is the far-jump rule's
+    # `bl .Ln`, admitted beside both tables (test_owner_switch_far_jumps pins the record and the line);
+    # the same input with LR read at the target refuses.
+    FAR_JUMP_INPUTS = (("test_a_local_bl_beside_two_tables_refuses", dict(arm1="bl done"), "done"),
+                       ("test_a_far_default_arm_beside_two_tables_refuses",
+                        dict(first_guard="cmp r0, #2\nbls dispatch\nbl second\n"), "second"))
+
+    def test_the_far_jumps_take_these_inputs(self):
+        for name, change, label in self.FAR_JUMP_INPUTS:
+            with self.subTest(name=name):
+                f = self.two(**change)
+                owner = self.walk(f, active=False).owner_switch
+                self.assertEqual(len(owner.layouts()), 2)
+                self.assertEqual(owner.branches, {})
+                self.assertEqual(list(owner.far_jumps.values()), [f["symbols"][label]])
+
+    def test_each_input_with_lr_read_at_its_target_still_refuses(self):
+        for name, change, label in self.FAR_JUMP_INPUTS:
+            edited = {key: text.replace(f"bl {label}", f"bl read_{label}") for key, text in change.items()}
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    ValueError, "far jump: the continuation in LR is read at 0x"):
+                self.walk(self.fixture(body=caller(**edited) + f"read_{label}: mov r2, lr\nb {label}\n"), active=False)
+
     def test_the_disabled_policy_refuses_as_before(self):
         with patch.object(owner_switch.TABLES, "enabled", False):
             self.assertTablesRefused("owner switch requires one guarded table without scalar words")
