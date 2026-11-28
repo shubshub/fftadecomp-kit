@@ -818,6 +818,9 @@ class Cut(types.SimpleNamespace):
 class InductionExecutor(vs.Executor):
     """the executor of an induction run: cuts loops, and models calls and the frame strictly"""
 
+    # its cuts and joins merge states, so no branch-proven constant (volatile_semantics.branch_constants)
+    BRANCH_CONSTANTS = False
+
     def __init__(self, context, name, function, signatures, label, layout, interfaces=None):
         super().__init__(name, function, signatures, label, layout, interfaces)
         self.context = context

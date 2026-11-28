@@ -12,7 +12,8 @@ and the report must say MATCH and carry the rule's record:
 - T: a typed copy saved by the compiler's memcpy under the copy80 route, issued and then replayed
   through match_evidence.report_matches (status.py --verify's owner pre-check);
 - R2: `bldcnt_lo |= 0xff`;
-- Z: a reviewed ordinary-RAM object (a tools copy with a test entry).
+- Z: a reviewed ordinary-RAM object (a tools copy with a test entry);
+- B: a branch-proven constant store (0809E8F8's case 4), issued, replayed and tampered.
 """
 import json
 import os
@@ -371,6 +372,22 @@ class IssuanceTests(unittest.TestCase):
                     "    " + SYMBOL + ".bldcnt_hi = 0;\n}\n", callees=(("func_08000400", "bx lr"),))
         report = issued(self, root)
         self.assertIn("all-ones `|=` operand reads (kit#165): instruction ", report)
+
+    def test_b_branch_proven_constant(self):
+        # 0809E8F8's case 4: the else arm stores `bldalpha_hi = 0;` from the register `cmp rN, #0; beq` tested
+        root = tree(self.base / "b", "void func_08000200(void)\n{\n"
+                    "    if (" + SYMBOL + ".bldalpha_hi != 0) {\n        " + SYMBOL + ".bldalpha_hi--;\n"
+                    "    } else {\n        " + SYMBOL + ".bldcnt_lo = 0;\n        " + SYMBOL + ".bldcnt_hi = 0;\n"
+                    "        " + SYMBOL + ".bldalpha_lo = 0x10;\n        " + SYMBOL + ".bldalpha_hi = 0;\n"
+                    "    }\n}\n")
+        report = issued(self, root)
+        self.assertRegex(report, r"branch-proven constant stores: `strb r\d, \[r\d\]` \(instruction \d+\) stores "
+                                 r"r\d = 0x0 to " + SYMBOL + r"\+0x4d, proved by `cmp r\d, #0` \(instruction \d+\)")
+        self.assertTrue(replayed(self, root))
+        # the record is recomputed on replay: another constant in the saved text does not replay
+        path = root / "docs/match/08000200.md"
+        path.write_text(report.replace(" = 0x0 to " + SYMBOL, " = 0x1 to " + SYMBOL, 1))
+        self.assertFalse(replayed(self, root))
 
 
 if __name__ == "__main__":
