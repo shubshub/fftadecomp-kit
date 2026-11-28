@@ -18,6 +18,7 @@ import match
 import match_evidence as evidence
 import owner_admission_profile as owner
 import owner_graph_profile as graph
+import report_fixtures
 from test_unit_double_add_parts import OriginalCPU
 
 A, TABLE = division.ADDRESS, division.TABLE
@@ -46,6 +47,8 @@ class SignedWideDivisionTests(unittest.TestCase):
         cls.rom = Path(rom_path(cls.root)).read_bytes()
         cls.mapping = evidence.mapping_snapshot(cls.root)
         cls.body, cls.report = division.build(cls.root, A)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, A)
         old = units.resolve('old-agbcc-O2-v1')
         runner = match.Runner(old['cc'], root=cls.root, timeout=120)
         args = argparse.Namespace(cc=old['cc'], flags=old['flags'], cpp=match.DEFAULT_CPP, assembler=match.DEFAULT_AS,
@@ -138,7 +141,7 @@ class SignedWideDivisionTests(unittest.TestCase):
                         ('* compiled : `','* compiled : `00')):
             self.assertIn(old, report)
             self.assertFalse(evidence.report_matches(report.replace(old,new), self.root, A))
-        self.assertFalse(evidence.report_matches(report, self.root, A+2))
+        self.assertFalse(report_fixtures.replay(report, self.root, A+2))
         for extra in (['--control-flow-profile','mixed-return-inert-spin-v1'], ['--mode','arm'], ['--addr','0x08142AB0']):
             target = extra[-1] if extra[0] == '--addr' else hex(A)
             flags = [] if extra[0] == '--addr' else extra

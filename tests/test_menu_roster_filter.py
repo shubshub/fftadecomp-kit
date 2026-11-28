@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import menu_roster_filter as filt
 import owner_admission_profile as admission
+import report_fixtures
 
 
 @unittest.skipUnless(os.getenv('FFTA_ROSTER_FILTER_ROOT'), 'requires USA ROM, agbcc and original roster filter')
@@ -25,12 +26,12 @@ class MenuRosterFilterTests(unittest.TestCase):
         self.assertEqual(original, filt.bindings(filt.OWNER))
         self.assertEqual(targets, {'g_state_02000000': (0x02000000, True), 'data_0200F428': (filt.SLOT, True),
                                   'func_08071DC8': (filt.roster.OWNER, False)})
-        report = admission.render(filt.OWNER, self.result)
+        report = report_fixtures.carried(admission.render(filt.OWNER, self.result), self.root, filt.OWNER)
         self.assertTrue(report_matches(report, self.root, filt.OWNER))
         for old, new in (('"other_scene_size":7548', '"other_scene_size":12192'),
                          ('"excluded_kinds":[0,2,15]', '"excluded_kinds":[2,15]')):
             self.assertIn(old, report)
-            self.assertFalse(report_matches(report.replace(old, new), self.root, filt.OWNER))
+            self.assertFalse(report_fixtures.replay(report.replace(old, new), self.root, filt.OWNER))
 
     def test_available_original_elf_report_and_mutations(self):
         import match
@@ -44,10 +45,10 @@ class MenuRosterFilterTests(unittest.TestCase):
         self.assertEqual(body, rom[0x5459C:0x5463C])
         self.assertEqual(original, filt.bindings(address))
         self.assertEqual(targets['func_08071DC8'], (filt.roster.OWNER, False))
-        report = admission.render(address, result)
+        report = report_fixtures.carried(admission.render(address, result), self.root, address)
         self.assertTrue(report_matches(report, self.root, address))
         self.assertIn('"excluded_mask":28', report)
-        self.assertFalse(report_matches(report.replace('"excluded_mask":28', '"excluded_mask":20'), self.root, address))
+        self.assertFalse(report_fixtures.replay(report.replace('"excluded_mask":28', '"excluded_mask":20'), self.root, address))
         for site in (0x080545CE, 0x080545DC, 0x080545F4, 0x0805460E, 0x080570F0, 0x08057100, 0x0805715C):
             with self.subTest(site=hex(site)):
                 mutated = bytearray(rom)

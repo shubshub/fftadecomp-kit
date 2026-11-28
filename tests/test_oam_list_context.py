@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import oam_list_context as oam
+import report_fixtures
 
 
 @unittest.skipUnless(os.getenv('FFTA_OAM_LIST_ROOT'), 'requires the reviewed OAM sources, USA ROM and agbcc')
@@ -21,6 +22,8 @@ class ListContextTests(unittest.TestCase):
         cls.root = Path(os.environ['FFTA_OAM_LIST_ROOT']).resolve()
         cls.rom = Path(rom_path(cls.root)).read_bytes()
         cls.body, cls.report = oam.build(cls.root)
+        # match.py adds the standing frame premise line to what the selector renders
+        cls.report = report_fixtures.carried(cls.report, cls.root, oam.OWNER)
         cls.args = argparse.Namespace(
             cc=match.DEFAULT_CC,
             cpp=match.DEFAULT_CPP,
@@ -112,8 +115,8 @@ class ListContextTests(unittest.TestCase):
         ):
             with self.subTest(old=old):
                 self.assertNotEqual(self.report.replace(old, new), self.report)
-                self.assertFalse(report_matches(self.report.replace(old, new), self.root, oam.OWNER))
-        self.assertFalse(report_matches(self.report, self.root, oam.MEMBERS[1]))
+                self.assertFalse(report_fixtures.replay(self.report.replace(old, new), self.root, oam.OWNER))
+        self.assertFalse(report_fixtures.replay(self.report, self.root, oam.MEMBERS[1]))
 
     def test_source_input_and_relocation_controls(self):
         import match

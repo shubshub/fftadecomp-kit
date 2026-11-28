@@ -13,6 +13,7 @@ sys.path.insert(0, str(TOOLS))
 import match
 import match_evidence
 import owner_admission_profile as owner
+import report_fixtures
 import signed_divmod_profile as driver
 import weighted_effect_profile as effect
 
@@ -52,9 +53,10 @@ class WeightedEffect(unittest.TestCase):
         r = self.result
         self.assertEqual(len(r["body"]), 128)
         self.assertEqual(r["instructions"], 53)
+        # match.py adds the standing frame premise line to what the selector renders
         self.assertTrue(
             match_evidence.report_matches(
-                driver.render(r), str(self.root), effect.ADDRESS
+                report_fixtures.carried(driver.render(r), self.root, effect.ADDRESS), str(self.root), effect.ADDRESS
             )
         )
         manifest = r["manifest"]
@@ -66,7 +68,7 @@ class WeightedEffect(unittest.TestCase):
         changed = copy.deepcopy(r)
         changed["manifest"]["picker"]["output"]["written"][1] += 2
         self.assertFalse(
-            match_evidence.report_matches(
+            report_fixtures.replay(
                 driver.render(changed), str(self.root), effect.ADDRESS
             )
         )

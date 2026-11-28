@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import item_ability_names as names
 import owner_admission_profile as admission
+import report_fixtures
 
 
 @unittest.skipUnless(os.getenv('FFTA_ITEM_ABILITY_NAMES_ROOT'), 'requires the USA ROM, menu source and agbcc')
@@ -28,10 +29,10 @@ class ItemAbilityNames(unittest.TestCase):
         self.assertEqual(targets['func_0806FFAC'],(names.DRAW,False))
         self.assertEqual(targets['g_table_085567F0'],(names.ABILITY_NAMES,True))
         self.assertEqual(self.body,self.rom[0x6fabc:0x6fb50])
-        report = admission.render(names.OWNER,self.result)
+        report = report_fixtures.carried(admission.render(names.OWNER,self.result),self.root,names.OWNER)
         self.assertTrue(report_matches(report,self.root,names.OWNER))
         self.assertIn('"aligned_zero_words":7',report)
-        self.assertFalse(report_matches(report.replace('"aligned_zero_words":7','"aligned_zero_words":8'),
+        self.assertFalse(report_fixtures.replay(report.replace('"aligned_zero_words":7','"aligned_zero_words":8'),
                                         self.root,names.OWNER))
 
     def test_item_environment_drift(self):
