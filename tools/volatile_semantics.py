@@ -1100,7 +1100,10 @@ def literal_words(directive, text):
 
 
 def falls_through(mnemonic, operands, far):
-    """Whether execution can go on from this instruction to the next line."""
+    """Whether execution can go on from this instruction to the next line.
+
+    `bx`, `mov pc` and `add pc` are barriers only because the executor admits no other computed jump: it takes a
+    `bx` or `mov pc` only as a return to the entry lr or as agbcc's guarded table dispatch, and refuses `add pc`."""
     if far or mnemonic in ("b", "bx"):
         return False
     if mnemonic == "pop" and operands and re.search(r"\bpc\b", operands[0].lower()):
