@@ -4146,8 +4146,9 @@ class BufferCallProof:
             return self._replayed_arguments(address, arguments, stack, incoming, protected, **context)
         saved = self._snapshot_ledgers()
         released_before = released_scratch.events(self)
+        begun = self.dead_registers.begin(address, arguments, incoming, protected, context)
         try:
-            return self._replayed_arguments(address, arguments, stack, incoming, protected, **context)
+            result = self._replayed_arguments(address, arguments, stack, incoming, protected, **context)
         except ValueError as refused:
             # A callee inspected only for stack addresses it overwrites unread is an
             # alias-free call; the records of the refused inspection are discarded.  An
@@ -4160,6 +4161,10 @@ class BufferCallProof:
                     self.dead_registers.call(address, arguments, incoming, protected, context, saved) is None:
                 raise
             return self.word_result({}, {})
+        # An admitted inspection that needed a premise gives way to the same proof, which needs none.
+        if self.dead_registers.prefer(address, arguments, incoming, protected, context, saved, begun, result):
+            return self.word_result({}, {})
+        return result
 
     def _snapshot_ledgers(self):
         """Every ledger an inspection writes, so an aborted or replaced pass leaves no record."""
@@ -4185,6 +4190,18 @@ class BufferCallProof:
                  dict(self.released_calls)),
                 set(self.iwram_image_calls),
                 set(self.fresh_block_uses))
+
+    def _premised_since(self, saved):
+        """Whether an inspection since ``saved`` (``_snapshot_ledgers``) used a premise rule of this proof:
+        a fresh-block row, a boot IWRAM image call, or a call-via target resting on crossed calls."""
+        via = saved[6][0]
+        return bool(set(self.fresh_block_uses) - saved[12] or set(self.iwram_image_calls) - saved[11] or
+                    any(len(record["premises"]) > len(via.get(key, {}).get("premises", ()))
+                        for key, record in self.call_via_records.items()))
+
+    def _released_calls_since(self, saved):
+        """The calls an inspection since ``saved`` marked with a released callee frame address."""
+        return set(self.released_calls) - set(saved[10][3])
 
     def _restore_ledgers(self, saved):
         snapshot, bios_snapshot, copy_snapshot, switch_snapshot, dead_snapshot, split_snapshot, via_snapshot, \
