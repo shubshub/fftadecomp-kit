@@ -247,8 +247,11 @@ class DataLabelTargetTests(unittest.TestCase):
     NAME = "func_08028C34"
     SHARED = DISPATCH[:1] + ("ldr\tr2, .L12+4",) + DISPATCH[2:]
     # an `.align` between the default label and its instruction: any padding
-    # there runs as `lsl r0, r0, #0`, which the instruction stream does not hold
-    PADDED = CASES[:-1] + (".align\t2, 0", "bx\tlr")
+    # there runs as `lsl r0, r0, #0`, which the instruction stream does not hold.
+    # Case .L6 returns first, so only the branches to .L20 reach the padding;
+    # FALLING is the same with .L6 falling into it, which the parser refuses
+    PADDED = CASES[:-2] + ("bx\tlr", ".L20:", ".align\t2, 0", "bx\tlr")
+    FALLING = CASES[:-1] + (".align\t2, 0", "bx\tlr")
 
     def refused(self, reason, real):
         with self.assertRaises(semantics.SemanticError) as caught:
@@ -267,6 +270,9 @@ class DataLabelTargetTests(unittest.TestCase):
         self.assertEqual(json.dumps(labels, sort_keys=True), json.dumps(dict(labels), sort_keys=True))
         labels = semantics.parse_assembly(assembly(cases=self.PADDED))[0][self.NAME][1]
         self.assertEqual(labels.code, {".L5", ".L6"})
+        with self.assertRaises(semantics.SemanticError) as caught:
+            semantics.parse_assembly(assembly(cases=self.FALLING))
+        self.assertIn("alignment or another directive in the executable path: `.align\t2, 0`", str(caught.exception))
         # a table label inside an aligned run is aligned; one after a bare
         # label, or after an instruction that follows an aligned pool, is not
         run = assembly(dispatch=self.SHARED, pool=(".L13:", ".align\t2, 0", ".L12:", f".word\t{SYMBOL}",
@@ -285,9 +291,9 @@ class DataLabelTargetTests(unittest.TestCase):
                      assembly(cases=self.PADDED))
         # a table between the default label and its instruction (the fixture
         # two tests above used for a table that is not at the jump): case .L6
-        # falls into it, so the parser refuses the words before any branch is
-        # followed (kit#501) ...
-        self.refused("literal data in the executable path: `.word\t.L5`", assembly(
+        # falls into its alignment, so the parser refuses it before any branch
+        # is followed (kit#501) ...
+        self.refused("alignment or another directive in the executable path: `.align\t2, 0`", assembly(
             pool=POOL[:-1], table=(), cases=CASES[:-1] + (".align\t2, 0", ".L11:") + TABLE + ("bx\tlr",)))
         # ... and with a return before the label, only the branches to .L20
         # reach the table, and the branch rule refuses them
@@ -307,8 +313,12 @@ class DataLabelTargetTests(unittest.TestCase):
         # jump into the pool, where the model resumes at .L5
         self.refused(reason, assembly(table=TABLE[:2] + (".word\t.L13",)))
         # a label with alignment between it and the instruction it indexes
+        # (after a branch: falling into the padding is refused by the parser)
         self.refused(reason, assembly(table=TABLE[:2] + (".word\t.L21",),
-                                      cases=CASES[:-2] + (".L21:", ".align\t2, 0") + CASES[-2:]))
+                                      cases=CASES[:-2] + ("b\t.L20", ".L21:", ".align\t2, 0") + CASES[-2:]))
+        self.refused("alignment or another directive in the executable path",
+                     assembly(table=TABLE[:2] + (".word\t.L21",),
+                              cases=CASES[:-2] + (".L21:", ".align\t2, 0") + CASES[-2:]))
         # the barrier and the pool at the end, which index no instruction
         for entry in (".L4", ".L3"):
             with self.subTest(entry=entry):

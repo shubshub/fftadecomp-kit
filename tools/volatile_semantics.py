@@ -1147,10 +1147,11 @@ def parse_assembly(text):
     to the index of the next instruction; pools map a label to the literal
     words (`.word`, `.long`) from it to the next instruction or directive.
 
-    Literal data is never executed: the parser drops it from the instruction
-    stream, so a block of it must start where no instruction falls through,
-    after an unconditional `b`, a `bx`, a `pop` of PC, a write of PC or a far
-    jump.  Data at the entry, or after any other instruction, refuses.
+    Literal data and alignment padding are never executed: the parser drops
+    them from the instruction stream, so each must start where no instruction
+    falls through, after an unconditional `b`, a `bx`, a `pop` of PC, a write
+    of PC or a far jump.  Either at the entry, or after any other instruction
+    (labels aside), refuses.
     """
     functions, outside, current, thumb_func, name = {}, [], None, False, None
     for raw in text.splitlines():
@@ -1200,6 +1201,10 @@ def parse_assembly(text):
         aligned = re.fullmatch(r"\.align\s+2\s*,\s*0", line) is not None
         if line.startswith("."):
             pending, owners = [], []
+            if falls:
+                # GAS pads with zero halfwords (`lsl r0, r0, #0`), which run where the model resumes
+                # past them: padding, like data, only where no instruction falls through (kit#501).
+                raise SemanticError(f"alignment or another directive in the executable path: `{line}`")
             if not re.match(r"\.(?:align|pool|ltorg)\b", line):
                 raise SemanticError(f"unsupported directive inside a function: `{line}`")
             continue
