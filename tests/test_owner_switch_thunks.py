@@ -94,8 +94,8 @@ class AssembledProvenanceTests(unittest.TestCase):
         return dict(data=binary[:symbols["caller_end"] - A], rom=bytes(rom), mapping=json.dumps(rows).encode(),
                     index=index, symbols=symbols)
 
-    def plain(self, f, proof_class=None):
-        return (proof_class or match.BufferCallProof)(
+    def plain(self, f):
+        return match.BufferCallProof(
             f["rom"], f["mapping"], stack_arguments=True, loop_replay=True, bios_wrappers=True,
             copy_helper_index=f["index"], switch_callee_index=f["index"], dead_registers=True,
             call_via_targets=True, forward_slots=True)
@@ -254,6 +254,53 @@ class AssembledProvenanceTests(unittest.TestCase):
             owner_thunks.prove(f["data"], A, replaced, edges, layout, sites)
         with self.assertRaisesRegex(ValueError, "structural inventory is not closed|program-counter"):
             self.walk(self.fixture(case1="add r3, pc\nbl via3"))
+
+    def test_the_analysis_core_seeds_every_register_the_dispatch_writes(self):
+        # The authenticated layout writes the case word into the accumulator, which `lsls` and `adds`
+        # write too; the proof's contract is every register the sequence writes, layout aside.  Here
+        # the case word goes to r2 (`ldr r2, [r0]; mov pc, r2`), in the proof's input only.
+        f = self.fixture(case1="bl via2")
+        proof = self.walk(f)
+        instructions, edges = proof.owner_switch.graph
+        layout = proof.owner_switch.record["switch"]
+        sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        word, transfer = A + layout["dispatch"] + 6, A + layout["dispatch"] + 8
+        replaced = dict(instructions)
+        replaced[word] = next(decoder.disasm(bytes.fromhex("0268"), word))
+        replaced[transfer] = next(decoder.disasm(bytes.fromhex("9746"), transfer))
+        self.assertEqual([(replaced[site].mnemonic, replaced[site].op_str) for site in (word, transfer)],
+                         [("ldr", "r2, [r0]"), ("mov", "pc, r2")])
+        with self.assertRaisesRegex(ValueError, "owner switch thunk register may hold a code address"):
+            owner_thunks.prove(f["data"], A, replaced, edges, layout, sites)
+
+    def test_a_retry_proof_walked_outside_the_retry_is_not_armed(self):
+        f = self.fixture()
+        calls, words = self.linked(f)
+        with leaf.activated():
+            proof = self.plain(f)
+        self.assertTrue(leaf.is_summaries(proof.runtime_summaries))
+        with self.assertRaisesRegex(ValueError, "switch evidence excludes fixed frames and runtime call thunks"):
+            owner_switch.walk(proof, f["data"], A, calls, words)
+        self.assertIsNone(proof.owner_switch.thunks)
+
+    def test_only_the_plain_proof_is_armed(self):
+        f = self.fixture()
+        calls, _ = self.linked(f)
+        owner = self.walk(f).owner_switch
+        with leaf.activated():
+            other = match.FunctionBufferCallProof(f["rom"], f["mapping"], stack_arguments=True, loop_replay=True,
+                                                  dead_registers=True, call_via_targets=True, forward_slots=True)
+            other.runtime_summaries = leaf.summaries(f["rom"], f["mapping"], f["index"])
+            other.owner_switch = owner
+            owner.thunks = None
+            owner_thunks.arm(owner, other, calls)
+            self.assertIsNone(owner.thunks)
+            plain = self.plain(f)
+            plain.owner_switch = owner
+            owner_thunks.arm(owner, plain, calls)
+            self.assertIsNotNone(owner.thunks)
 
     # Unarmed owners keep every refusal.
 
