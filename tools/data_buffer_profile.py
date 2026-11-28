@@ -184,14 +184,20 @@ def numeric_hardware(data, address, mapping, instructions, calls, words, remaini
                      owner_switch=None):
     """The owner rule's numeric hardware class, over the exact complete owner graph.
 
-    The graph has no table, or exactly owner_switch's: the table words it authenticated from the
-    link (its pointer and its entries, each relocated into the owner, so never in the window, and
-    never in ``remaining``: entries are not PC-loaded and the pointer is there only when something
-    other than its dispatch loads it) and its far-default arms, so the scalar control recognizers
-    see every case edge.
+    The graph has no table, or exactly that of owner_switch, this owner's completed switch: the table
+    words it authenticated from the link (its pointer and entries, each relocated into the owner, so
+    never in the window; a PC-loaded entry or pointer copy stays in ``remaining`` and refuses as an
+    untyped ROM word) and its far-default arms.  The scalar control recognizers follow straight
+    fall-through runs only, so a CpuSet control that crosses the guard or the dispatch is a numeric
+    label, as in an owner without a table; the BIOS wrapper summary still proves CpuSet's R2 from
+    the register value wherever the frame depends on it.
     """
     import owner_admission_profile as owner
     import owner_graph_profile as graph
+    from owner_switch_buffer_profile import OwnerSwitch
+    if owner_switch is not None and (type(owner_switch) is not OwnerSwitch or owner_switch.complete is not True or
+                                     owner_switch.key[:2] != (bytes(data), address)):
+        raise ValueError("numeric hardware words beside an owner switch require that owner's completed switch")
     refinement = owner.refine(data, address, mapping)
     graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
     expected = ({}, branches_expected or {}) if owner_switch is None else (owner_switch.key[3], owner_switch.branches)

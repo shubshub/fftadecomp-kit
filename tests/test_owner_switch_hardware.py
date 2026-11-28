@@ -9,6 +9,7 @@ words are never numbers: each is relocated into the owner (so never in the windo
 never PC-loaded, and the pointer is classified only when something other than its dispatch loads it,
 where its ROM value refuses as an untyped word.
 """
+import copy
 import json
 import os
 from pathlib import Path
@@ -32,6 +33,8 @@ import test_owner_switch_frame as frame_tests
 A = switch_tests.A
 VRAM = 0x06001000
 GRAPH = 'numeric hardware words require the exact complete owner graph'
+OWNER = "numeric hardware words beside an owner switch require that owner's completed switch"
+CONTROL = 0x05000040  # bit 24 set: shaped as a CpuSet fill control, in the window
 UNTYPED = 'data-buffer address literals require exact typed object/function coverage'
 FAR = 'bls dispatch\nbl default'
 
@@ -73,11 +76,11 @@ class Assembled(unittest.TestCase):
 
     @staticmethod
     def forged(owner, **fields):
-        """An object with the owner switch's key and branches, some replaced."""
-        class Forged:
-            key = (*owner.key[:3], fields.get('words', owner.key[3]))
-            branches = fields.get('branches', owner.branches)
-        return Forged()
+        """A copy of this owner's completed owner switch with its table words or branches replaced."""
+        forged = copy.copy(owner)
+        forged.key = (*owner.key[:3], fields.get('words', owner.key[3]))
+        forged.branches = fields.get('branches', owner.branches)
+        return forged
 
     def offset(self, f, value):
         """The one word offset of the owner whose ROM word is value."""
@@ -216,6 +219,75 @@ class Assembled(unittest.TestCase):
                 offset = self.offset(f, control)
                 self.assertEqual(rows, expected if expected is not None else
                                  [[offset, control, [site - A for site in arguments['words'][offset][1]]]])
+
+    def cpuset(self, calls):
+        """The calls with the fixture's `child` standing in for the CpuSet BIOS wrapper."""
+        calls = dict(calls)
+        site, = [site for site, target in calls.items() if target == A + 0x200]
+        calls[site] = CPUSET
+        return calls
+
+    def test_a_cpuset_control_that_crosses_the_dispatch_is_labelled_a_number(self):
+        # The recognizers follow straight fall-through runs and stop at the guard and the dispatch, so a control
+        # loaded before the guard and handed to CpuSet in a case arm is recorded as a number, as in an owner without
+        # a table.  That is a label only: the record claims no control role, and the BIOS wrapper summary proves
+        # CpuSet's R2 from the register value wherever the frame depends on it.
+        import owner_copy_calls as copy_calls
+        import owner_admission_profile as owner
+        import owner_graph_profile as graph
+        for name, loads, case1 in (('held in r2 across the dispatch', 'ldr r2, control\n', 'bl child'),
+                                   ('copied from r4 in the arm', 'ldr r4, control\n', 'adds r2, r4, #0\nbl child')):
+            with self.subTest(shape=name):
+                f = self.fixture(loads=loads, case1=case1, extra=f'.balign 4, 0\ncontrol: .word 0x{CONTROL:08X}\n')
+                switch, arguments = self.walked(f)
+                offset = self.offset(f, CONTROL)
+                (load,) = arguments['words'][offset][1]
+                calls = self.cpuset(arguments['calls'])
+                instructions, edges, branches, _, _ = graph.graph(f['data'], A, owner.refine(f['data'], A, f['mapping']))
+                self.assertTrue(copy_calls.reaches_cpuset_control(instructions, edges, branches, calls, load))
+                self.assertEqual(data_buffer.numeric_hardware(**dict(arguments, calls=calls), owner_switch=switch),
+                                 [[offset, CONTROL, [load - A]]])
+
+    def test_the_owner_switch_is_this_owners_completed_switch(self):
+        f, _, _ = self.owner()
+        switch, arguments = self.walked(f)
+        self.assertTrue(data_buffer.numeric_hardware(**arguments, owner_switch=switch))
+        # Another owner whose table and arms are the same (case 1 differs by one immediate).
+        other, _, _ = self.owner(case1='movs r0, #2\nldr r2, object\nstrh r0, [r2]\nldr r3, vram\nstrh r0, [r3]')
+        foreign, _ = self.walked(other)
+        self.assertEqual((foreign.key[3], foreign.branches), (switch.key[3], switch.branches))
+        incomplete = copy.copy(switch)
+        incomplete.complete = False
+        moved = copy.copy(switch)
+        moved.key = (switch.key[0], A + 4, *switch.key[2:])
+
+        class Lookalike:
+            key, branches, complete = switch.key, switch.branches, True
+        for name, candidate in (('another owner', foreign), ('an incomplete walk', incomplete),
+                                ('another address', moved), ('not an owner switch', Lookalike())):
+            with self.subTest(owner_switch=name), self.assertRaisesRegex(ValueError, OWNER):
+                data_buffer.numeric_hardware(**arguments, owner_switch=candidate)
+
+    def test_a_number_in_the_dispatchs_interposed_pool_is_recorded(self):
+        # The table behind the dispatch's own two-word literal pool (interposed_pool_switch): the VRAM number
+        # there is classified, the table pointer after the pool is not.
+        f = self.fixture(loads='ldr r3, vram\nstrh r4, [r3]\nldr r3, object\nstrh r4, [r3]\n',
+                         words=f'object: .word 0x02000000\nvram: .word 0x{VRAM:08X}\n', guard='bls dispatch\nb default')
+        import owner_admission_profile as owner
+        import owner_graph_profile as graph
+        offset = next(o for o in range(0, len(f['data']), 4) if f['data'][o:o + 4] == bytes.fromhex('00000002'))
+        objects, literals = b'{"data_02000000": "0x02000000"}', {offset: ('data_02000000', 0x02000000)}
+        # The link's calls and table words: those of the closed graph under the pool rule's refinement.
+        _, _, _, calls, words = graph.graph(f['data'], A, owner.refine(f['data'], A, f['mapping']))
+        instructions, proof, schema, manifest = self.proved(f, objects, literals, switch_relocations=words, calls=calls)
+        layout = proof.owner_switch.record['switch']
+        self.assertEqual((schema, layout['interposed_words'], 'pool_policy' in layout), (data_buffer.SCHEMA, 2, True))
+        vram = self.offset(f, VRAM)
+        load, = data_buffer.reached_words(f['data'], A, instructions)[vram][1]
+        self.assertEqual(manifest['numeric_hardware_words']['words'], [[vram, VRAM, [load - A]]])
+        self.assertNotIn(layout['literal'], [row[0] for row in manifest['numeric_hardware_words']['words']])
+        with patch.object(data_buffer.OWNER_SWITCH_HARDWARE, 'enabled', False), self.assertRaisesRegex(ValueError, GRAPH):
+            self.proved(f, objects, literals, switch_relocations=words, calls=calls)
 
 
 # A typed-data owner with buffer calls, and a buffer-free fixed-frame owner, each storing a VRAM number in case 3.
