@@ -327,8 +327,11 @@ class DefaultContextTests(unittest.TestCase):
         self.assertIn("menu_list_frame", names - far_jump.PARAMETERS)
         self.assertIn("double_context", names - far_jump.PARAMETERS)
         # Every other local-BL context comes from one of these (the owner switch's from
-        # switch_relocations), so a far-jump walk meets none of them and its local branches are
-        # exactly its far jumps.
+        # switch_relocations), so a default far-jump walk meets none of them and its local branches
+        # are exactly its far jumps.  The owner switch's own far jumps (owner_switch_buffer_profile.
+        # FAR_JUMPS) never come through default_walk: its walk takes them only at the sites its owner
+        # graph authenticated, and its local branches are exactly those or exactly its far default
+        # arms (test_owner_switch_far_jumps).
         self.assertLessEqual({"menu_list_frame", "switch_relocations", "double_context", "switch_outgoing_stack",
                               "addressed_signed_runtime_context", "function_thunk_context"},
                              names - far_jump.PARAMETERS)
