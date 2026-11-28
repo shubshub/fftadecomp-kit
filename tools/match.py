@@ -459,8 +459,21 @@ def allowlisted_volatile_semantics(root, address, args=None, runner=None, *, own
                                     index_snapshot(root), data_snapshot(root))
         copy_binding = {"helper": proof["helper"]["helper"], "site": proof["call_site"],
                         "selector": copy80.SELECTOR}
-    # kit#616: a call to a pinned software-double helper compares its fixed word interface, which
-    # DoubleHelpers checks against the helper's pinned ROM body on first use
+    copies = volatile_semantics.COMPILER_COPY.set(copy_binding)
+    try:
+        return _allowlisted_volatile_compiles(root, address, args, runner, used, source, interfaces, rom,
+                                              mapping, conditional_interfaces)
+    finally:
+        volatile_semantics.COMPILER_COPY.reset(copies)
+
+
+def _allowlisted_volatile_compiles(root, address, args, runner, used, source, interfaces, rom, mapping,
+                                   conditional_interfaces):
+    """allowlisted_volatile_semantics()'s compiles and checks"""
+    records = []
+    # kit#616: on the general route a call to a pinned software-double helper compares its fixed
+    # word interface, which DoubleHelpers checks against the helper's pinned ROM body on first use;
+    # the bespoke and overwritten-store routes keep refusing helper calls
     helpers = None
     try:
         index = Path(root, "symbols/functions.txt").read_bytes()
@@ -471,20 +484,6 @@ def allowlisted_volatile_semantics(root, address, args=None, runner=None, *, own
             helpers = volatile_semantics.DoubleHelpers(rom, mapping, index)
         except ValueError:
             helpers = None
-    copies = volatile_semantics.COMPILER_COPY.set(copy_binding)
-    doubles = volatile_semantics.DOUBLE_HELPERS.set(helpers)
-    try:
-        return _allowlisted_volatile_compiles(root, address, args, runner, used, source, interfaces, rom,
-                                              mapping, conditional_interfaces)
-    finally:
-        volatile_semantics.DOUBLE_HELPERS.reset(doubles)
-        volatile_semantics.COMPILER_COPY.reset(copies)
-
-
-def _allowlisted_volatile_compiles(root, address, args, runner, used, source, interfaces, rom, mapping,
-                                   conditional_interfaces):
-    """allowlisted_volatile_semantics()'s compiles and checks"""
-    records = []
     with runner.workspace() as workspace:
         diagnostics = []
         # the diagnostics are not the user's to silence: drop any -w and ask
@@ -552,8 +551,12 @@ def _allowlisted_volatile_compiles(root, address, args, runner, used, source, in
                 records.append(composition.record(entry["symbol"], results))
             else:
                 def check():
-                    return volatile_semantics.compare(real, stripped, preprocessed, entry["symbol"],
-                                                      declaration, perturbed, interfaces)
+                    doubles = volatile_semantics.DOUBLE_HELPERS.set(helpers)
+                    try:
+                        return volatile_semantics.compare(real, stripped, preprocessed, entry["symbol"],
+                                                          declaration, perturbed, interfaces)
+                    finally:
+                        volatile_semantics.DOUBLE_HELPERS.reset(doubles)
 
                 def compile_variant(rewrite):
                     # kit#165, R2: the source with one `|= ALL_ONES` written `=`

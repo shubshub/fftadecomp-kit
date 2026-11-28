@@ -2258,8 +2258,11 @@ class Executor:
         for name in ("r1", "r2", "r3", "r12", "lr"):
             self.regs[name] = ("clobber", opaque, name)
         if helper is not None:
-            # A written register, a two-word result's r1 included, is this call's own value.  One
-            # the helper may leave alone may keep what it held, so it compares with that too.
+            # Of r1-r3, one the helper writes on every path (a two-word result's r1 included) is this
+            # call's own value, and one it may leave alone may keep what it held, so it compares with
+            # that too.  r12, lr and the register a helper returns through are fresh values of the
+            # call, as for every callee here: compiled code never reads a call-clobbered register
+            # before writing it (the loop induction models the return register).
             kept = {name for name in before if name not in helper[3]}
             for name in kept:
                 self.regs[name] = ("clobber", opaque, name, before[name])
@@ -2946,14 +2949,17 @@ class DoubleHelpers:
     """kit#616: the pinned software-double helpers a call may reach by name, and their interfaces.
 
     DOUBLE_INTERFACES fixes how many words each helper takes from r0-r3 and how many it returns
-    from r0 (a double or a 64-bit integer is two words).  Nothing about a helper is
-    taken on trust from that table.  On the first helper call the profile's verify_identity pins
-    every helper body to the ROM and proves its closures: callee-saved registers and sp restored, a
-    return to the entry lr, no stack read at or above the entry sp and no write outside the
-    helper's own frame.  Then RomInterfaces reads the helper's pinned body: it must read exactly
-    its argument registers and write its result registers on every path.  Anything else, or an
-    interface that cannot be derived, refuses the call.  The result words are opaque values of the
-    call and its compared arguments; no IEEE arithmetic is modelled.
+    from r0 (a double or a 64-bit integer is two words).  Nothing about a helper is taken on
+    trust from that table.  On the first helper call the profile's verify_identity pins every body
+    of the binary64 closures to the ROM and proves them, and on the first call of __muldi3 or
+    __divdi3 prove_wide_closure does the same for the wide-integer closure: callee-saved registers
+    and sp restored, a return to the entry lr, no stack read at or above the entry sp and no write
+    outside the helper's own frame (__divdi3's computed __clz_tab loads stay unconstrained there).
+    Then RomInterfaces reads the helper's pinned body: it must read exactly its argument registers
+    and write at least its result registers on every path (the result count is the C type's; the
+    ROM can show only that those registers are written).  Anything else, or an interface that
+    cannot be derived, refuses the call.  The result words are opaque values of the call and its
+    compared arguments; no IEEE arithmetic is modelled.
     """
 
     def __init__(self, rom, mapping, index):
@@ -2963,19 +2969,26 @@ class DoubleHelpers:
         self.words = dict(DOUBLE_INTERFACES)
         self.addresses = {**double.OPERATIONS, **double.WIDE_OPERATIONS}
         self.rom = RomInterfaces(rom, json.loads(mapping))
-        self.pinned, self.checked, self.used = None, {}, set()
+        self.wide = set(double.WIDE_OPERATIONS)
+        self.pinned, self.checked, self.used = {}, {}, set()
+
+    def pin(self, closure):
+        import software_double_profile as double
+        if closure not in self.pinned:
+            proof = double.prove_wide_closure if closure == "wide" else double.verify_identity
+            try:
+                proof(self.rom_image, self.mapping, self.index)
+                self.pinned[closure] = True
+            except ValueError as error:
+                self.pinned[closure] = f"the software-double helpers are not pinned to this ROM: {error}"
+        if self.pinned[closure] is not True:
+            raise SemanticError(self.pinned[closure])
 
     def interface(self, name):
         """(argument words, result words, reads, writes) of a helper, or SemanticError"""
-        if self.pinned is None:
-            import software_double_profile as double
-            try:
-                double.verify_identity(self.rom_image, self.mapping, self.index)
-                self.pinned = True
-            except ValueError as error:
-                self.pinned = f"the software-double helpers are not pinned to this ROM: {error}"
-        if self.pinned is not True:
-            raise SemanticError(self.pinned)
+        self.pin("binary64")
+        if name in self.wide:
+            self.pin("wide")
         if name not in self.checked:
             arguments, results = self.words[name]
             derived = self.rom(f"func_{self.addresses[name]:08X}")
@@ -4580,7 +4593,8 @@ def record(symbol, results, perturbed=False):
                       f"{BIOS_PREMISE})" if bios else "") +
                      (f", branch-proven constant stores: {'; '.join(constants)}" if constants else "") +
                      (f", software-double helper calls by their pinned word interfaces, checked against "
-                      f"their ROM code: {'; '.join(doubles)} ({DOUBLE_NAME})" if doubles else ""))
+                      f"their ROM code (argument words exactly, result words as written registers): "
+                      f"{'; '.join(doubles)} ({DOUBLE_NAME})" if doubles else ""))
     return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to the same "
             f"behaviour{', and a compile with the pinned bytes moved follows every pinned access' if perturbed else ''}; " +
             "; ".join(parts))
