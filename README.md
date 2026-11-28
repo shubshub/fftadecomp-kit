@@ -1546,10 +1546,13 @@ validated external direct Thumb BL`). `tools/far_jump_profile.py`
   scratch, entry call-target facts and runtime summaries), and its buffer
   proof, and the proof whose resolver a callee walk uses, is none,
   `BufferCallProof` or `FunctionBufferCallProof`. Their stack-index and
-  closure-slot retries and the callees they inspect are default walks. Every
-  other context keeps its own rule or refusal: the menu list, the owner
-  switch's far default arm, the software double, the outgoing-argument switch
-  frame and the addressed runtime keep theirs, and the opt-in profiles refuse;
+  closure-slot retries and the callees they inspect are default walks. One
+  other walk takes far jumps: the owner switch's walk, at exactly the sites
+  its authenticated owner graph names (owner switch far jumps, below), each
+  through this rule's own branch. Every other context keeps its own rule or
+  refusal: the menu list, the owner switch's far default arm, the software
+  double, the outgoing-argument switch frame and the addressed runtime keep
+  theirs, and the opt-in profiles refuse;
 * it is the canonical unconditional four-byte pair and its target is an even
   address strictly inside the function (`entry < target < end`); a target at
   the entry is a self call and one at the end leaves the function. The walk
@@ -1581,7 +1584,10 @@ walks that decide the jumps, walks that treat every same-function BL as a jump
 by their own check, ones that refuse at any BL, pinned runtime bodies, and
 selector-only code), and runs the default routes with far jumps under a profiler
 to check that none of the selector-only ones is reached; a new successor
-computation fails the test until it is classified.
+computation fails the test until it is classified. The owner switch's far-jump
+routes (the far default and shared far default owners with their own rules off,
+and a two-table owner with a far jump) run under the same profiler in
+`tests/test_owner_switch_far_jumps.py`, issued and replayed, with the same check.
 
 A report whose root walk took a far jump gains, after the stack-frame lines,
 `* far jumps: thumb-same-owner-far-jump-v1 <summary>: +0xSITE->+0xTARGET, ...`
