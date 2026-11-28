@@ -103,6 +103,10 @@ REVIEW = {
     'z10_pressure_after': '/* the same with the values used before and after the test */\nextern int g(int);\nint func_08010000(int c, int *p)\n{\n    int a = p[0], b = p[1], d = p[2], e = p[3], f = p[4], h = p[5], i = p[6], j = p[7];\n    g(a + b);\n    {CITE}\n    if (c) p[9] = d; else p[9] = d;\n    g(e + f);\n    return a + b + d + e + f + h + i + j + c;\n}\n'.replace("{CITE}", CITE),
     'z11_const_remat': '/* register pressure on values loaded from const memory: may reload rematerialise a value from its home (a non-sp load)? */\nextern const int k[10];\nextern int g(int);\nint func_08010000(int c, int *p)\n{\n    int a = k[0], b = k[1], d = k[2], e = k[3], f = k[4], h = k[5], i = k[6], j = k[7], m = k[8];\n    g(0);\n    {CITE}\n    if (c) p[9] = 1; else p[9] = 1;\n    return a + b + d + e + f + h + i + j + m;\n}\n'.replace("{CITE}", CITE),
     'z12_const_remat2': '/* the same with every value used on both sides of a second call */\nextern const int k[10];\nextern int g(int);\nint func_08010000(int c, int *p)\n{\n    int a = k[0], b = k[1], d = k[2], e = k[3], f = k[4], h = k[5], i = k[6], j = k[7];\n    g(a + b + d + e);\n    {CITE}\n    if (c) p[9] = f; else p[9] = f;\n    g(h + i + j);\n    return a + b + d + e + f + h + i + j;\n}\n'.replace("{CITE}", CITE),
+    'z13_leaf_pressure': '/* a leaf where keeping c live may need a callee-saved register the collapsed form does not */\nvoid func_08010000(int c, int *x, int *y, int *z)\n{\n    int a = *y, b = *z, d = x[2], e = y[2];\n    {CITE}\n    if (c) *x = a + b; else *x = a + b;\n    x[1] = a - b + d;\n    y[1] = d * e;\n    z[1] = e - a;\n}\n'.replace("{CITE}", CITE),
+    'z14_div_cond': '/* a division in the condition: a runtime call the collapsed form lacks */\nvoid func_08010000(int a, int b, int *x)\n{\n    {CITE}\n    if (a / b) *x = 1; else *x = 1;\n}\n'.replace("{CITE}", CITE),
+    'z15_leaf_pressure2': '/* the same idea with more values live across the test */\nvoid func_08010000(int c, int *x, int *y, int *z)\n{\n    int a = *y, b = *z, d = x[2], e = y[2], f = z[2];\n    {CITE}\n    if (c) *x = a + b; else *x = a + b;\n    x[1] = a - b + d + f;\n    y[1] = d * e - f;\n    z[1] = e - a + f;\n}\n'.replace("{CITE}", CITE),
+    'z16_dead_and': '/* a flag test on a register in a non-leaf: is a dead `and` the only trace? */\nextern void g(void);\nvoid func_08010000(int c, int *x)\n{\n    g();\n    {CITE}\n    if (c & 0x40) *x = 1; else *x = 1;\n}\n'.replace("{CITE}", CITE),
 }
 
 
@@ -256,7 +260,19 @@ class CollapseTests(unittest.TestCase):
                                               "f:\n\tbx\tlr\n")[0], [])
         # a frame for a call only the original makes (a call in the condition) counts, callee-saved or not
         self.assertEqual(inert_collapse.trace(
-            "f:\n\tpush\t{r4, lr}\n\tbl\tg\n\tpop\t{r4}\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tbx\tlr\n")[0], ["frame"])
+            "f:\n\tpush\t{r4, lr}\n\tbl\tg\n\tpop\t{r4}\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tbx\tlr\n")[0], ["call"])
+        # a lone push of lr for a call is the call's frame: labelled call, not frame
+        self.assertEqual(inert_collapse.trace(
+            "f:\n\tpush\t{lr}\n\tbl\t__divsi3\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tbx\tlr\n")[0], ["call"])
+        # a call in a framed caller the collapsed caller lacks counts though both have a frame
+        self.assertEqual(inert_collapse.trace(
+            "f:\n\tpush\t{r4, lr}\n\tbl\tg\n\tbl\th\n\tpop\t{r4}\n\tpop\t{r0}\n\tbx\tr0\n",
+            "f:\n\tpush\t{r4, lr}\n\tbl\tg\n\tpop\t{r4}\n\tpop\t{r0}\n\tbx\tr0\n")[0], ["call"])
+        # more far branches: a lone push of lr could come from code size alone
+        self.assertEqual(inert_collapse.trace(
+            "f:\n\tpush\t{lr}\n\tbl\t.L40\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tb\t.L9\n\tbx\tlr\n")[0], [])
+        self.assertEqual(inert_collapse.trace(
+            "f:\n\tpush\t{lr}\n\tbl\t.L40\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tbl\t.L12\n\tbx\tlr\n")[0], ["frame"])
         self.assertEqual(inert_collapse.trace(
             "f:\n\tpush\t{lr}\n\tpop\t{r0}\n\tbx\tr0\n", "f:\n\tbx\tlr\n")[0], ["frame"])
         # what matters is a push of lr: a collapsed push of other registers alone is no frame of lr
@@ -307,9 +323,16 @@ class CompiledTraceTests(unittest.TestCase):
                              ("z9_pressure", "changes only register allocation"),
                              ("z10_pressure_after", "changes only register allocation"),
                              ("z11_const_remat", "changes only register allocation"),
-                             ("z12_const_remat2", "changes only register allocation")):
+                             ("z12_const_remat2", "changes only register allocation"),
+                             ("z13_leaf_pressure", "changes only register allocation"),
+                             ("z15_leaf_pressure2", "changes only register allocation")):
             with self.subTest(name=name), self.assertRaisesRegex(inert_collapse.TraceError, reason):
                 self.records(REVIEW[name])
+        (record,) = self.records(REVIEW["z14_div_cond"])
+        self.assertIn(" keeps call: ", record)
+        # a flag test whose only trace is a dead `and` after a call (rv-plaus's z16): `and` is a test
+        (record,) = self.records(REVIEW["z16_dead_and"])
+        self.assertIn(" keeps test: ", record)
         (record,) = self.records(REVIEW["z7_table_pool"])
         self.assertIn(" keeps load and frame: ", record)
         self.assertNotRegex(record, r"\.L\d")
