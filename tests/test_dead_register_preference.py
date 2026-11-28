@@ -201,6 +201,7 @@ class DeadRegisterPreferenceTests(unittest.TestCase):
 
     def test_the_ledger_kinds_name_every_ledger(self):
         self.assertEqual(set(match.LEDGER_KINDS), set(match.Ledgers._fields))
+        self.assertLessEqual(set(match.LEDGER_KINDS.values()), {"premise", "evidence", "kept"})
 
     def test_each_ledger_kind(self):
         # Each premise-bearing record counts, and no evidence record does, on the default path's proof with the
@@ -258,15 +259,35 @@ class DeadRegisterPreferenceTests(unittest.TestCase):
                     proof._restore_ledgers(saved)
                     self.assertEqual(proof._premised_since(saved), [])
 
-    def test_a_ledger_without_a_kind_counts_as_premise_bearing(self):
+    def test_a_ledger_without_a_kind_is_unclassified(self):
+        # Neither premise nor evidence: it is named apart when it changed, and only then (as is a kind that is
+        # none of the three).
         self.build_functions(owner("func_c"), {"func_c": "push {lr}\nmovs r3, #0\nmovs r0, #0\npop {r1}\nbx r1"})
         proof = self.prove_default()
         saved = proof._snapshot_ledgers()
-        proof.dependencies[self.site_of("func_c")[0]] = b""
-        self.assertEqual(proof._premised_since(saved), [])
         with patch.dict(match.LEDGER_KINDS):
             del match.LEDGER_KINDS["dependencies"]
-            self.assertEqual(proof._premised_since(saved), ["dependencies"])
+            self.assertEqual(proof._unclassified_since(saved), [])
+            proof.dependencies[self.site_of("func_c")[0]] = b""
+            self.assertEqual(proof._unclassified_since(saved), ["dependencies"])
+            self.assertEqual(proof._premised_since(saved), [])
+            match.LEDGER_KINDS["dependencies"] = "premises"
+            self.assertEqual(proof._unclassified_since(saved), ["dependencies"])
+            self.assertEqual(proof._premised_since(saved), [])
+        self.assertEqual(proof._unclassified_since(saved), [])
+        self.assertEqual(proof._premised_since(saved), [])
+
+    def test_an_inspection_that_changed_an_unclassified_ledger_is_kept(self):
+        # T1's shape, with the dependencies ledger unclassified: func_c's inspection records its span there.
+        # Replacing the inspection would restore that ledger, and a ledger the code cannot place may be one a
+        # later step refuses by (rv-137-2), so the inspection and its image call stand.
+        self.build_functions(owner("func_c"), {"func_c": image_call()})
+        with patch.dict(match.LEDGER_KINDS):
+            del match.LEDGER_KINDS["dependencies"]
+            proof = self.prove()
+        self.assertEqual(self.dead_sites(proof), set())
+        self.assertIn(self.symbols["c_call"], {site for site, _ in iwram.calls(proof)})
+        self.assertIn(self.symbols["func_c"], proof.dependencies)
 
     def test_the_preference_with_store_bound_and_motion_ledgers(self):
         # T1's shape on the default path's proof, whose snapshots carry the store-bound and motion ledgers with

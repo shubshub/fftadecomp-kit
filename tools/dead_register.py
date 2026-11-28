@@ -510,17 +510,20 @@ class DeadStackRegisters:
         inspection, which then leaves no record.  It does when ``begun`` (the call is covered), the result
         is the alias-free one (no returned alias, no word), so the walk goes on from the same state either
         way, and the inspection stated a premise: a premise-bearing record in one of the proof's ledgers
-        (``_premised_since``, ``match.LEDGER_KINDS``; a ledger without a kind counts) or a premise or
-        boot-image call of the callee-saved checker (``recorded_since``).  It does not when the inspection
-        hands the owner a released callee frame address (released_scratch_profile: a released register of
-        the call, or a call that applied a marker), nor when the inspection is the proof's only evidence of
-        a buffer call so far (``buffer_evidence``), so the choice never turns an admission into a refusal.
+        (``_premised_since``, ``match.LEDGER_KINDS``) or a premise or boot-image call of the callee-saved
+        checker (``recorded_since``).  It does not when the inspection changed a ledger that has no kind
+        (``_unclassified_since``: a later step may refuse by its record), nor when the inspection hands the
+        owner a released callee frame address (released_scratch_profile: a released register of the call,
+        or a call that applied a marker), nor when the inspection is the proof's only evidence of a buffer
+        call so far (``buffer_evidence``), so the choice never turns an admission into a refusal.
         The proof ledgers are restored to ``saved`` but for the "kept" (released-scratch) ones, and the
         checker is rolled back."""
         if begun is None or result or getattr(result, 'words', ()):
             return False
         checker, state = begun
         inspected = self.proof._snapshot_ledgers()
+        if self.proof._unclassified_since(saved, inspected):
+            return False
         if not (self.proof._premised_since(saved, inspected) or checker.recorded_since(state)):
             return False
         import released_scratch_profile as released_scratch
