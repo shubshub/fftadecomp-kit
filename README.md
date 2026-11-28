@@ -6003,16 +6003,18 @@ anything is not flagged there.
 
 match.py judges the whole translation unit wherever the addressed source is
 compiled as written: its own compile, and a selector build's that goes through
-`compile_object` with the arguments match.py hands the selector, also compile
-the unit with `-pedantic` (a pedantic error, such as a non-constant initialiser
+`compile_object` with the arguments match.py hands the selector, record the
+unit's text, and the check then compiles it with `-pedantic` on a runner and
+in a workspace of its own (a pedantic error, such as a non-constant initialiser
 of an automatic array, still parses the whole unit and is read like success; a
-crash is a failure), so no path that does not compile the source (a selector's
-dispatch, a refusal before the build, a report replay) gains a compile. A
-selector's unit is judged once the selector has printed a MATCH verdict or
-returned 0 or None; a finding removes the report and any emitted bytes it
-wrote, and no MATCH is printed. This holds with match.py run as a script, as
-status.py, regenerations and CI run it, where the selector's profile compiles
-through a second copy of match.py: the record is a class of
+crash is a failure). So no path that does not compile the source (a selector's
+dispatch, a refusal before the build, a report replay) gains a compile, and a
+selector that records the commands its build runs records the same ones at
+issue and at replay. A selector's unit is judged once the selector has printed
+a MATCH verdict or returned 0 or None; a finding removes the report and any
+emitted bytes it wrote, and no MATCH is printed. This holds with match.py run
+as a script, as status.py, regenerations and CI run it, where the selector's
+profile compiles through a second copy of match.py: the record is a class of
 translation_unit.py, which both copies share. The selectors that build with
 arguments of their own or without `compile_object` get plausible.py's
 file-at-a-time scan only. At decomp

@@ -283,7 +283,7 @@ class Runner:
         finally:
             outputs = " ".join(shlex.quote(f"{path}/f.{suffix}")
                                for suffix in ("i", "s", "o", "bin", "known.s", "known.o",
-                                              "ld", "elf", "linked.bin", "pedantic.s"))
+                                              "ld", "elf", "linked.bin"))
             self.sh(f"rm -f -- {outputs} && rmdir -- {shlex.quote(path)}")
 
 
@@ -324,9 +324,10 @@ def compile_object(runner, workspace, args, root, address, source, thumb=True, r
     """cpp -> cc1 -> as -> objcopy; rewrite, if given, maps the verified .i text first.
     diagnostics, if given, is a list that receives cc1's warning output.  When args carries an empty
     UnitDiagnostics for this address as `unit_diagnostics`, and there is no rewrite (the source as written),
-    the unit is also compiled with -pedantic, to f.pedantic.s, and the record
-    receives the unit's text and that compile's output followed by its exit status (unit_compile_findings);
-    a later compile leaves a filled record as it is."""
+    the record receives the unit's text, with the args and mode of this compile; it runs no command of its
+    own, so a selector that records its runner's commands records exactly what a replay without the record
+    runs (unit_compile_check compiles the unit with -pedantic later, on a runner of its own).  A later
+    compile leaves a filled record as it is."""
     temporary = shlex.quote(workspace)
     environment = f"export TMPDIR={temporary}; "
     includes = ""
@@ -347,9 +348,7 @@ def compile_object(runner, workspace, args, root, address, source, thumb=True, r
         diagnostics.append(output)
     unit = getattr(args, "unit_diagnostics", None)
     if isinstance(unit, UnitDiagnostics) and not unit and unit.address == address and rewrite is None:
-        # not -fsyntax-only, which crashes agbcc on some units; a pedantic error exits 1 after the whole unit
-        unit += [preprocessed, runner.sh(f"{environment}{args.cc} {args.flags} -pedantic {temporary}/f.i "
-                                         f"-o {temporary}/f.pedantic.s 2>&1; echo \"agbcc exit $?\"")]
+        unit.append(preprocessed)
         unit.args = argparse.Namespace(**{key: value for key, value in vars(args).items()
                                           if key != "unit_diagnostics"})
         unit.thumb = thumb
@@ -632,15 +631,17 @@ def inert_trace_check(root, address, args):
 
 
 def unit_compile_findings(runner, args, root, address, source, thumb, preprocessed, output):
-    """plausibility findings judged on the addressed translation unit, from a compile that already runs.
+    """plausibility findings judged on the addressed translation unit, from a compile that already ran.
 
     main()'s compile of the addressed source, or a selector build's
     (issue_with_volatile_records), runs compile_object with a UnitDiagnostics
-    record in its args; that compile also compiles the unit with `-pedantic`
-    and hands over the unit's text and that output, so this check adds no
-    compile of its own on any path that does not compile the source anyway: a
-    selector's dispatch, a refusal before the build or a report replay runs
-    none of it.  The pedantic compile must exit 0, or 1 for a pedantic error
+    record in its args, which receives the unit's text; unit_compile_check then
+    compiles that text with `-pedantic` (unit_pedantic_output) and hands over
+    the output, so this check adds no compile on any path that does not compile
+    the source anyway: a selector's dispatch, a refusal before the build or a
+    report replay runs none of it.  The pedantic compile runs on the check's
+    own runner, in a workspace of its own, so it is never among the commands a
+    selector records.  It must exit 0, or 1 for a pedantic error
     (the unit is still parsed whole); any other status, a crash, is a failure.
     agbcc names every zero-size array and every empty struct or union;
     translation_unit.zero_size_candidates maps each to its declaration, follows
@@ -653,7 +654,6 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
     the fast first check; this one is the compiler's.  translation_unit.goto_loops
     then looks for a loop built from a goto with the unit's macros expanded; one
     whose label line has no ROM-citing justification is a goto-loop suspect.
-    `runner` may be a factory, called only when a candidate needs a compile.
     Raises RuntimeError on a crash."""
     import translation_unit
     status = re.search(r"agbcc exit (\d+)\s*$", output or "")
@@ -662,8 +662,6 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
     findings = []
     for file, line, name, start, stop in translation_unit.zero_size_candidates(preprocessed, output):
         deleted = preprocessed[:start] + re.sub(r"[^\n]", " ", preprocessed[start:stop]) + preprocessed[stop:]
-        if not hasattr(runner, "workspace"):
-            runner = runner()   # a factory: the first candidate makes the runner its compiles need
         try:
             with runner.workspace() as workspace:
                 compile_object(runner, workspace, args, str(root), address, source, thumb,
@@ -682,13 +680,28 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
     return findings
 
 
+def unit_pedantic_output(runner, args, preprocessed):
+    """the recorded unit compiled with -pedantic, in a workspace of its own: agbcc's output followed by its exit
+    status (not -fsyntax-only, which crashes agbcc on some units; a pedantic error exits 1 after the whole unit)"""
+    with runner.workspace() as workspace:
+        temporary = shlex.quote(workspace)
+        runner.write_text(f"{workspace}/f.i", preprocessed)
+        return runner.sh(f"export TMPDIR={temporary}; {args.cc} {args.flags} -pedantic {temporary}/f.i "
+                         f"-o {temporary}/f.s 2>&1; echo \"agbcc exit $?\"")
+
+
 def unit_compile_check(runner, args, root, address, source, thumb, unit):
     """the plausibility finding unit_compile_findings gives for what compile_object left in `unit`, or None;
-    an empty `unit` (a compile_object that ran nothing) has nothing to judge"""
+    an empty `unit` (a compile_object that ran nothing) has nothing to judge.  `runner` may be a factory,
+    called only when there is a unit to judge."""
     if not unit:
         return None
     try:
-        findings = unit_compile_findings(runner, args, root, address, source, thumb, *unit)
+        if not hasattr(runner, "workspace"):
+            runner = runner()
+        (preprocessed,) = unit
+        findings = unit_compile_findings(runner, args, root, address, source, thumb, preprocessed,
+                                         unit_pedantic_output(runner, args, preprocessed))
     except (OSError, RuntimeError, ValueError) as error:
         return f"unit check: {error}"
     return "; ".join(findings) or None
@@ -711,7 +724,9 @@ def unit_findings(root, address, args=None, runner=None):
     with runner.workspace() as workspace:
         compile_object(runner, workspace, argparse.Namespace(**{**vars(args), "unit_diagnostics": unit}),
                        str(root), address, source)
-    return unit_compile_findings(runner, args, root, address, source, True, *unit)
+    (preprocessed,) = unit
+    return unit_compile_findings(runner, args, root, address, source, True, preprocessed,
+                                 unit_pedantic_output(runner, args, preprocessed))
 
 
 def unit_check(root, address, args):
