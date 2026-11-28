@@ -2653,7 +2653,10 @@ Such an owner is now admitted under its own schema,
   so no call-via register can carry the table pointer or a table word;
 * no call is a summarised division runtime site: that site counts as the
   inspected call only under the division leaf's own rule, and refuses here as
-  before.
+  before;
+* the owner has one table and no far jump (`owner switch frame proof excludes
+  several tables and far jumps`): the owner switch takes several tables and
+  far jumps (below) only beside an inspected buffer call.
 
 Its report states that no call took a local buffer, in place of the buffer
 summary, and names its own field in place of `* data buffer calls`:
@@ -3027,8 +3030,10 @@ Each table keeps the single table's proof:
 * its pointer is exempt from the typed-literal check only when its own dispatch
   is its only reader.
 
-The call-via proof above seeds every dispatch. The owner may take no local BL,
-and the bounded-index leaf keeps one table. A one-table record is unchanged.
+The call-via proof above seeds every dispatch. The owner's same-owner BLs are
+far jumps (below), the bounded-index leaf keeps one table, and an owner with no
+buffer call keeps the owner switch frame schema's refusal. A one-table record
+is unchanged.
 The line has this form, with one entry per table (the pool rule is added for a
 table behind its literal pool):
 
@@ -3059,7 +3064,8 @@ rule's far jump (`owner_switch_buffer_profile.FAR_JUMPS`):
   far-jump rule proves that no path from a target reads LR before writing it;
   every return is re-proved from the saved entry LR.
 
-A far default arm and far jumps never mix. The owner switch line names the
+A far default arm and far jumps never mix, and an owner with no buffer call
+keeps the owner switch frame schema's refusal. The owner switch line names the
 far jumps, and the far-jump rule's own `* far jumps:` line states the edges.
 `owner_switch_buffer_profile.FAR_JUMPS.enabled = False` (or the far-jump
 rule's own policy) restores the refusal.

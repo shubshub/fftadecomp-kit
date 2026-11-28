@@ -178,6 +178,23 @@ class AssembledFarJumpTests(unittest.TestCase):
             with self.subTest(policy=type(policy).__name__), patch.object(policy, "enabled", False):
                 self.assertFarJumpRefused("owner switch excludes local BL control")
 
+    def test_the_owner_switch_frame_schema_takes_no_far_jump(self):
+        # With no buffer call, data_buffer_profile.owner_switch_frame keeps the one-table owner without
+        # local BLs it was reviewed for: far jumps need an inspected buffer call, as several tables do.
+        import data_buffer_profile as data_buffer
+        import match
+        f = self.owner(case0="movs r0, #0\nmovs r1, #0\nbl callee\nbl tail",
+                       case2="movs r0, #2\nmovs r1, #0\nbl callee\nbl tail")
+        calls, words = self.linked(f)
+        proof = self.plain(f)
+        instructions = owner_switch.walk(proof, f["data"], A, calls, words)
+        self.assertFalse(proof.buffer_evidence())
+        self.assertEqual(len(proof.owner_switch.far_jumps), 3)
+        self.assertEqual(len(proof.owner_switch.layouts()), 1)
+        self.assertTrue(match.uses_stack_frame(instructions))
+        with self.assertRaisesRegex(ValueError, "owner switch frame proof excludes several tables and far jumps"):
+            data_buffer.owner_switch_frame(proof, calls, {}, instructions)
+
     def test_the_bounded_index_leaf_takes_no_far_jump(self):
         from stack_index_precondition_profile import StackIndexV2BufferProof
         f = self.owner(case0="movs r0, #2\nbl tail", case2="movs r0, #3\nbl tail")
