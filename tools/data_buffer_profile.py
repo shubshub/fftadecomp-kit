@@ -460,7 +460,7 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
 # Anything else, or any indented field, refuses.
 FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* buffer calls",
           "* buffer proof SHA-256", "* buffer loop replay", "* buffer copy summary", "* buffer switch callee",
-          "* buffer owner switch", "* buffer owner switch thunks", "* buffer owner switch exit scratch",
+          "* buffer owner switch", "* buffer owner switch thunks", "* buffer owner switch thunks premise", "* buffer owner switch exit scratch",
           "* buffer dead register", "* buffer signed remainder", "* buffer division runtime", "* buffer split join",
           "* buffer released scratch", "* buffer IWRAM image", "* buffer fresh block premise",
           "* mapping SHA-256",

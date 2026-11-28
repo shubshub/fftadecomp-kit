@@ -6289,6 +6289,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     raise ValueError("stack aliases cannot cross calls in caller-clobbered registers")
                 else:
                     forwarding = buffer_proof.default_forwarding
+                    # The owner switch's call-via provenance proof refuses code-derived arguments here.
+                    owner_thunks.inspected(buffer_proof, current)
                     # Only the default forwarding proofs (plain BufferCallProof.check_call) take released words.
                     inherited = dict(released=forwarded_slots_profile.inherited(aliases, len(stack))) \
                         if forwarding else {}
