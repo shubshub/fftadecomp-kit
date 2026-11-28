@@ -284,9 +284,16 @@ class DataLabelTargetTests(unittest.TestCase):
         self.refused("branch to `.L20`, a label that no instruction follows directly",
                      assembly(cases=self.PADDED))
         # a table between the default label and its instruction (the fixture
-        # two tests above used for a table that is not at the jump)
-        self.refused("branch to `.L20`, a label that no instruction follows directly", assembly(
+        # two tests above used for a table that is not at the jump): case .L6
+        # falls into it, so the parser refuses the words before any branch is
+        # followed (kit#501) ...
+        self.refused("literal data in the executable path: `.word\t.L5`", assembly(
             pool=POOL[:-1], table=(), cases=CASES[:-1] + (".align\t2, 0", ".L11:") + TABLE + ("bx\tlr",)))
+        # ... and with a return before the label, only the branches to .L20
+        # reach the table, and the branch rule refuses them
+        self.refused("branch to `.L20`, a label that no instruction follows directly", assembly(
+            pool=POOL[:-1], table=(),
+            cases=CASES[:-2] + ("bx\tlr", ".L20:", ".align\t2, 0", ".L11:") + TABLE + ("bx\tlr",)))
         # an unconditional branch resolves its label the same way
         self.refused("branch to `.L13`, a label that no instruction follows directly",
                      assembly(guard=("b\t.L13",)))
