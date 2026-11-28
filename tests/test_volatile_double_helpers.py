@@ -76,6 +76,12 @@ class DoubleHelperTests(unittest.TestCase):
 
     def test_the_table_is_every_pinned_helper(self):
         self.assertEqual(set(semantics.DOUBLE_INTERFACES), set(double.OPERATIONS) | set(double.WIDE_OPERATIONS))
+        # the ROM confirms only that the result registers are written, so the C types fix the rows
+        self.assertEqual(semantics.DOUBLE_INTERFACES, {
+            "__floatsidf": (1, 2), "__fixdfsi": (2, 1), "__fixunsdfsi": (2, 1), "__truncdfsf2": (2, 1),
+            "__floatdidf": (2, 2), "__fixunsdfdi": (2, 2), "__negdf2": (2, 2), "__negdi2": (2, 2),
+            "__adddf3": (4, 2), "__subdf3": (4, 2), "__muldf3": (4, 2), "__divdf3": (4, 2),
+            "__muldi3": (4, 2), "__divdi3": (4, 2), "__ltdf2": (4, 1), "__cmpdi2": (4, 1)})
         for name, (arguments, results) in semantics.DOUBLE_INTERFACES.items():
             with self.subTest(helper=name):
                 self.assertIn(arguments, (1, 2, 4))
@@ -117,6 +123,19 @@ class DoubleHelperTests(unittest.TestCase):
             with self.subTest(), self.assertRaises(semantics.SemanticError) as caught:
                 helpers.interface("__muldf3")
             self.assertIn("not pinned to this ROM", str(caught.exception))
+
+    def test_the_wide_closure_is_pinned_before_a_wide_helper_is_trusted(self):
+        # str r4, [sp, #0x58] for str r4, [sp]: __divdi3 then writes the caller's frame at entry sp + 4.
+        # The binary64 closures do not cover __divdi3; the wide-integer closure proof refuses it.
+        changed = bytearray(self.rom)
+        self.assertEqual(changed[0x0814228E - BASE:0x08142290 - BASE], b"\x00\x94")
+        changed[0x0814228E - BASE] = 0x16
+        helpers = self.helpers(rom=bytes(changed))
+        self.assertEqual(helpers.interface("__floatsidf")[0], 1)
+        with self.assertRaises(semantics.SemanticError) as caught:
+            helpers.interface("__divdi3")
+        self.assertIn("not pinned to this ROM", str(caught.exception))
+        self.assertEqual(self.helpers().interface("__divdi3")[:2], (4, 2))
 
     def test_a_helper_call_needs_the_pinned_helpers(self):
         call = assembly("push\t{lr}", "bl\t__floatsidf", "pop\t{r1}", "bx\tr1")
@@ -190,7 +209,7 @@ class DoubleHelperTests(unittest.TestCase):
             semantics.DOUBLE_HELPERS.reset(token)
         text = semantics.record(SYMBOL, results, perturbed=True)
         self.assertIn("software-double helper calls by their pinned word interfaces, checked against their ROM "
-                      "code: __fixdfsi 2 in, 1 out (reads {r0, r1} writes {r0, r1, r2, r3}); __floatsidf 1 in, "
+                      "code (argument words exactly, result words as written registers): __fixdfsi 2 in, 1 out (reads {r0, r1} writes {r0, r1, r2, r3}); __floatsidf 1 in, "
                       "2 out (reads {r0} writes {r0, r1, r2}) (software-double-call-interface-v1)", text)
         plain = assembly("bx\tlr")
         token = semantics.DOUBLE_HELPERS.set(self.helpers())
