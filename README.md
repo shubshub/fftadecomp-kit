@@ -2571,10 +2571,31 @@ restores the refusal.
 
 An owner without typed objects, the function-literal path, the switch-data
 selectors, and the preloaded and fixed five-word layouts keep their walk and
-message. An owner switch beside an untyped literal in the hardware window (the
-numeric hardware class) refuses with `numeric hardware words require the exact
-complete owner graph`, because that class is defined only over owners without a
-table.
+message.
+
+An owner switch beside an untyped literal in the hardware window is classified
+by the numeric hardware class, as an owner without a table is. The class runs
+over the exact complete owner graph, which may now carry a table only when it is
+exactly the owner switch's own: the graph's table words must equal the words
+the switch authenticated from the link (`OwnerSwitch.key[3]`, its pointer and
+entries) and its same-owner BLs must equal the switch's far-default arms. The
+scalar control recognizers therefore see every case edge. No table word can
+become a number:
+
+* each is relocated into the owner, so its value is at least `0x08000000`,
+  outside `[0x04000000,0x08000000)`;
+* the entries are never PC-loaded, and the pointer is dropped from the
+  classified words only when its dispatch is its only load; a pointer loaded
+  anywhere else stays and refuses as an untyped word (`untyped word ... =
+  0x08...`);
+* the class's contract already excludes switch words.
+
+A graph whose table or far-default arms differ from the owner switch's still
+refuses with `numeric hardware words require the exact complete owner graph`,
+and `data_buffer_profile.OWNER_SWITCH_HARDWARE.enabled = False` restores that
+refusal for every owner switch. The words are recorded and stated as on every
+other data-buffer owner (`reached-numeric-hardware-literals-v1`); no premise is
+added.
 
 The record (layout, transfer, successors, table hash) is bound into the buffer
 proof fingerprint only when an owner switch exists, so every other fingerprint

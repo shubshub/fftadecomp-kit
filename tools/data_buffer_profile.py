@@ -88,6 +88,14 @@ class OwnerSwitchFrame:
 OWNER_SWITCH_FRAME = OwnerSwitchFrame()
 
 
+class OwnerSwitchHardware:
+    """False restores `numeric hardware words require the exact complete owner graph` for every owner switch."""
+    enabled = True
+
+
+OWNER_SWITCH_HARDWARE = OwnerSwitchHardware()
+
+
 def calls_field(schema):
     return FRAME_FIELD if schema == OWNER_SWITCH_FRAME_SCHEMA else CALLS_FIELD
 
@@ -172,14 +180,22 @@ def reached_words(data, address, instructions):
     return {offset: (value, sorted(sites)) for offset, (value, sites) in words.items()}
 
 
-def numeric_hardware(data, address, mapping, instructions, calls, words, remaining, *, branches_expected=None):
-    """The owner rule's numeric hardware class, over the exact complete owner graph."""
+def numeric_hardware(data, address, mapping, instructions, calls, words, remaining, *, branches_expected=None,
+                     owner_switch=None):
+    """The owner rule's numeric hardware class, over the exact complete owner graph.
+
+    The graph has no table, or exactly owner_switch's: the table words it authenticated from the
+    link (its pointer and its entries, each relocated into the owner, so never in the window, and
+    never in ``remaining``: entries are not PC-loaded and the pointer is there only when something
+    other than its dispatch loads it) and its far-default arms, so the scalar control recognizers
+    see every case edge.
+    """
     import owner_admission_profile as owner
     import owner_graph_profile as graph
     refinement = owner.refine(data, address, mapping)
     graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
-    if branches != (branches_expected or {}) or table_words or \
-            set(graph_instructions) != {item.address for item in instructions}:
+    expected = ({}, branches_expected or {}) if owner_switch is None else (owner_switch.key[3], owner_switch.branches)
+    if (table_words, branches) != expected or set(graph_instructions) != {item.address for item in instructions}:
         raise ValueError("numeric hardware words require the exact complete owner graph")
     partition = {"words": [{"address": address + offset, "value": value, "load_sites": sites,
                             "switch_word": False} for offset, (value, sites) in sorted(words.items())]}
@@ -356,8 +372,10 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     hardware = []
     if any(HARDWARE_WINDOW[0] <= words[offset][0] < HARDWARE_WINDOW[1] for offset in remaining):
         import owner_admission_profile as owner
+        # The menu list frame has no switch table, so at most one of the two expectations is set.
         hardware = numeric_hardware(data, address, mapping, instructions, calls, words, remaining,
-                                    branches_expected=frame.BRANCHES if frame is not None else None)
+                                    branches_expected=frame.BRANCHES if frame is not None else None,
+                                    owner_switch=proof.owner_switch if OWNER_SWITCH_HARDWARE.enabled else None)
         if hardware:
             manifest["numeric_hardware_words"] = owner.numeric_hardware_record(hardware)
     untyped = sorted(remaining - {row[0] for row in hardware})
