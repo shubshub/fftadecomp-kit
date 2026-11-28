@@ -16,7 +16,7 @@ import rom_mirror
 
 SCHEMA = "elf-symbol-thumb-df-convert-sub-div-target-v1"
 SELECTOR = "convert-sub-div-target-v1"
-RUNTIME = "agbcc-thumb-df-convert-add-sub-div-mul-lt-trunc-fix-negdi-fixuns-cmp-negdf-fixunsdi-mod-s16-closure-v9"
+RUNTIME = "agbcc-thumb-df-convert-add-sub-div-mul-lt-trunc-fix-negdi-fixuns-cmp-negdf-fixunsdi-fixdi-mod-s16-closure-v10"
 ABI = "agbcc-thumb-df-sf-mixed-integer-v2"
 SEMANTICS = "target-machine-state-v1"
 INERT_SPIN_SCHEMA = "software-double-inert-self-spin-v1"
@@ -29,7 +29,8 @@ OPERATIONS = {"__floatdidf": 0x081428E4, "__floatsidf": 0x0814383C,
               "__fixdfsi": 0x081438BC, "__muldf3": 0x081430F0,
               "__ltdf2": 0x0814379C, "__negdi2": 0x08142A94,
               "__fixunsdfsi": 0x08142864, "__cmpdi2": 0x0814435C,
-              "__negdf2": 0x08143930, "__fixunsdfdi": 0x0814278C}
+              "__negdf2": 0x08143930, "__fixunsdfdi": 0x0814278C,
+              "__fixdfdi": 0x08142750}
 # This optional composition is independent of the positive-constant quotient
 # profile. It proves the exact target machine state, including the zero path;
 # no mathematical quotient contract is inferred for unrestricted C inputs.
@@ -125,6 +126,14 @@ def shared_division_call(name, target):
 
 
 # Authored libgcc2 conversions must retain their complete canonical identity.
+# __fixdfdi takes one binary64 in R0:R1 (two words; R2:R3 are overwritten with
+# 0.0 before they are read) and returns the two-word signed 64-bit result in
+# R0:R1, low word first, the same pair layout as __fixunsdfdi and __negdi2.
+SIGNED_WIDE_OWNER = (0x08142750, 0x0814278A, 20,
+    "b8e82d37490093b2ecb7ac17675393d0d25178247f72a4c1415025b4e93c8f8e")
+SIGNED_WIDE_BINDINGS = {0x0814275A: "__ltdf2", 0x08142766: "__fixunsdfdi",
+                        0x08142778: "__negdf2", 0x0814277C: "__fixunsdfdi",
+                        0x08142780: "__negdi2"}
 UNSIGNED_WIDE_OWNER = (0x0814278C, 0x08142862, 80,
     "f73dcb3cef4b4139a1a556d79f806d5157e9c5ec9148782cdbb5c8d1194eb436")
 UNSIGNED_WORD_OWNER = (0x08142864, 0x081428AC, 24,
@@ -138,6 +147,7 @@ SIGNED_WIDE_TO_DOUBLE_BINDINGS = {
     0x08142910: "__floatsidf", 0x08142920: "__adddf3", 0x08142930: "__adddf3",
 }
 IDENTITIES = (
+    SIGNED_WIDE_OWNER,
     UNSIGNED_WIDE_OWNER,
     UNSIGNED_WORD_OWNER,
     SIGNED_WIDE_TO_DOUBLE_OWNER,
@@ -183,6 +193,12 @@ IDENTITIES = (
      "a2d91a60b907f40dd3bafc448e79c2c4630ba7000195bb54f0f4b26e4e9d9faa"),
 )
 EDGES = (
+    (0x0814275A, 0x0814379C),
+    (0x08142766, 0x0814278C),
+    (0x08142778, 0x08143930),
+    (0x0814277C, 0x0814278C),
+    (0x08142780, 0x08142A94),
+
     (0x08142798, 0x0814379C),
     (0x081427B8, 0x081430F0),
     (0x081427BC, 0x08142864),
@@ -257,9 +273,10 @@ ARITHMETIC_COMPARISON_CLOSURE = (
 # The unsigned word conversion uses a private greater-or-equal entry, the
 # already proved signed conversion and addition. Negation uses the pack/unpack
 # records. Signed wide comparison is a complete read-only leaf. The wide
-# integer-to-double caller also receives its own restoring ABI proof here.
+# integer-to-double caller also receives its own restoring ABI proof here, as
+# does the signed wide conversion, which calls the unsigned one twice.
 UNSIGNED_CONVERSION_CLOSURE = (
-    UNSIGNED_WIDE_OWNER[0],
+    SIGNED_WIDE_OWNER[0], UNSIGNED_WIDE_OWNER[0],
     0x08142864, 0x081428E4, 0x08142A20, 0x08142A94, 0x08142BE8,
     0x08142D34, 0x08142E10, 0x08143080, 0x081430B4, 0x081430F0,
     0x08143528, 0x0814374C, 0x0814379C, 0x0814383C, 0x081438BC,
@@ -605,8 +622,8 @@ def validate_span(data, address, rom, mapping, index):
     entry = span_record(address, address + len(data), entries, rows, rom)
     authored_owner = any(address == start and address + len(data) == end and
                          entry["instrs"] == count and hashlib.sha256(data).hexdigest() == digest
-                         for start, end, count, digest in (UNSIGNED_WIDE_OWNER, UNSIGNED_WORD_OWNER,
-                                                          SIGNED_WIDE_TO_DOUBLE_OWNER))
+                         for start, end, count, digest in (SIGNED_WIDE_OWNER, UNSIGNED_WIDE_OWNER,
+                                                          UNSIGNED_WORD_OWNER, SIGNED_WIDE_TO_DOUBLE_OWNER))
     if reserved(address) and not authored_owner or not data or len(data) % 2 or \
             data != rom[address - 0x08000000:address - 0x08000000 + len(data)]:
         raise ValueError("software-double complete caller differs from mapped ROM")
@@ -759,6 +776,8 @@ def verify_context(data, address, calls, context):
         raise ValueError("signed wide conversion requires its six original runtime relocations")
     if address == UNSIGNED_WORD_OWNER[0] and (bindings != UNSIGNED_WORD_BINDINGS or set(calls) != set(bindings)):
         raise ValueError("unsigned word conversion requires its four original runtime relocations")
+    if address == SIGNED_WIDE_OWNER[0] and (bindings != SIGNED_WIDE_BINDINGS or set(calls) != set(bindings)):
+        raise ValueError("double to signed wide conversion requires its five original runtime relocations")
     if not any(name in OPERATIONS or name in WIDE_OPERATIONS for name in bindings.values()) or \
             any(type(site) is not int or calls.get(site) is None or
                 calls[site] != (modsi3.ADDRESS if name == "__modsi3" else call_target(name, address, site))
@@ -1010,13 +1029,16 @@ def object_bytes(runner, workspace, args, original, address, mapping, rom, index
         raise ValueError("software-double switch provenance requires an empty collection")
     if address == SIGNED_WIDE_TO_DOUBLE_OWNER[0]:
         signed_wide_relocations(original, address)
-    if address in (UNSIGNED_WORD_OWNER[0], SIGNED_WIDE_TO_DOUBLE_OWNER[0]):
+    if address in (UNSIGNED_WORD_OWNER[0], SIGNED_WIDE_TO_DOUBLE_OWNER[0], SIGNED_WIDE_OWNER[0]):
         import plausible
         preprocessed = runner.read_binary(f"{workspace}/f.i").decode("utf-8")
         code = plausible.strip_comments_and_strings(preprocessed)
-        helpers = (UNSIGNED_WORD_BINDINGS if address == UNSIGNED_WORD_OWNER[0]
-                   else SIGNED_WIDE_TO_DOUBLE_BINDINGS)
-        reserved_names = {*helpers.values(), "asm", "__asm", "__asm__"}
+        # libgcc2's L_fixdfdi calls __fixunsdfdi by name; its comparison and
+        # both negations are the compiler's own.
+        helpers = {UNSIGNED_WORD_OWNER[0]: set(UNSIGNED_WORD_BINDINGS.values()),
+                   SIGNED_WIDE_TO_DOUBLE_OWNER[0]: set(SIGNED_WIDE_TO_DOUBLE_BINDINGS.values()),
+                   SIGNED_WIDE_OWNER[0]: set(SIGNED_WIDE_BINDINGS.values()) - {"__fixunsdfdi"}}[address]
+        reserved_names = {*helpers, "asm", "__asm", "__asm__"}
         if reserved_names.intersection(re.findall(r"\b[A-Za-z_]\w*\b", code)):
             raise ValueError("conversion requires compiler-generated runtime calls")
     objects, has_data, has_remainder, has_double, has_switch = None, False, False, False, False
