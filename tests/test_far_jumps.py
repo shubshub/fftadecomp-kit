@@ -57,7 +57,10 @@ def walk(code, calls=None, **context):
 # target as reached) by its own check.  REFUSES: reaches a BL only to refuse, so a far jump can only
 # make it refuse.  RUNTIME: walks only a pinned runtime or library body.  SELECTOR: belongs to an
 # opt-in profile, a selector route or a proof class whose walks are never default walks, so it never
-# meets a far jump the kit walked as such; the default routes are checked not to reach it.
+# meets a far jump the kit walked as such; the default routes are checked not to reach it.  The one
+# non-default walk that takes far jumps is the owner switch's, at its authenticated sites
+# (owner_switch_buffer_profile.FAR_JUMPS); its routes get the same reach check in
+# test_owner_switch_far_jumps.OwnerSwitchRouteReachTests.
 AWARE, SOURCE, OWN_RULE, REFUSES, RUNTIME, SELECTOR = ("aware", "source", "own rule", "refuses", "runtime",
                                                       "selector")
 SUCCESSOR_SITES = {
