@@ -13,6 +13,7 @@ sys.path.insert(0, str(TOOLS))
 import blend_keyframe_loop as blend
 import match
 import match_evidence
+import volatile_loop_induction as induction
 import volatile_semantics as vs
 
 
@@ -125,8 +126,18 @@ class KeyframeTests(unittest.TestCase):
     def test_original_verifier_bound_and_named_member_preserved(self):
         a, b, c = self.assemblies
         d = self.entry["declaration"]
-        with self.assertRaisesRegex(ValueError, "more than 32 unknown branch"):
+        # The executor still stops at its decision bound on the uncut loop, and compare keeps
+        # that refusal without relational loop induction (kit#137).
+        with self.assertRaisesRegex(vs.BoundExceeded, "more than 32 unknown branch"):
+            vs._compare_compiles(a, b, self.preprocessed, blend.SYMBOL, d, c, self.interfaces)
+        with patch.object(induction, "POLICY", None), \
+                self.assertRaisesRegex(ValueError, "more than 32 unknown branch"):
             vs.compare(a, b, self.preprocessed, blend.SYMBOL, d, c, self.interfaces)
+        # With it, compare admits the uncut loop only through the induction, which cuts it.
+        (result,) = vs.compare(a, b, self.preprocessed, blend.SYMBOL, d, c, self.interfaces)
+        self.assertEqual(result[0], blend.FUNCTION)
+        self.assertIsInstance(result[-1], induction.Loops)
+        self.assertTrue(result[-1])
         # Undisplaced counterfactual cannot witness accesses through named members.
         cut_a, cut_b = blend.finite_iteration(a, False), blend.finite_iteration(b, True)
         with self.assertRaises(ValueError):
