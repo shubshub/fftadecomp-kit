@@ -145,6 +145,40 @@ class SignedWideConversionTests(unittest.TestCase):
         self.assertEqual(manifest["calls"], [[site - START, name] for site, name in sorted(NAMES.items())])
         self.assertEqual(len(profile.verify(body, START, self.rom, self.mapping, self.index, manifest)), COUNT)
 
+    def test_closure_refuses_a_defective_body_pinned_under_its_own_hash(self):
+        self.owner_index()
+        for label, offset, old, new in (("callee-saved register", 0x34, b"\x30\xbc", b"\x50\xbc"),
+                                        ("caller-memory write", 0x02, b"\x0d\x1c", b"\x01\x60"),
+                                        ("unbalanced frame", 0x34, b"\x30\xbc", b"\x10\xbc")):
+            rom = bytearray(self.runtime_rom)
+            self.assertEqual(bytes(rom[START-BASE+offset:START-BASE+offset+2]), old)
+            rom[START-BASE+offset:START-BASE+offset+2] = new
+            rom = bytes(rom)
+            owner = (START, END, COUNT, hashlib.sha256(rom[START-BASE:END-BASE]).hexdigest())
+            identities = tuple(owner if row[0] == START else row for row in profile.IDENTITIES)
+            with self.subTest(defect=label), patch.object(profile, "SIGNED_WIDE_OWNER", owner), \
+                    patch.object(profile, "IDENTITIES", identities), self.assertRaises(ValueError):
+                profile.verify_identity(rom, self.mapping, self.index)
+
+    def test_owner_check_refuses_consistently_forged_calls_and_bindings(self):
+        self.fixture(CALLER)
+        body = self.rom[START-BASE:END-BASE]
+        calls = {site: profile.OPERATIONS[name] for site, name in NAMES.items()}
+        # Calls and bindings forged consistently with each other: every name resolves to its
+        # call's target and every reserved target is bound, so the generic binding check
+        # accepts each pair; the owner's five-binding check must still refuse it.
+        forged = [({s: t for s, t in calls.items() if s != site}, {s: n for s, n in NAMES.items() if s != site})
+                  for site in sorted(NAMES)]
+        forged.append(({**calls, START+0x1C: profile.OPERATIONS["__negdi2"]}, {**NAMES, START+0x1C: "__negdi2"}))
+        forged.append(({**calls, START+0x16: profile.OPERATIONS["__negdf2"], START+0x28: profile.OPERATIONS["__fixunsdfdi"]},
+                       {**NAMES, START+0x16: "__negdf2", START+0x28: "__fixunsdfdi"}))
+        forged.append(({**calls, START+0x1C: 0x08000200}, dict(NAMES)))
+        for forged_calls, forged_names in forged:
+            self.assertTrue(all(profile.call_target(n, START, s) == forged_calls[s] for s, n in forged_names.items()))
+            self.assertEqual(set(forged_names), {s for s, t in forged_calls.items() if profile.reserved(t)})
+            with self.subTest(forged=sorted(forged_calls.items())), self.assertRaises(ValueError):
+                profile.verify_context(body, START, forged_calls, (self.rom, self.mapping, self.index, forged_names))
+
     def test_owner_bindings_spans_bodies_and_index_rows_are_pinned(self):
         self.fixture(CALLER)
         body = self.rom[START-BASE:END-BASE]
@@ -198,9 +232,20 @@ class SignedWideConversionTests(unittest.TestCase):
                                  "extern long long __negdi2(long long value);").replace(
                                      "return -__fixunsdfdi(-value);", "return __negdi2(__fixunsdfdi(-value));")
         pasted = "#define CAT(a,b) a ## b\nextern int CAT(__lt,df2)(double,double);\n" + OWNER
-        for text in (explicit, pasted):
+        # Each of these links to the ROM body with the five original bindings; only the
+        # generated-helper check refuses them.
+        negated = OWNER.replace("extern long long __fixunsdfdi(double value);",
+                                "extern long long __fixunsdfdi(double value);\n"
+                                "extern double __negdf2(double value);").replace(
+                                    "return -__fixunsdfdi(-value);", "return -__fixunsdfdi(__negdf2(value));")
+        compared = OWNER.replace("extern long long __fixunsdfdi(double value);",
+                                 "extern long long __fixunsdfdi(double value);\n"
+                                 "extern int __ltdf2(double a, double b);").replace(
+                                     "if (value < 0)", "if (__ltdf2(value, 0.0) < 0)")
+        for label, text in (("calls __negdi2", explicit), ("declares a pasted __ltdf2", pasted),
+                            ("calls __negdf2", negated), ("calls __ltdf2", compared)):
             source.write_text(text)
-            with self.subTest(source=text.splitlines()[0]):
+            with self.subTest(source=label):
                 self.assertFalse(profile.report_matches(report, self.root, START))
                 with runner.workspace() as work:
                     _, _, original = match.compile_object(runner, work, self.args, self.root, START,
