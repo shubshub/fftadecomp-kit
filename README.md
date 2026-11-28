@@ -6988,10 +6988,12 @@ symbolically along every path, and the check requires:
   writes {...}`. Only ROM bytes and the function index
   are read, never source. Only the libgcc division helpers have an exact
   interface otherwise, apart from the pinned software-double helpers (kit#616).
-  A call to one of the sixteen helpers in `software_double_profile.OPERATIONS`
+  A call to one of the seventeen helpers in `software_double_profile.OPERATIONS`
   and `WIDE_OPERATIONS`, by its own name, compares a fixed number of argument
-  words: 1 for `__floatsidf`; 2 for the double-to-integer, integer-to-double,
-  truncation and negation helpers; 4 for the add, subtract, multiply and divide
+  words: 1 for `__floatsidf`; 2 for the conversions `__fixdfsi`,
+  `__fixunsdfsi` and `__truncdfsf2` (one result word) and `__floatdidf`,
+  `__fixdfdi` and `__fixunsdfdi` (two result words), and for the negations
+  `__negdf2` and `__negdi2`; 4 for the add, subtract, multiply and divide
   helpers, `__ltdf2` and `__cmpdi2`. The table also gives each helper's 1 or 2
   result words. Before a check relies on a row, the profile's identity check
   pins every helper body and proves its closures (for `__muldi3` and

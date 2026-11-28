@@ -80,6 +80,7 @@ class DoubleHelperTests(unittest.TestCase):
         self.assertEqual(semantics.DOUBLE_INTERFACES, {
             "__floatsidf": (1, 2), "__fixdfsi": (2, 1), "__fixunsdfsi": (2, 1), "__truncdfsf2": (2, 1),
             "__floatdidf": (2, 2), "__fixunsdfdi": (2, 2), "__negdf2": (2, 2), "__negdi2": (2, 2),
+            "__fixdfdi": (2, 2),
             "__adddf3": (4, 2), "__subdf3": (4, 2), "__muldf3": (4, 2), "__divdf3": (4, 2),
             "__muldi3": (4, 2), "__divdi3": (4, 2), "__ltdf2": (4, 1), "__cmpdi2": (4, 1)})
         for name, (arguments, results) in semantics.DOUBLE_INTERFACES.items():
