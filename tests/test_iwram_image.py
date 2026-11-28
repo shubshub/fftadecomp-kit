@@ -459,6 +459,85 @@ class IwramImageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prove()
 
+    def repeated_check(self, inner, callback="bx lr"):
+        """The owner keeps its frame in R4 across func_f (`inner`, with the label `first` on its call
+        through _call_via_r2), which may call func_cb; returns (that site, img_quiet's address)."""
+        body = ("push {r4, lr}\nsub sp, #8\nmov r4, sp\nbl func_f\nmovs r3, #0\nstr r3, [r4]\n"
+                "add sp, #8\npop {r4}\npop {r0}\nbx r0\n.ltorg")
+        text = assembly(body).replace(".global owner,", ".global img_quiet\n.global owner,", 1).replace(
+            "owner_end:\n", "owner_end:\n.balign 4\n.global func_f, func_f_end, func_cb, func_cb_end, first\n"
+            f"func_f:\n{inner}\nfunc_f_end:\n.balign 4\nfunc_cb:\n{callback}\nfunc_cb_end:\n", 1)
+        (self.root / "f.s").write_text(text)
+        self.build_text()
+        for name in ("func_f", "func_cb"):
+            self.entries.append({"rom": f"0x{self.symbols[name]:08X}", "end": f"0x{self.symbols[name + '_end']:08X}",
+                                 "mode": "thumb"})
+        return (self.symbols["first"], DESTINATION + self.symbols["img_quiet"] - self.symbols["img_start"])
+
+    def prove_in(self, mode):
+        """prove() with the callee-saved check in one image mode only: "premise" (an image call is walked
+        only where leaving it unresolved would refuse) or "walk" (every image call walked)."""
+        import callee_saved_watch as watch
+        def walking(checker, *args, **kwargs):
+            checker._image_mode(True)
+            try:
+                return watch.Checker._call(checker, *args, **kwargs)
+            finally:
+                checker._image_mode(False)
+        with patch.object(watch.Checker, "call", watch.Checker._call if mode == "premise" else walking):
+            return self.prove()
+
+    # func_f keeps func_cb's address in its frame word sp+8, gives img_quiet the address of the word
+    # below it, then calls the word's value through _call_via_r3 with the owner's address in R0.
+    # Left unresolved, the image call may write the object it is given, so the stored callback is
+    # forgotten and the second call is refused; walked, img_quiet writes nothing and the second call
+    # is func_cb, walked.
+    FORGOTTEN_CALLBACK = (f"push {{lr}}\nsub sp, #16\nldr r0, =func_cb + 1\nstr r0, [sp, #8]\nadd r0, sp, #4\n"
+                          f"ldr r2, =0x{DESTINATION:08X} + (img_quiet - img_start) + 1\nfirst:\nbl 0x{R2:08X}\n"
+                          f"ldr r3, [sp, #8]\nadds r0, r4, #0\nbl 0x{R3:08X}\nadd sp, #16\npop {{r0}}\nbx r0\n.ltorg")
+
+    def test_a_check_the_first_mode_refuses_is_repeated_with_every_image_call_walked(self):
+        import callee_saved_watch as watch
+        call = self.repeated_check(self.FORGOTTEN_CALLBACK)
+        with self.assertRaisesRegex(ValueError, "the call-via thunk branches to the watched R3"):
+            self.prove_in("premise")
+        proof = self.prove()
+        self.assertIn(call, iwram.calls(proof))
+        # The repeat starts from the state before the check: the first mode's premise for the image
+        # call it left unresolved is not kept.
+        self.assertFalse([record for record in watch.checker_for(proof).premises if call[0] in record])
+
+    def test_a_check_both_modes_refuse_keeps_the_first_refusal_and_no_record(self):
+        # func_cb publishes the owner's address, so the repeat refuses too: the first mode's refusal
+        # stands, and the image call the repeat walked is not recorded.
+        self.repeated_check(self.FORGOTTEN_CALLBACK, "ldr r1, =0x02000020\nstr r0, [r1]\nbx lr\n.ltorg")
+        with self.assertRaises(ValueError) as first:
+            self.prove_in("premise")
+        with self.assertRaises(ValueError) as walked:
+            self.prove_in("walk")
+        self.assertNotEqual(str(walked.exception), str(first.exception))
+        proof = match.BufferCallProof(bytes(self.rom), json.dumps(self.entries).encode(), stack_arguments=True,
+                                      loop_replay=True, bios_wrappers=True, dead_registers=True, call_via_targets=True)
+        body = bytes(self.rom[OWNER - BASE:self.symbols["owner_end"] - BASE])
+        with self.assertRaises(ValueError) as caught:
+            match.verify_leaf_instructions(body, OWNER, True, buffer_proof=proof, call_resolver=proof.target,
+                                           incoming_narrow_reads=True)
+        self.assertEqual(str(caught.exception), str(first.exception))
+        self.assertEqual(iwram.calls(proof), set())
+
+    def test_a_check_the_first_mode_admits_is_not_repeated(self):
+        # The 0x08019A8C shape: func_f overwrites the low half of a frame word holding a frame address,
+        # gives img_quiet that word's address and stores the word's low half to memory.  Left
+        # unresolved under its premise the check admits; walking img_quiet would refuse (the word is
+        # of unknown provenance).  The first mode's admission is kept and nothing is walked.
+        inner = ("push {lr}\nsub sp, #16\nmov r0, sp\nstr r0, [sp, #8]\nadd r1, sp, #8\nmovs r2, #5\n"
+                 f"strh r2, [r1]\nadds r0, r1, #0\nldr r2, =0x{DESTINATION:08X} + (img_quiet - img_start) + 1\n"
+                 f"first:\nbl 0x{R2:08X}\nldr r0, [sp, #8]\nbl func_cb\nadd sp, #16\npop {{r0}}\nbx r0\n.ltorg")
+        self.repeated_check(inner, "ldr r2, =0x02000030\nstrh r0, [r2]\nbx lr\n.ltorg")
+        with self.assertRaisesRegex(ValueError, "of unknown provenance"):
+            self.prove_in("walk")
+        self.assertEqual(iwram.calls(self.prove()), set())
+
     def test_an_image_call_refused_through_a_frame_word_is_walked_with_its_flags(self):
         # func_f saves the owner's address held in R4 to its own frame, makes the flags depend on it
         # (adds r1, r4, #0) and clears R1 and R4 without touching them (mov from r8), then calls img_flag with that
@@ -768,6 +847,40 @@ class SubprocessTests(unittest.TestCase):
                 self.assertTrue(match_evidence.report_matches(text, root, A))
                 edited = "".join(line + "\n" for line in text.splitlines() if not line.startswith(iwram.FIELD))
                 self.assertFalse(match_evidence.report_matches(edited, root, A))
+
+
+@unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
+class RepeatedCheckSubprocessTests(unittest.TestCase):
+    def test_a_repeated_check_at_issuance_and_in_replay(self):
+        # BUFFER_ONLY's natural-C owner passes its buffer to func_08000400, which keeps it in R4 (and in
+        # no argument register) across its call of func_08000500 (FORGOTTEN_CALLBACK, func_cb at 0x08000600).  The callee-saved check
+        # of that call refuses in its first mode and admits repeated with every image call walked.
+        # match.py, issuing as __main__, states the walked image call; the report replays, and does not
+        # replay with the first mode alone.
+        import callee_saved_watch as watch
+        with scratch_directory("iwram_image_repeat_") as directory:
+            probe = IwramImageTests("test_the_boot_copy_is_derived_from_the_rom")
+            probe.root = Path(directory) / "probe"
+            probe.root.mkdir()
+            (probe.root / "f.s").write_text(assembly("bx lr").replace(".global owner,", ".global img_quiet\n.global owner,", 1))
+            probe.build_text()
+            quiet = DESTINATION + probe.symbols["img_quiet"] - probe.symbols["img_start"]
+            inner = IwramImageTests.FORGOTTEN_CALLBACK.replace("func_cb + 1", "0x08000601").replace(
+                f"0x{DESTINATION:08X} + (img_quiet - img_start) + 1", f"0x{quiet + 1:08X}").replace("first:\n", "")
+            holder = ("push {r4, lr}\nadds r4, r1, #0\nmovs r1, #0\nbl 0x08000500\nmovs r0, #1\nstrh r0, [r4]\n"
+                      "pop {r4}\npop {r0}\nbx r0")
+            root, symbols = image_tree(Path(directory) / "tree", [("func_08000400", holder), ("func_08000500", inner),
+                                                                   ("func_08000600", "bx lr")], labels=("img_quiet",))
+            self.assertEqual(DESTINATION + symbols["img_quiet"] - symbols["img_start"], quiet)
+            code, output, text = run_match(root)
+            self.assertEqual(code, 0, output[-2000:])
+            lines = [line for line in text.splitlines() if line.startswith(iwram.FIELD + ":")]
+            self.assertEqual(len(lines), 1, text)
+            self.assertIn(f"-> 0x{quiet:08X}", lines[0])
+            with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+                self.assertTrue(match_evidence.report_matches(text, root, A))
+                with patch.object(watch.Checker, "call", watch.Checker._call):
+                    self.assertFalse(match_evidence.report_matches(text, root, A))
 
 
 @unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
