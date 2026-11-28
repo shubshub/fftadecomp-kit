@@ -6023,10 +6023,11 @@ cd1ac193d9d they issue 12 of the 5,236 reports: `switch_constants_profile`
 (08142280), the four `flash_*` members (08141AB0, 08141B14, 08141BE0,
 08141C78) and `unit_double_add_parts`, `unit_double_multiply`,
 `unit_double_constructor` and `unit_float_multiply_profile` (08142E10,
-081430F0, 08143958, 08143CEC). With an unread typedef'd zero-size stack member
-added to each of the 869 selector-issued sources and match.py run as a script,
-818 are refused by this check, 46 by their selector's own checks of the
-reviewed source and two before the selector runs; three are issued:
+081430F0, 08143958, 08143CEC). At decomp f0862e40259, with an unread typedef'd
+zero-size stack member added to each of the 877 selector-issued sources and
+match.py run as a script, 826 are refused by this check, 46 by their selector's
+own checks of the reviewed source and two before the selector runs; three are
+issued:
 `switch_constants_profile`'s 080D2AD0 and 0812C97C and
 `unit_float_multiply_profile`'s 08143CEC. agbcc names
 every zero-size array ("ANSI C forbids zero-size array") and every empty
