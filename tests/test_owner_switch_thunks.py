@@ -226,6 +226,34 @@ class AssembledProvenanceTests(unittest.TestCase):
             owner_thunks.prove(f["data"], A, instructions, {**edges, A + len(f["data"]): ()}, layout, {site: 3})
         self.assertEqual(owner_thunks.prove(f["data"], A, instructions, edges, layout, {site: 3}),
                          dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]]))
+        # A dispatch that is not the five-op sequence (one of its instructions missing from the graph).
+        gone = A + layout["dispatch"] + 4
+        short = {address: item for address, item in instructions.items() if address != gone}
+        rerouted = {address: tuple(gone + 2 if successor == gone else successor for successor in successors)
+                    for address, successors in edges.items() if address != gone}
+        with self.assertRaisesRegex(ValueError, "five-op dispatch"):
+            owner_thunks.prove(f["data"], A, short, rerouted, layout, {site: 3})
+
+    def test_the_analysis_core_refuses_a_program_counter_read(self):
+        # The refinement and the walk both refuse `add rN, pc` before the proof could see it; the proof
+        # refuses it on its own as well, so it never depends on either.  Here the clean case's
+        # `ldr r3, [r4]` is replaced, in the proof's input only, by `add r3, pc` at the same address.
+        f = self.fixture()
+        proof = self.walk(f)
+        instructions, edges = proof.owner_switch.graph
+        layout = proof.owner_switch.record["switch"]
+        sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
+        site = next(address for address, item in instructions.items()
+                    if item.mnemonic == "ldr" and item.op_str == "r3, [r4]")
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        replaced = dict(instructions)
+        replaced[site] = next(decoder.disasm(bytes.fromhex("7b44"), site))
+        self.assertEqual((replaced[site].mnemonic, replaced[site].op_str), ("add", "r3, pc"))
+        with self.assertRaisesRegex(ValueError, "refuses a program-counter read"):
+            owner_thunks.prove(f["data"], A, replaced, edges, layout, sites)
+        with self.assertRaisesRegex(ValueError, "structural inventory is not closed|program-counter"):
+            self.walk(self.fixture(case1="add r3, pc\nbl via3"))
 
     # Unarmed owners keep every refusal.
 
