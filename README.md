@@ -6013,8 +6013,9 @@ returned 0 or None; a finding removes the report and any emitted bytes it
 wrote, and no MATCH is printed. This holds with match.py run as a script, as
 status.py, regenerations and CI run it, where the selector's profile compiles
 through a second copy of match.py: the record is a class of
-translation_unit.py, which both copies share. The selectors that build with arguments of their own or without
-`compile_object` get plausible.py's file-at-a-time scan only. At decomp
+translation_unit.py, which both copies share. The selectors that build with
+arguments of their own or without `compile_object` get plausible.py's
+file-at-a-time scan only. At decomp
 cd1ac193d9d they issue 12 of the 5,236 reports: `switch_constants_profile`
 (080D2AD0, 0812C97C), `oam_list_context` (08001244), `libgcc_divdi3`
 (08142280), the four `flash_*` members (08141AB0, 08141B14, 08141BE0,

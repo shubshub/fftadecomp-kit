@@ -19,6 +19,8 @@ sys.path.insert(0, str(TOOLS))
 import plausible
 import translation_unit
 import argparse
+import io
+from contextlib import redirect_stdout
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import match
@@ -627,6 +629,44 @@ class SelectorUnitTests(unittest.TestCase):
         self.assertIn("Empty end;", preprocessed)
         self.assertRegex(output, r"agbcc exit 0\s*$")
         self.assertEqual((vars(unit.args), unit.thumb), (vars(args), False))
+
+    def test_a_selector_whose_report_carries_records_is_judged(self):
+        # the records path: the selector's report gains the allowlisted volatile records, then the unit is judged
+        record = "* allowlisted volatile: `REG_TEST` read at 0x08010000 (a test record)"
+        for read in (False, True):
+            with self.subTest(read=read):
+                root = self.root("Empty end;")
+                if read:
+                    source = root / f"src/{A:08X}.c"
+                    source.write_text(source.read_text().replace("*out = fill.first",
+                                                                 "*out = (unsigned int)fill.end + fill.first"))
+                issue, _ = self.selector(compiles=True)
+
+                def reported(root, address, args):
+                    status = issue(root, address, args)
+                    Path(root, "docs/match", f"{address:08X}.md").write_text(selector_report(address))
+                    return status
+                args = argparse.Namespace(cc=match.DEFAULT_CC, cpp=match.DEFAULT_CPP, assembler=match.DEFAULT_AS,
+                                          objcopy=match.DEFAULT_OBJCOPY, linker=match.DEFAULT_LD,
+                                          flags=match.DEFAULT_FLAGS, emit=None, no_write=False, label=None,
+                                          mode="thumb", unit_diagnostics=match.UnitDiagnostics(A))
+                output = io.StringIO()
+                with redirect_stdout(output), patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+                    try:
+                        status = match.issue_with_volatile_records(reported, root, A, args, [record],
+                                                                   match.source_fingerprint(root, A))
+                    except SystemExit as stop:
+                        status = stop.code
+                text = f"{output.getvalue()}\n{status}"
+                report = root / "docs/match" / f"{A:08X}.md"
+                if read:
+                    self.assertEqual(status, 0, text)
+                    self.assertIn("verdict MATCH - byte identical", text)
+                    self.assertIn(record, report.read_text())
+                else:
+                    self.assertNotIn("verdict MATCH", text)
+                    self.assertIn("zero-length-member: `end` is a zero-size member (agbcc -pedantic)", text)
+                    self.assertFalse(report.exists())
 
     def test_a_build_without_compile_object_is_not_judged(self):
         # the documented residual: a selector that builds some other way leaves the record empty
