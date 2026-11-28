@@ -132,9 +132,11 @@ class DoubleHelperTests(unittest.TestCase):
         changed[0x0814228E - BASE] = 0x16
         helpers = self.helpers(rom=bytes(changed))
         self.assertEqual(helpers.interface("__floatsidf")[0], 1)
-        with self.assertRaises(semantics.SemanticError) as caught:
-            helpers.interface("__divdi3")
-        self.assertIn("not pinned to this ROM", str(caught.exception))
+        for name in ("__divdi3", "__muldi3"):
+            # the wide-integer closure is proved whole, so __muldi3 falls with __divdi3
+            with self.subTest(helper=name), self.assertRaises(semantics.SemanticError) as caught:
+                helpers.interface(name)
+            self.assertIn("not pinned to this ROM", str(caught.exception))
         self.assertEqual(self.helpers().interface("__divdi3")[:2], (4, 2))
 
     def test_a_helper_call_needs_the_pinned_helpers(self):
@@ -182,10 +184,26 @@ class DoubleHelperTests(unittest.TestCase):
             stripped = real.replace("ldrb\tr3, [r1]\n\t", "")
             with self.subTest(helper=helper, after=after):
                 if passes:
-                    self.assertEqual(self.compare(real, stripped, prelude="int func_08028C34(u8 *p);\n")[0][2], [4])
+                    results = self.compare(real, stripped, prelude="int func_08028C34(u8 *p);\n")
+                    self.assertEqual(results[0][2], [4])
+                    # the dead load relies on what the helper's ROM code reads and writes
+                    interface = "{r0} writes {r0, r1, r2}" if helper == "__floatsidf" else \
+                        "{r0, r1} writes {r0, r1, r2, r3}"
+                    self.assertIn(f"callee interfaces from ROM: {helper} reads {interface}",
+                                  semantics.record(SYMBOL, results))
                 else:
                     self.refused(real, stripped, "without the read-modify-write load",
                                  prelude="int func_08028C34(u8 *p);\n")
+
+    def test_a_kept_register_holds_no_memory_value_unless_it_did(self):
+        # r3 (across __floatsidf) and r1 (across __cmpdi2, which writes only r0) are kept but were
+        # built from immediates, so the zero they give may build an object offset
+        for setup, helper, register in ((("mov\tr3, #4",), "__floatsidf", "r3"),
+                                        (("mov\tr1, #4", "mov\tr2, #0", "mov\tr3, #0"), "__cmpdi2", "r1")):
+            kept = assembly("push\t{lr}", *setup, f"bl\t{helper}", f"sub\tr2, {register}, {register}", "ldr\tr1, .L3",
+                            "add\tr1, r1, r2", "mov\tr0, #1", "strb\tr0, [r1, #4]", "pop\t{r1}", "bx\tr1")
+            with self.subTest(helper=helper):
+                self.assertEqual(self.compare(kept, kept)[0][1], 1)
 
     def test_a_kept_register_stays_a_value_read_back_from_memory(self):
         # r3 is read back from memory, kept through __floatsidf and then builds an object address
@@ -212,8 +230,11 @@ class DoubleHelperTests(unittest.TestCase):
                       "code (argument words exactly, result words as written registers): __fixdfsi 2 in, 1 out (reads {r0, r1} writes {r0, r1, r2, r3}); __floatsidf 1 in, "
                       "2 out (reads {r0} writes {r0, r1, r2}) (software-double-call-interface-v1)", text)
         plain = assembly("bx\tlr")
-        token = semantics.DOUBLE_HELPERS.set(self.helpers())
+        # one DoubleHelpers serves every compare of a check: each record names only its own calls
+        helpers = self.helpers()
+        token = semantics.DOUBLE_HELPERS.set(helpers)
         try:
+            semantics.compare(call, call, PRELUDE, SYMBOL, DECLARATION, call)
             results = semantics.compare(plain, plain, PRELUDE, SYMBOL, DECLARATION, plain)
         finally:
             semantics.DOUBLE_HELPERS.reset(token)
@@ -331,6 +352,19 @@ class CompiledDoubleHelperTests(unittest.TestCase):
             '#include "control_flags.h"\n' + f"void func_08028C34(int x)\n{{\n{body}\n}}\n")
         with mock.patch.dict(os.environ, FFTA_ROM=str(self.root / "baserom.bin")):
             return match.allowlisted_volatile_semantics(self.root, 0x08028C34)
+
+    def test_a_malformed_function_index_leaves_the_check_without_helpers(self):
+        mapping = self.root / "config" / "functions.json"
+        saved = mapping.read_bytes()
+        mapping.write_bytes(b"{not json")
+        try:
+            (record,) = self.check(f"{SYMBOL}.{self.member} = x;")
+            self.assertNotIn("software-double helper", record)
+            with self.assertRaises(ValueError) as caught:
+                self.check(f"{SYMBOL}.{self.member} = (int)(x * 1.5);")
+            self.assertIn("no prototype with a fixed argument list", str(caught.exception))
+        finally:
+            mapping.write_bytes(saved)
 
     def test_a_double_expression_on_a_pinned_member(self):
         body = f"{SYMBOL}.{self.member} = (int)(x * 1.5);"
