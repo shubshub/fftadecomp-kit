@@ -7772,6 +7772,17 @@ recursive calls, addressed aliases, forged bodies and stale manifests remain
 refused. Credited source still requires fixed-toolchain original ELF provenance,
 complete native byte/CFG/ABI checks, plausibility and fresh report/source replay.
 
+The signed wide conversion `__fixdfdi` is pinned the same way at
+`08142750..0814278A` (58 bytes with an 8-byte literal pool, 20 reachable
+instructions), both as a caller entry and as an authored owner. It takes one
+binary64 in R0:R1, two words (R2:R3 are loaded with 0.0 before either is read),
+and returns the two-word signed 64-bit result in R0:R1, low word first. Its five
+calls must bind `__ltdf2` at `0814275A`, `__fixunsdfdi` at `08142766` and
+`0814277C`, `__negdf2` at `08142778` and `__negdi2` at `08142780`. Its restoring
+ABI is proved with the unsigned-conversion closure. As in libgcc2's `L_fixdfdi`,
+the owner's source may name `__fixunsdfdi`; the comparison and both negations
+must be compiler-generated.
+
 The unsigned word conversion `__fixunsdfsi` at `08142864..081428AC`
 uses the same selector. Its complete 72-byte body contains 24 reachable
 instructions and four compiler-generated calls. The comparison at `0814286E`
