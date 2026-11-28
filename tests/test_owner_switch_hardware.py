@@ -5,9 +5,10 @@ number (the owner rule's numeric hardware class) over the exact complete owner g
 used to have no table at all, so an owner switch beside such a word refused with `numeric hardware
 words require the exact complete owner graph`.  The graph may now carry exactly the owner switch's
 own table words and far-default arms, as that switch authenticated them from the link.  Its table
-words are never numbers: each is relocated into the owner (so never in the window), the entries are
-never PC-loaded, and the pointer is classified only when something other than its dispatch loads it,
-where its ROM value refuses as an untyped word.
+words are never numbers: each is relocated into the owner (so never in the window), and the pointer
+is dropped from the classified words only when its dispatch is its only load; any other PC load of a
+table word (an entry, the pointer, or a copy of either) keeps it classified, where its ROM value
+refuses as an untyped word.
 """
 import copy
 import json

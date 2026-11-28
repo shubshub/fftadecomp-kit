@@ -3381,9 +3381,11 @@ it is computed over the exact complete owner graph, which must agree with the
 reached instructions. These schemas compute no BIOS scalar controls, so a
 hardware-window word with bit 24 set (a CpuSet fill control such as
 `0x05000080`) any one of whose loads reaches the CpuSet call solely as its R2
-argument (directly, or through R4-R7) still needs typed provenance and is
-refused. A word none of whose loads is such a control (one only stored as a
-number, say) is recorded as a numeric hardware word. The rule refuses an
+argument (directly, or through R4-R7) on a straight fall-through run still
+needs typed provenance and is refused. A control reaching R2 any other way is
+a numeric hardware word, a label only, as in BIOS fill owners. A word none of
+whose loads is such a control (one only stored as a number, say) is recorded
+as a numeric hardware word. The rule refuses an
 untyped reached IWRAM, EWRAM or ROM literal-pool word, so such a number cannot
 reach a buffer callee as an untracked pointer. It covers literal-pool words
 only: an address materialised from immediates (`movs` then `lsls`) is not a
