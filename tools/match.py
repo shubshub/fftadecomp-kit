@@ -3839,7 +3839,8 @@ Ledgers = collections.namedtuple("Ledgers", (
 #   them (the call is then one the walk does not inspect);
 # * "kept": the released-scratch rule's ledgers, which a later call of an inner callee reads; a replaced
 #   inspection leaves them as they are (they only ever mark and refuse).
-# A ledger with no entry here counts as premise-bearing whenever it changes.
+# A ledger with no entry here, or with a kind that is none of the three, is unclassified: an inspection that
+# changed one is kept as it is (``_unclassified_since``), since a later step may refuse by the record.
 LEDGER_KINDS = dict(
     loop_replays="premise", dependencies="evidence", callee_clobbers="evidence", callee_trusted="evidence",
     far_jumps="evidence", bios="premise", copies="evidence", switches="evidence", dead="evidence",
@@ -4235,13 +4236,17 @@ class BufferCallProof:
             iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses))
 
     def _premised_since(self, saved, now=None):
-        """The ledgers in which an inspection since ``saved`` (``_snapshot_ledgers``; ``now``, the ledgers as
-        they stand) recorded something that states a premise (``LEDGER_KINDS``), or that changed without a
-        kind; empty when it stated none."""
+        """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
+        ``now``, the ledgers as they stand) recorded something that states a premise; empty when it stated none."""
         now = now if now is not None else self._snapshot_ledgers()
-        return [name for name in Ledgers._fields if LEDGER_KINDS.get(name) not in ("evidence", "kept") and
-                (_ledger_premised(name, getattr(saved, name), getattr(now, name))
-                 if name in LEDGER_KINDS else getattr(saved, name) != getattr(now, name))]
+        return [name for name in Ledgers._fields if LEDGER_KINDS.get(name) == "premise" and
+                _ledger_premised(name, getattr(saved, name), getattr(now, name))]
+
+    def _unclassified_since(self, saved, now=None):
+        """The ledgers with no kind of the three (``LEDGER_KINDS``) that changed since ``saved``."""
+        now = now if now is not None else self._snapshot_ledgers()
+        return [name for name in Ledgers._fields if LEDGER_KINDS.get(name) not in ("premise", "evidence", "kept")
+                and getattr(saved, name) != getattr(now, name)]
 
     def _released_calls_since(self, saved):
         """The calls an inspection since ``saved`` marked with a released callee frame address."""
