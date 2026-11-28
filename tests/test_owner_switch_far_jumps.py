@@ -156,6 +156,31 @@ class AssembledFarJumpTests(unittest.TestCase):
                     owner_switch.far_jumps(instructions, A, A + len(f["data"]), forged, calls, frozenset())
         with self.assertRaisesRegex(ValueError, "targets a symbol start"):
             owner_switch.far_jumps(instructions, A, A + len(f["data"]), branches, {}, frozenset(branches.values()))
+        # The canonical pair itself, its target dropped from the decoded owner instructions (as a table,
+        # pool or pointer word is never one): the target check refuses on its own.
+        target = branches[site]
+        decoded = {at: item for at, item in instructions.items() if at != target}
+        with self.assertRaisesRegex(ValueError, "canonical pair to an owner instruction"):
+            owner_switch.far_jumps(decoded, A, A + len(f["data"]), branches, {}, frozenset())
+
+    def test_the_owner_switch_checks_mapped_starts_itself(self):
+        # A mapped start at the shared tail already ends the real refinement there
+        # (test_a_bl_to_another_symbols_start_refuses); under a refinement that ignores it, the owner
+        # switch's own start check refuses the far jumps to it.
+        import analyze
+        f = self.owner()
+        calls, words = self.linked(f)
+        tail = f["symbols"]["tail"]
+        rows = json.loads(f["mapping"])
+        rows.append(dict(rom=f"0x{tail:08X}", end=f"0x{tail + 2:08X}", mode="thumb", instrs=1))
+        f = dict(f, mapping=json.dumps(rows).encode())
+        refine = analyze.refine_function
+
+        def forced(data, address, functions, *args, **kwargs):
+            return refine(data, address, [row for row in functions if int(row["rom"], 16) != tail], *args, **kwargs)
+        with patch.object(analyze, "refine_function", forced), self.assertRaisesRegex(
+                ValueError, r"owner switch far jump at 0x[0-9A-F]{8} targets a symbol start"):
+            owner_switch.walk(self.plain(f), f["data"], A, calls, words)
 
     def test_a_walk_that_takes_other_far_jumps_refuses(self):
         # The walk re-derives each target; a forged authenticated set differs from it.
@@ -169,6 +194,21 @@ class AssembledFarJumpTests(unittest.TestCase):
             return {**jumps, site: jumps[site] + 2}
         with patch.object(owner_switch, "far_jumps", forged), self.assertRaisesRegex(
                 ValueError, "owner switch far jump differs from its authenticated owner graph"):
+            owner_switch.walk(self.plain(f), f["data"], A, calls, words)
+
+    def test_a_walk_that_takes_fewer_far_jumps_refuses(self):
+        # An authenticated site the walk never takes as a far jump (here an instruction that is no BL):
+        # the taken set must equal the authenticated one.
+        f = self.owner()
+        calls, words = self.linked(f)
+        real = owner_switch.far_jumps
+        default = f["symbols"]["default"]
+
+        def forged(instructions, address, end, branches, calls, starts):
+            jumps = real(instructions, address, end, branches, calls, starts)
+            return {**jumps, default: min(jumps.values())}
+        with patch.object(owner_switch, "far_jumps", forged), self.assertRaisesRegex(
+                ValueError, "owner switch walk took far jumps other than its authenticated ones"):
             owner_switch.walk(self.plain(f), f["data"], A, calls, words)
 
     # The policies.
