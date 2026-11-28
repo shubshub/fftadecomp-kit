@@ -34,24 +34,26 @@ proves over the authenticated owner graph (the graph the walk must equal):
   r0-r3 and r12 (its results are unknown values, as every walk models an ordinary call) and r4-r11
   keep their state;
 * joins take the union, to the fixed point over the closed graph;
-* a ``bl _call_via_rN`` refuses when rN, or any of r0-r3 and r12 that the unknown target
-  receives, may be code-derived;
+* a ``bl _call_via_rN`` refuses when rN, or any other register the unknown target can see (r0-r12,
+  the callee-saved r4-r11 included), may be code-derived;
 * a call the walk inspected (it receives a frame address, so the walk models the callee's memory
-  and a stored code address could come back through the frame) refuses when any of r0-r3 and r12
-  may be code-derived;
+  and a stored code address could come back through the frame) refuses when any of r0-r12 may be
+  code-derived: the walked callee can read a callee-saved register as well as an argument;
 * any store, push or block store that reads a code-derived register (as value, base or index)
   refuses, so no code address the owner built can come back through memory it wrote; so does any
   PC read other than a PC-relative literal load, ``adr`` included (the walk refuses those first);
 * the table pointer word is read only by the dispatch's own load.
 
-Any other call that receives a code-derived r0-r3 or r12 relies on the ordinary-call premise,
-unless the kit's dead-register proof closes it: ``dead_register.prove`` from the callee's entry,
-then ``dead_register.through_calls``, shows that every path writes each such register before
-reading it.  A closed site is recorded and named in the report line; every remaining site gets
-its own premise line naming the call, the callee and each register with its kinds (kit #350's
-convention: a line only where a site relies on it).  The premise there is stated, not checked:
-the callee is an ordinary call, its results are unknown values and its memory effects are not
-modelled.
+Any other call that holds a code-derived register relies on the ordinary-call premise.  Its
+argument registers (r0-r3, r12) can be closed by the kit's dead-register proof:
+``dead_register.prove`` from the callee's entry, then (while ``dead_register.THROUGH_CALLS`` is
+enabled) ``dead_register.through_calls``, shows that every path writes each of them before
+reading it.  A closed site is recorded with the callee's body hash and every call through_calls
+followed, and named in the report line.  A callee-saved r4-r11 is never closed.  Every site with
+anything left gets its own premise line naming the call, the callee and each register with its
+kinds (kit #350's convention: a line only where a site relies on it).  The premise there is
+stated, not checked: the callee is an ordinary call, its results are unknown values, its memory
+effects are not modelled and it uses callee-saved registers only to save and restore them.
 
 Only then is the table pointer exempt from the own-span literal check (every other own-span
 literal, each case word included, still refuses; the proof itself checks no case-word load).
@@ -66,8 +68,10 @@ RULE = ('no call-via register, and no argument register of a thunk call or of an
         'dispatch table register or a post-BL link register of the owner, tracked through the owner\'s '
         'registers, and the owner stores none; the table pointer is read only by the dispatch')
 PREMISE_LINE = '* buffer owner switch thunks premise'
-PREMISE = ('an ordinary call: its results are unknown values and its memory effects are not modelled '
-           '(premise, not checked)')
+PREMISE = ('an ordinary call: its results are unknown values, its memory effects are not modelled, and it uses '
+           'callee-saved registers only to save and restore them (premise, not checked)')
+# The argument registers a dead-register proof can close (r0-r3, r12); r4-r11 are callee-saved.
+ARGUMENTS = frozenset((0, 1, 2, 3, 12))
 CLOSED = 'code-derived arguments proved dead in the callee'
 # The kinds of a code-derived value, by the instruction that produced it.
 TABLE, CASE, LINK, DISPATCH = 'table base', 'case address', 'link register', 'dispatch value'
@@ -239,22 +243,24 @@ def prove(data, address, instructions, edges, layout, sites, inspected=frozenset
         if instruction.mnemonic == 'bl':
             target = instruction.operands[0].imm
             arguments = [register for register in results if register in tainted]
+            # Everything a callee can see: the argument registers and the callee-saved r4-r11.
+            held = sorted(register for register in tainted if register != ARM_REG_LR)
             register = sites.get(site)
             if register is not None and registers[register] in tainted:
                 raise ValueError(f'owner switch thunk register may hold a code address of the owner at '
                                  f'0x{site:08X} (r{register})')
             local = address <= target < address + len(data)
-            if register is not None and arguments:
-                raise ValueError(f'owner switch thunk call hands a code-derived {named(tainted, arguments)} to its '
+            if register is not None and held:
+                raise ValueError(f'owner switch thunk call hands a code-derived {named(tainted, held)} to its '
                                  f'target at 0x{site:08X}')
-            if not local and arguments and site in inspected:
-                raise ValueError(f'owner switch thunk proof refuses a code-derived {named(tainted, arguments)} at '
+            if not local and held and site in inspected:
+                raise ValueError(f'owner switch thunk proof refuses a code-derived {named(tainted, held)} at '
                                  f'the inspected call at 0x{site:08X}')
             runtime = target in runtimes
-            if not local and arguments and not runtime:
+            if not local and held and not runtime:
                 previous = relying.setdefault(site, (target, {}))[1]
-                for argument in arguments:
-                    previous[argument] = previous.get(argument, frozenset()) | tainted[argument]
+                for kept in held:
+                    previous[kept] = previous.get(kept, frozenset()) | tainted[kept]
             # A same-owner BL is a jump that loses LR; any other BL returns unknown results.
             outgoing = dict(tainted) if local else {key: value for key, value in tainted.items()
                                                     if key not in results}
@@ -292,42 +298,51 @@ def prove(data, address, instructions, edges, layout, sites, inspected=frozenset
 
 
 def close(record, proof):
-    """Split record's relying calls into dead-proved sites and per-site premises.
+    """Split record's relying calls into dead-proved arguments and per-site premises.
 
-    Each callee is read from proof's mapped span; dead_register.prove from its entry, then
-    dead_register.through_calls, must show every path writes each received register before
-    reading it.  Any refusal of both leaves the site to its stated premise.
+    Only argument registers (r0-r3, r12) can be closed: dead_register.prove from the callee's entry,
+    then (while dead_register.THROUGH_CALLS is enabled) dead_register.through_calls, must show every
+    path writes each of them before reading it.  The callee's body hash and every call through_calls
+    followed are recorded.  A callee-saved r4-r11 is never closed: the site keeps the premise that
+    the callee uses it only to save and restore it.
     """
     import dead_register
     from capstone.arm import ARM_REG_R0
     closed, premises = [], []
-    for site, target, arguments in record['relying']:
-        registers = frozenset(ARM_REG_R0 + register for register, _ in arguments)
-        method = None
-        try:
-            data = proof.span(target)
-            dead_register.prove(target, registers, dead_register.thumb_step(target, data),
-                                end='ends live', cycle='cycle', budget='budget')
-            method = 'entry'
-        except ValueError:
+    for site, target, received in record['relying']:
+        arguments = frozenset(ARM_REG_R0 + register for register, _ in received if register in ARGUMENTS)
+        proved = None
+        if arguments:
             try:
-                dead_register.through_calls(proof, target, registers)
-                method = 'through calls'
+                data = proof.span(target)
+                dead_register.prove(target, arguments, dead_register.thumb_step(target, data),
+                                    end='ends live', cycle='cycle', budget='budget')
+                proved = ('entry', [])
             except ValueError:
-                method = None
-        if method is None:
-            premises.append([site, target, arguments])
-        else:
-            closed.append([site, target, [register for register, _ in arguments], method])
+                if dead_register.THROUGH_CALLS.enabled:
+                    try:
+                        _, followed, _ = dead_register.through_calls(proof, target, arguments)
+                        proved = ('through calls', followed)
+                    except ValueError:
+                        proved = None
+        remaining = [[register, kinds] for register, kinds in received
+                     if proved is None or register not in ARGUMENTS]
+        if proved is not None:
+            closed.append([site, target, sorted(register - ARM_REG_R0 for register in arguments), proved[0],
+                           dead_register.sha(proof.span(target)), proved[1]])
+        if remaining:
+            premises.append([site, target, remaining])
     return dict(schema=record['schema'], sites=record['sites'], closed=closed, premises=premises)
 
 
 def lines(record):
     """The report lines of a recorded proof: the rule, then one premise line per relying site."""
     sites = ', '.join(f'0x{site:08X} (r{register})' for site, register in record['sites'])
+    import dead_register
     closed = (f'; {CLOSED} at ' + ', '.join(
-        f'0x{site:08X} (0x{target:08X} {"/".join(f"r{register}" for register in registers)}, {method})'
-        for site, target, registers, method in record['closed'])) if record['closed'] else ''
+        f'0x{site:08X} (0x{target:08X} {"/".join(f"r{register}" for register in registers)}, {method}, '
+        f'body {body[:16]}' + (f'; followed: {dead_register.followed_text(followed)}' if followed else '') + ')'
+        for site, target, registers, method, body, followed in record['closed'])) if record['closed'] else ''
     out = [f'{LINE}: `{record["schema"]}` call-via at {sites}: {RULE}{closed}']
     for site, target, arguments in record['premises']:
         received = ', '.join(f'r{register} ({", ".join(kinds)})' for register, kinds in arguments)

@@ -2872,26 +2872,30 @@ code-derived registers (r0-r12, lr), each with its kinds:
 It refuses:
 
 * a thunk call whose register may be code-derived (`owner switch thunk register
-  may hold a code address of the owner`), or that hands a code-derived r0-r3 or
-  r12 to its unknown target (`owner switch thunk call hands a code-derived ...
-  to its target`);
-* a code-derived r0-r3 or r12 at a call the walk inspected, since the walk
-  models that callee's memory (`owner switch thunk proof refuses a code-derived
-  ... at the inspected call`);
+  may hold a code address of the owner`), or that leaves any code-derived
+  register r0-r12 for its unknown target, callee-saved ones included (`owner
+  switch thunk call hands a code-derived ... to its target`);
+* any code-derived register r0-r12 at a call the walk inspected, since the walk
+  models that callee's memory and the callee can read a callee-saved register
+  too (`owner switch thunk proof refuses a code-derived ... at the inspected
+  call`);
 * any store, push or block store that reads a code-derived register as value,
   base or index (`owner switch thunk proof refuses a stored code address`);
 * any PC read other than a literal load, `adr` included;
 * a table pointer with any PC load other than the dispatch's (`owner switch
   table pointer has a reader other than its dispatch`).
 
-Any other call that receives a code-derived r0-r3 or r12 relies on the
-ordinary-call premise unless the kit's dead-register proof closes it. That
-proof is `dead_register.prove` from the callee's entry, then
-`dead_register.through_calls`, and it shows that every path writes each such
-register before reading it. A closed site is named in the rule line. Each
-remaining site gets its own premise line, with the call, the callee and each
+Any other call that holds a code-derived register relies on the
+ordinary-call premise. The kit's dead-register proof can close its argument
+registers (r0-r3, r12). That proof is `dead_register.prove` from the callee's
+entry, then `dead_register.through_calls` while `THROUGH_CALLS` is enabled, and
+it shows that every path writes each such register before reading it. A closed
+site is named in the rule line with the callee's body hash and every call
+through_calls followed. A callee-saved r4-r11 is never closed. Each site with
+anything left gets its own premise line, with the call, the callee and each
 register's kinds. The premise is stated, not checked: the callee is an ordinary
-call, its results are unknown values and its memory effects are not modelled.
+call, its results are unknown values, its memory effects are not modelled and
+it uses callee-saved registers only to save and restore them.
 
 Only a recorded proof exempts the table pointer from the own-span literal
 check. The case words never are. The record is bound into the buffer
@@ -2899,8 +2903,8 @@ fingerprint. For 080BA8E4, whose first call receives the case address and the
 table base, the lines read:
 
 ```
-* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` call-via at 0x080BA9AA (r4), 0x080BAA12 (r4): no call-via register, and no argument register of a thunk call or of an inspected call, may hold a dispatch table register or a post-BL link register of the owner, tracked through the owner's registers, and the owner stores none; the table pointer is read only by the dispatch; code-derived arguments proved dead in the callee at 0x080BAAF4 (0x08141520 r1, entry), 0x080BAB32 (0x08091AC8 r1, through calls), 0x080BAB40 (0x08091BB0 r1, entry)
-* buffer owner switch thunks premise: call at 0x080BA940 to 0x08096F7C receives r0 (case address), r1 (table base): an ordinary call: its results are unknown values and its memory effects are not modelled (premise, not checked)
+* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` call-via at 0x080BA9AA (r4), 0x080BAA12 (r4): no call-via register, and no argument register of a thunk call or of an inspected call, may hold a dispatch table register or a post-BL link register of the owner, tracked through the owner's registers, and the owner stores none; the table pointer is read only by the dispatch; code-derived arguments proved dead in the callee at 0x080BAAF4 (0x08141520 r1, entry, body c2b406f78415f765), 0x080BAB32 (0x08091AC8 r1, through calls, body 0ef297684ee5b775; followed: BL 0x08091ACE to 0x08022840 (depth 1, 14cb0536da48cf86) writes r1@0x08022842), 0x080BAB40 (0x08091BB0 r1, entry, body 2a8e1f8c40ba9c04)
+* buffer owner switch thunks premise: call at 0x080BA940 to 0x08096F7C receives r0 (case address), r1 (table base): an ordinary call: its results are unknown values, its memory effects are not modelled, and it uses callee-saved registers only to save and restore them (premise, not checked)
 ```
 
 Function literals beside the table stay refused, and so does an owner outside
