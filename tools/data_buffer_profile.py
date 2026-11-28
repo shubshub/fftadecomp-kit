@@ -331,7 +331,10 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     match.verify_data_literals(instructions, address, literals)
     thunk.verify_literal_bindings(data, address, instructions, calls, mapping, function_relocations)
     if any(thunk.reserved(target) for target in calls.values()):
-        thunk.verify_own_span_literals(data, address, instructions)
+        # The owner switch's table pointer, once its call-via provenance proof is recorded
+        # (owner_switch_thunk_profile); every other own-span literal still refuses.
+        import owner_switch_thunk_profile as owner_thunks
+        thunk.verify_own_span_literals(data, address, instructions, owner_thunks.table_pointer(proof))
     # Every reached RAM/ROM address-domain word, a ROM mirror word included, is a
     # typed object or function literal, and every typed literal is a domain word
     # spelled at its canonical address; hardware-window words that are neither
@@ -457,7 +460,8 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
 # Anything else, or any indented field, refuses.
 FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* buffer calls",
           "* buffer proof SHA-256", "* buffer loop replay", "* buffer copy summary", "* buffer switch callee",
-          "* buffer owner switch", "* buffer owner switch exit scratch", "* buffer dead register", "* buffer signed remainder", "* buffer division runtime", "* buffer split join",
+          "* buffer owner switch", "* buffer owner switch thunks", "* buffer owner switch exit scratch",
+          "* buffer dead register", "* buffer signed remainder", "* buffer division runtime", "* buffer split join",
           "* buffer released scratch", "* buffer IWRAM image", "* buffer fresh block premise",
           "* mapping SHA-256",
           "* control flow",

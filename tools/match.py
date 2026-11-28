@@ -60,6 +60,7 @@ import closure_slot_profile as closure
 import function_literal_exit_scratch_profile as function_exit
 import data_buffer_profile as data_buffer
 import owner_switch_buffer_profile as owner_switch_buffer
+import owner_switch_thunk_profile as owner_thunks
 import dma_fill_profile as dma_fill
 import forwarded_slot_profile as forwarded_slots_profile
 import dma_fill_premise
@@ -1605,13 +1606,16 @@ def call_bindings(image, name, address, mapping, rom_size,
         if not function_thunks and ((data_relocations and not (
                 allow_switch_data or double_bindings is not None and allow_double_data)) or
                 function_relocations and not switch_function_literals or
-                any(target in RUNTIME_HELPERS.values() and name not in composed_thunks
+                any(target in RUNTIME_HELPERS.values() and name not in composed_thunks and
+                    not owner_thunks.link_admits(name, target, function_relocations, switch_thunks, function_thunks)
                     for name, target in targets.items())):
             raise ValueError("switch evidence excludes object, callback and runtime-thunk bindings")
         data_names = {binding[0] for binding in data_relocations.values()}
         for target_name in targets:
             if target_name not in data_names and target_name not in composed_thunks and not (
                     target_name in leaf_remainders.values()) and not (
+                    owner_thunks.link_admits(target_name, targets[target_name], function_relocations, switch_thunks,
+                                             function_thunks)) and not (
                     function_thunks and target_name in function_thunk.ALIASES) and not (
                     target_name == "__divsi3" and divsi3_bindings and division_switches.POLICY.enabled) and not (double_bindings is not None and
                     (software_double.call_target(target_name) is not None or target_name == "__modsi3")):
@@ -5862,6 +5866,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     if switch_data_relocations is not None and switch_relocations is None:
         raise ValueError("switch-data requires a verified local switch")
     root_buffer_switch = False
+    owner_switch = False
     cursor = None
     # The owner switch's own far default arm (owner_switch_buffer_profile.far_default).
     owner_switch_branches = {}
@@ -6741,7 +6746,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     divsi3_context is not None and signed_quotient_profile == divsi3.FRAMED_SELECTOR) and
                 uses_stack_frame(instructions.values())) or any(
                 target in RUNTIME_HELPERS.values() and not (
-                    (pool_switch or switch_thunks is not None) and target in function_thunk.ALIASES.values())
+                    (pool_switch or switch_thunks is not None) and target in function_thunk.ALIASES.values()) and not (
+                    # The division leaf retry's armed owner switch (owner_switch_thunk_profile).
+                    owner_switch and owner_thunks.armed(buffer_proof, target))
                 for target in calls.values()):
             raise ValueError("switch evidence excludes fixed frames and runtime call thunks")
         if scalar_switch_frame and not any(
@@ -8146,7 +8153,8 @@ def main():
             if not thunk_profile and any(function_thunk.reserved(target) for target in calls.values()):
                 function_thunk.verify_own_span_literals(
                     got, addr, verified_instructions,
-                    switch_evidence["switch"]["literal"] if thunk_switch_selector else None)
+                    switch_evidence["switch"]["literal"] if thunk_switch_selector else
+                    owner_thunks.table_pointer(buffer_proof))
             # data_buffer.prove returns the owner switch frame schema only for the walk it admits without one.
             if buffer_proof.stack_arguments and not buffer_proof.buffer_evidence() and \
                     data_buffer_schema != data_buffer.OWNER_SWITCH_FRAME_SCHEMA:

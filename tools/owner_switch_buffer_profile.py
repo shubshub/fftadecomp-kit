@@ -167,6 +167,9 @@ class OwnerSwitch:
         require(len(switches) == 1 and (not switches[0].get('interposed_words', 0) or pool.marked(switches[0])),
                 'owner switch requires one guarded table without scalar words')
         instructions, edges, branches, actual, words = graph.graph(data, address, refinement)
+        # The closed owner graph the walk must equal; the call-via provenance proof runs over it.
+        self.graph = (instructions, edges)
+        self.thunks = None
         self.returns = frozenset(int(site, 16) for site in refinement['returns'])
         self.returns_end = bool(self.returns) and not any(edges[site] for site in self.returns)
         require(plain or not branches, 'owner switch excludes local BL control')
@@ -229,6 +232,9 @@ class OwnerSwitch:
         lines = [f'{LINE}: `{POLICY}` 0x{record["address"]:08X}: dispatch at 0x{record["transfer"]:08X}, '
                  f'bound {record["switch"]["bound"]}, {len(record["successors"])} successors, '
                  f'table {record["table_words_sha256"][:16]}; {POINTER_RULE}{detail}']
+        if 'thunks' in record:
+            import owner_switch_thunk_profile as owner_thunks
+            lines.extend(owner_thunks.lines(record['thunks']))
         if 'exit_scratch' in record:
             scratch = record['exit_scratch']
             sites = ', '.join(f'`0x{site:08X} r{register} {offset:+d}`' for site, register, offset in scratch['sites'])
@@ -310,10 +316,16 @@ def walk(proof, data, address, calls, linked):
         owner.bind_exit_scratch(proof, address, data)
         exit_scratch = True
     _, _, calls, words = owner.key
+    # Canonical call-via thunks in the division leaf retry (owner_switch_thunk_profile): armed here,
+    # admitted by the walk, proved over the owner graph after it.
+    import owner_switch_thunk_profile as owner_thunks
+    owner_thunks.arm(owner, proof, calls)
     instructions = match.verify_leaf_instructions(data, address, True, calls, buffer_proof=proof,
                                                   switch_relocations=words)
     require({item.address for item in instructions} == owner.instructions,
             'owner switch walk differs from the complete owner graph')
+    if owner.thunks is not None:
+        owner.thunks.prove(data, address)
     if exit_scratch:
         owner.record_exit_scratch(proof)
     owner.complete = True
