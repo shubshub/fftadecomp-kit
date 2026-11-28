@@ -2576,19 +2576,30 @@ message.
 An owner switch beside an untyped literal in the hardware window is classified
 by the numeric hardware class, as an owner without a table is. The class runs
 over the exact complete owner graph, which may now carry a table only when it is
-exactly the owner switch's own: the graph's table words must equal the words
-the switch authenticated from the link (`OwnerSwitch.key[3]`, its pointer and
-entries) and its same-owner BLs must equal the switch's far-default arms. The
-scalar control recognizers therefore see every case edge. No table word can
+exactly the owner switch's own. The switch must be this owner's completed one
+(`numeric hardware words beside an owner switch require that owner's completed
+switch`). The graph's table words must equal the words the switch authenticated
+from the link (`OwnerSwitch.key[3]`, its pointer and entries), and its
+same-owner BLs must equal the switch's far-default arms. No table word can
 become a number:
 
 * each is relocated into the owner, so its value is at least `0x08000000`,
   outside `[0x04000000,0x08000000)`;
-* the entries are never PC-loaded, and the pointer is dropped from the
-  classified words only when its dispatch is its only load; a pointer loaded
-  anywhere else stays and refuses as an untyped word (`untyped word ... =
-  0x08...`);
+* the pointer is dropped from the classified words only when its dispatch is
+  its only load. Any other PC load of a table word, whether of an entry, of the
+  pointer, or of a copy of either in a pool, keeps that word among the
+  classified words, where its ROM value refuses as an untyped word (`untyped
+  word ... = 0x08...`);
 * the class's contract already excludes switch words.
+
+The scalar control recognizers follow straight fall-through runs only. They
+stop at the guard, at the dispatch and at every BL arm. A CpuSet control loaded
+before the guard and handed to CpuSet in a case arm is therefore recorded as a
+numeric hardware word, as it is in an owner without a table. As in the BIOS
+fill owners ("Fixed hardware addresses as numbers in BIOS fill owners"), that
+is a label only. The record claims literal identity and no control role, and
+wherever the frame depends on the control, the walk's BIOS wrapper summary
+proves CpuSet's R2 from the register value, whatever the word's class.
 
 A graph whose table or far-default arms differ from the owner switch's still
 refuses with `numeric hardware words require the exact complete owner graph`,
