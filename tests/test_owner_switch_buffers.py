@@ -204,9 +204,16 @@ class OwnerSwitchTests(unittest.TestCase):
 
     # Obligation 3: a closed owner graph without local BL; runtime thunks stay the walk's refusal.
 
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
+    @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_local_bl_is_refused(self):
         f = self.fixture(case1='bl local', extra='local: bx lr\n')
         with self.assertRaisesRegex(ValueError, 'owner switch excludes local BL control'):
+            self.walk(f)
+        # With the far jumps on, this real call still refuses: its `bx lr` is no return.
+        with patch.object(owner_switch.FAR_JUMPS, 'enabled', True), self.assertRaisesRegex(
+                ValueError, 'non-leaf indirect control flow|continuation in LR is read'):
             self.walk(f)
 
     def test_an_unindexed_call_never_closes_the_graph(self):

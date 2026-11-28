@@ -57,6 +57,9 @@ class FarDefaultTests(pool_tests.PoolFixture):
                 self.assertIn('; ' + owner_switch.FAR_DEFAULT_RULE.format(
                     name=owner_switch.FAR_DEFAULT_NAME, site=site, target=target), line)
 
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
+    @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_kit_main_refuses_the_far_default(self):
         f = self.fixture(guard=FAR)
         calls, words = self.linked(f)
@@ -70,12 +73,18 @@ class FarDefaultTests(pool_tests.PoolFixture):
         self.assertNotIn('far_default', record)
         self.assertEqual(self.walk(f).owner_switch.branches, {})
 
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
+    @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_any_other_local_bl_refuses(self):
         for name, change in (('in a case', dict(guard=FAR, case1='movs r0, #1\nbl done')),
                              ('without the far guard', dict(case1='movs r0, #1\nbl done'))):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'owner switch excludes local BL control'):
                 self.walk(self.fixture(**change))
 
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
+    @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_a_second_bl_to_the_default_needs_the_shared_rule(self):
         # Under the far guard, a case that also reaches the default by BL: only the guard's BL is this
         # arm.  The shared far default walks the second BL too (test_owner_switch_shared_far_default);
@@ -264,6 +273,9 @@ class NativeFarDefaultTests(unittest.TestCase):
                 with patch.object(owner_switch.FAR_DEFAULT, 'enabled', False):
                     self.assertFalse(self.replays(name, report))
 
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
+    @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_kit_main_refuses_each_owner_at_the_arm(self):
         root = self.runs['far'][0]
         with patch.object(owner_switch.FAR_DEFAULT, 'enabled', False), \
