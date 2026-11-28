@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import struct
 import sys
@@ -51,6 +52,18 @@ def expected_product(a, b, fixed):
     if high & 255 == 128 and (high & 256 or tail):
         high += 128
     return sign | high >> (-1022-exp+8)
+
+
+def family_selectors():
+    """The saved schema of each other member of the dp-bit family, by address."""
+    selectors = {'08142D34':'elf-symbol-thumb-frame-v1', '08143528':'elf-symbol-cfg-leaf-v2'}
+    for name, members in (
+        ('selected-record', ('08143080','081430B4')), ('inline-division', ('0814339C',)),
+        ('comparison', ('0814362C','0814365C','081436AC','081436FC','0814374C','0814379C','081437EC')),
+        ('scalar-pack', ('0814383C',)), ('scalar-conversion', ('081438BC',)),
+        ('unpack-pack', ('08143930',)), ('truncation', ('08143980',))):
+        selectors.update({address: 'elf-symbol-thumb-private-double-'+name+'-v1' for address in members})
+    return selectors
 
 
 @unittest.skipUnless(os.getenv('FFTA_DP_MULTIPLY_ROOT'), 'requires the original USA ROM and recovered double sources')
@@ -151,24 +164,22 @@ class DoubleMultiplyTests(unittest.TestCase):
                 mul.native_proof(rom[mul.ADDRESS-match.ROM_BASE:mul.END-match.ROM_BASE],rom,
                                  self.mapping,self.index,self.objects)
 
-    def test_existing_family_schemas_and_link_time_abi(self):
-        selectors = {'08142D34':'elf-symbol-thumb-frame-v1', '08143528':'elf-symbol-cfg-leaf-v2'}
-        for name, members in (
-            ('selected-record', ('08143080','081430B4')), ('inline-division', ('0814339C',)),
-            ('comparison', ('0814362C','0814365C','081436AC','081436FC','0814374C','0814379C','081437EC')),
-            ('scalar-pack', ('0814383C',)), ('scalar-conversion', ('081438BC',)),
-            ('unpack-pack', ('08143930',)), ('truncation', ('08143980',))):
-            selectors.update({address: 'elf-symbol-thumb-private-double-'+name+'-v1' for address in members})
-        for address, schema in selectors.items():
+    def test_existing_family_schemas(self):
+        for address, schema in family_selectors().items():
             report = (self.root/f'docs/match/{address}.md').read_text()
             with self.subTest(address=address):
                 self.assertIn(f'* verification: `{schema}`',report)
                 self.assertTrue(evidence.report_matches(report,self.root,int(address,16)))
 
+    # A modern GCC's link-time optimiser is the declaration check here; the report environment has
+    # binutils-arm-none-eabi only, so a runner without the compiler skips this test alone.
+    @unittest.skipUnless(shutil.which('arm-none-eabi-gcc'),
+                         'needs arm-none-eabi-gcc (gcc-arm-none-eabi) for the link-time declaration check')
+    def test_link_time_abi(self):
         # Compile and link all twenty original translation units together.
         # The packer, component adder and constructor already used these exact
         # component types and can keep their own historical declarations.
-        members = sorted(set(selectors) | {'081430F0','08142BE8','08142E10','08143958'})
+        members = sorted(set(family_selectors()) | {'081430F0','08142BE8','08142E10','08143958'})
         compiler = ['arm-none-eabi-gcc','-mcpu=arm7tdmi','-mthumb','-flto','-fno-builtin',
                     '-O2','-Iinclude','-Werror=lto-type-mismatch']
         with tempfile.TemporaryDirectory(dir=self.root/'build') as directory:
