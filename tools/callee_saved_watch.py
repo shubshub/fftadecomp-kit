@@ -90,6 +90,7 @@ line per site (``premise_lines``).  A SWI made while anything depends on a watch
 is admitted under ``BIOS_PREMISE`` the same way.
 """
 
+import collections
 import struct
 import weakref
 
@@ -765,6 +766,10 @@ def chain_registers(links):
     return {link_register(link) for link in links}
 
 
+# A checker state ``Checker._rollback`` returns to: the ``_TRANSACTION`` fields, the trace length, the probe
+# budget and the proof's image calls.
+Snapshot = collections.namedtuple("Snapshot", "fields trace probe_work image_calls")
+
 class Checker:
     """The callee-saved check of one verification, memoised per call shape."""
 
@@ -956,9 +961,14 @@ class Checker:
             if isinstance(value, dict):
                 return {key: set(item) if isinstance(item, set) else item for key, item in value.items()}
             return type(value)(value)
-        return ({name: copied(getattr(self, name)) for name in self._TRANSACTION},
-                None if self.trace is None else len(self.trace), self.probe_work,
-                None if self.image_calls is None else set(self.image_calls))
+        return Snapshot({name: copied(getattr(self, name)) for name in self._TRANSACTION},
+                        None if self.trace is None else len(self.trace), self.probe_work,
+                        None if self.image_calls is None else set(self.image_calls))
+
+    def recorded_since(self, saved):
+        """Whether the checks since ``_snapshot`` ``saved`` stated a premise or walked a boot-image call."""
+        return bool(self.premises - saved.fields["premises"] or
+                    set(self.image_calls or ()) - (saved.image_calls or set()))
 
     def _rollback(self, saved):
         """Return to a ``_snapshot``, in place: the proof holds the image-call ledger, and the other

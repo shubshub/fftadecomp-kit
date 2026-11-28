@@ -509,35 +509,34 @@ class DeadStackRegisters:
         """After inspecting ``address`` admitted it with ``result``: whether this proof replaces the
         inspection, which then leaves no record.  It does when ``begun`` (the call is covered), the result
         is the alias-free one (no returned alias, no word), so the walk goes on from the same state either
-        way, and the inspection stated a premise: one of the proof's own premise rules
-        (``_premised_since``) or a premise or boot-image call of the callee-saved checker.  It does not
-        when the inspection hands the owner a released callee frame address (released_scratch_profile:
-        a released register of the call, or a call that applied a marker), nor when the inspection is the
-        proof's only evidence of a buffer call so far (``buffer_evidence``), so the choice never turns
-        an admission into a refusal.  The proof ledgers are restored to ``saved`` but for the
-        released-scratch ones, and the checker is rolled back."""
+        way, and the inspection stated a premise: a premise-bearing record in one of the proof's ledgers
+        (``_premised_since``, ``match.LEDGER_KINDS``; a ledger without a kind counts) or a premise or
+        boot-image call of the callee-saved checker (``recorded_since``).  It does not when the inspection
+        hands the owner a released callee frame address (released_scratch_profile: a released register of
+        the call, or a call that applied a marker), nor when the inspection is the proof's only evidence of
+        a buffer call so far (``buffer_evidence``), so the choice never turns an admission into a refusal.
+        The proof ledgers are restored to ``saved`` but for the "kept" (released-scratch) ones, and the
+        checker is rolled back."""
         if begun is None or result or getattr(result, 'words', ()):
             return False
         checker, state = begun
-        if not (self.proof._premised_since(saved) or checker.premises - state[0]['premises'] or
-                set(checker.image_calls or ()) - (state[3] or set())):
+        inspected = self.proof._snapshot_ledgers()
+        if not (self.proof._premised_since(saved, inspected) or checker.recorded_since(state)):
             return False
         import released_scratch_profile as released_scratch
         key = released_scratch.call_key(self.proof, address, context.get('constants') or {}, context['site'])
         if released_scratch.released(self.proof, key) or self.proof._released_calls_since(saved):
             return False
-        # The released-scratch rule's ledgers stay as the inspection left them: a later call of an inner
-        # callee that is not walked reads its release there.  They only ever mark and refuse.
-        kept = released_scratch.ledgers(self.proof)
-        inspected = self.proof._snapshot_ledgers()
-        if self.call(address, arguments, incoming, protected, context, saved) is None:
+        # The released-scratch rule's ledgers ("kept") stay as the inspection left them: a later call of an
+        # inner callee that is not walked reads its release there.  They only ever mark and refuse.
+        if self.call(address, arguments, incoming, protected, context,
+                     self.proof._keeping(saved, inspected)) is None:
             return False
         if not self.proof.buffer_evidence():
             # The inspection is the proof's only buffer call so far: it is kept, so that dropping it
             # cannot leave a proof that refuses for want of an inspected call.
             self.proof._restore_ledgers(inspected)
             return False
-        released_scratch.restore(self.proof, kept)
         checker._rollback(state)
         return True
 
