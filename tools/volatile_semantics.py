@@ -812,6 +812,25 @@ def direct_call(code, word, start, elements, arity, original):
     return None
 
 
+def opens_block(code, brace):
+    """does the `{` at brace open a function body or a compound statement?  Not a struct, union or enum
+    body (after its keyword, its tag or an `__attribute__`), an initialiser or a statement expression."""
+    text = code[:brace].rstrip()
+    if not text:
+        return False
+    if text[-1] in ";{}:" or re.search(r"\b(?:else|do)$", text):
+        return True
+    if text[-1] != ")":
+        return False
+    depth = 0
+    for position in range(len(text) - 1, -1, -1):
+        depth += {")": 1, "(": -1}.get(text[position], 0)
+        if not depth:
+            break
+    before = text[:position].rstrip()
+    return bool(re.search(r"\b[A-Za-z_]\w*$", before)) and not re.search(r"\b__attribute(?:__)?$", before)
+
+
 def table_binding(code, word, start, element, elements, arity, original):
     """(local, None) when the use of the table `word` at start is `L = word;` that binds a local L the
     way 08140310's `const BufferCopier08140310 *copy = data_0836D4BC; copy[0](...)` does, else
@@ -823,8 +842,9 @@ def table_binding(code, word, start, element, elements, arity, original):
     - a direct call `L[K](...)` with a literal K inside the array and exactly arity arguments, as
       word's own calls must be (direct_call).
     So L holds word wherever it is called through.  Nothing else (an address, an increment, a
-    comparison, an argument, a cast, a member of that name, a parameter or global of that name) is
-    admitted, and the executor still proves every call's target is a word loaded from word."""
+    comparison, an argument, a cast, a parameter or global of that name, a struct or union member of
+    that name, used or only declared, anywhere in the unit) is admitted, and the executor still proves
+    every call's target is a word loaded from word."""
     typedef, qualifiers = element
     head = re.search(r"\b([A-Za-z_]\w*)\s*=\s*$", code[:start])
     if head is None:
@@ -837,7 +857,24 @@ def table_binding(code, word, start, element, elements, arity, original):
     pointee = r"[;{}]\s*((?:(?:const|volatile)\s+)*)" + re.escape(typedef) + \
         r"((?:\s+(?:const|volatile))*)\s*\*\s*$"
     declarations = 0
-    for at, _ in uses:
+    for at, outer in uses:
+        if re.search(r"(?:\.|->)\s*$", code[:at]):
+            return None, f"{{name}} is bound to `{local}`, and a member of that name is used"
+        if not re.search(r"\)\s*$", code[:outer]) or not opens_block(code, outer):
+            # body_uses counts every brace, a file-scope struct's or initialiser's too
+            return None, f"{{name}} is bound to `{local}`, which is also named outside a function body"
+        depth, inner = 0, outer
+        for position in range(at - 1, outer - 1, -1):
+            if code[position] == "}":
+                depth += 1
+            elif code[position] == "{":
+                if not depth:
+                    inner = position
+                    break
+                depth -= 1
+        if not opens_block(code, inner):
+            return None, (f"{{name}} is bound to `{local}`, which is also named inside a struct, union, enum or "
+                          "initialiser")
         rest = code[at + len(local):]
         declaration = re.search(pointee, code[:at])
         if declaration and re.match(r"\s*(?:=\s*" + word + r"\s*)?;", rest):

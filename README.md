@@ -6679,7 +6679,9 @@ symbolically along every path, and the check requires:
   then holds the table wherever it is called through. Its address, an
   increment, a comparison, an argument use, a cast, a conditional
   assignment, `static`, another table, an element (`&name[1]`) and a
-  parameter, global or member of the same name fail closed. The executor
+  parameter, global or member of the same name fail closed. A struct,
+  union or initialiser naming it refuses even when the member is only
+  declared, in a body or at file scope. The executor
   still proves that each call's target is a word loaded from the table,
   and the record names the bound locals after the table's argument count.
   Casts, other copies, `(*name[K])`, computed indices, unprototyped or variadic pointer
