@@ -33,9 +33,9 @@ class UnitDiagnostics(list):
     """the unit check's record of one address's source as written (match.unit_compile_check).
 
     match.compile_object fills it on its first compile of `address` with no
-    rewrite: the unit's text, then its -pedantic output and exit status.  It
-    also keeps the args (without this record) and the mode that compile used,
-    so the check's deletion compiles repeat that compile.  It is defined here,
+    rewrite, with the unit's text and nothing else, running no command of its
+    own.  It also keeps the args (without this record) and the mode that compile
+    used, so the check's -pedantic and deletion compiles repeat that compile.  It is defined here,
     not in match.py: match.py runs as __main__ while a selector's profile calls
     the compile_object of its own `import match`, and both copies must test
     for one class."""

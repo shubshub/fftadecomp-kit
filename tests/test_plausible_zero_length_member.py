@@ -7,6 +7,7 @@ lives elsewhere, and an unread trailing member documents it (the merged and park
 those are never flagged.
 """
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -625,10 +626,34 @@ class SelectorUnitTests(unittest.TestCase):
         for _ in range(2):
             with runner.workspace() as workspace:
                 match.compile_object(runner, workspace, flags, str(root), A, source, thumb=False)
-        (preprocessed, output) = unit
+        (preprocessed,) = unit
         self.assertIn("Empty end;", preprocessed)
-        self.assertRegex(output, r"agbcc exit 0\s*$")
         self.assertEqual((vars(unit.args), unit.thumb), (vars(args), False))
+
+    def test_filling_the_record_runs_no_command(self):
+        # a selector that records its runner's commands (as the compiler-orphan profile's evidence does) records
+        # the same commands at issue, with the record, and at replay, without it: the -pedantic pass is the
+        # check's, on a runner of its own
+        root = self.root("Empty end;")
+        args = argparse.Namespace(cc=match.DEFAULT_CC, cpp=match.DEFAULT_CPP, assembler=match.DEFAULT_AS,
+                                  objcopy=match.DEFAULT_OBJCOPY, linker=match.DEFAULT_LD, flags=match.DEFAULT_FLAGS)
+        logs = []
+        for unit in (match.UnitDiagnostics(A), None):
+            commands = []
+
+            class Recording(match.Runner):
+                def sh(self, command):
+                    commands.append(command)
+                    return super().sh(command)
+            runner = Recording(args.cc, "Ubuntu", match.DEFAULT_WSL_PATH, root=str(root))
+            with runner.workspace() as workspace:
+                given = argparse.Namespace(**{**vars(args), "unit_diagnostics": unit}) if unit is not None else args
+                match.compile_object(runner, workspace, given, str(root), A, f"src/{A:08X}.c")
+                logs.append([command.replace(workspace, "<workspace>") for command in commands])
+            if unit is not None:
+                self.assertEqual(len(unit), 1)
+        self.assertEqual(logs[0], logs[1])
+        self.assertFalse(any("-pedantic" in command for command in logs[0]))
 
     def test_a_selector_whose_report_carries_records_is_judged(self):
         # the records path: the selector's report gains the allowlisted volatile records, then the unit is judged
@@ -787,6 +812,56 @@ class ScriptRealSelectorTests(unittest.TestCase):
         status, output = self.run_variant("read")
         self.assertEqual(status, 0, output)
         self.assertIn("verdict MATCH - byte identical", output)
+
+
+REPLAY = """import sys
+sys.path.insert(0, sys.argv[1])
+import match_evidence
+print(match_evidence.report_matches(open(sys.argv[2], encoding="utf-8").read(), sys.argv[3], int(sys.argv[4], 16)))
+"""
+
+
+@unittest.skipUnless(os.environ.get("FFTA_UNIT_CHECK_ROOT") and fixtures.COMPILER,
+                     "requires a decomp root with the USA game (FFTA_UNIT_CHECK_ROOT) and agbcc")
+class OrphanReportReplayTests(unittest.TestCase):
+    """a compiler-orphan report, whose evidence lists every command its build runs, issued by match.py as a script
+    with the unit check and replayed as status.py --verify replays it: issue and replay must run the same commands"""
+
+    ADDRESS = 0x08000460
+
+    def test_an_issued_orphan_report_replays(self):
+        import match_evidence
+        root = Path(os.environ["FFTA_UNIT_CHECK_ROOT"])
+        game = fixtures.scratch(self, "zero_size_orphan_")
+        for name in ("include", "config", "symbols", "baserom.bin"):
+            (game / name).symlink_to(root / name)
+        for name in ("src", "docs/match", "build"):
+            (game / name).mkdir(parents=True)
+        (source,) = root.joinpath("src").rglob(f"{self.ADDRESS:08X}.c")
+        (game / f"src/{self.ADDRESS:08X}.c").write_bytes(source.read_bytes())
+        saved = (root / "docs/match" / f"{self.ADDRESS:08X}.md").read_text(encoding="utf-8")
+        arguments = list(match_evidence.saved_selectors(saved).arguments)
+        self.assertIn("compiler-orphan-address-constants-O0-v1", arguments)
+        environment = {**os.environ, "FFTA_ROM": str(root / "baserom.bin")}
+        issued = subprocess.run([sys.executable, str(TOOLS / "match.py"), "--root", str(game),
+                                 f"{self.ADDRESS:08X}", *arguments], cwd=game, capture_output=True, text=True,
+                                timeout=900, env=environment)
+        self.assertEqual(issued.returncode, 0, issued.stdout + issued.stderr)
+        self.assertIn("verdict MATCH - byte identical", issued.stdout)
+        report = game / "docs/match" / f"{self.ADDRESS:08X}.md"
+        # status.py --verify's replay of a complete-owner report: match_evidence.report_matches, in a process of its own
+        replay = subprocess.run([sys.executable, "-c", REPLAY, str(TOOLS), str(report), str(game),
+                                 f"{self.ADDRESS:08X}"], cwd=game, capture_output=True, text=True, timeout=900,
+                                env=environment)
+        self.assertEqual(replay.stdout.strip(), "True", replay.stdout + replay.stderr)
+        verified = subprocess.run([sys.executable, str(TOOLS / "status.py"), "--root", str(game), "--verify"],
+                                  cwd=game, capture_output=True, text=True, timeout=900, env=environment)
+        # the game holds one source, so the library units' proving functions are missing; the source verifies
+        self.assertIn("| Functions matched | 1 / ", verified.stdout, verified.stdout + verified.stderr)
+        problems = [line.strip() for line in verified.stderr.splitlines() if line.startswith("  ")]
+        self.assertTrue(problems and all(re.fullmatch(r"library unit .*: proving function 0x[0-9A-F]{8} is not "
+                                                      r"verified", problem) for problem in problems), verified.stderr)
+        self.assertNotIn("-pedantic", report.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
