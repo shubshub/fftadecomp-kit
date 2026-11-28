@@ -192,7 +192,9 @@ def table_pointer(buffer_proof):
     if not THUNKS.enabled or type(provenance) is not Provenance or provenance.record is None or \
             owner.record.get('thunks') != provenance.record:
         return None
-    return owner.record['switch']['literal']
+    pointers = [layout['literal'] for layout in owner.layouts()]
+    # One table keeps its single offset; several tables give each pointer's offset.
+    return pointers[0] if len(pointers) == 1 else frozenset(pointers)
 
 
 class Provenance:
@@ -208,17 +210,17 @@ class Provenance:
     def prove(self, data, address):
         """Run the analysis over the owner graph, close what dead_register proves; record it."""
         instructions, edges = self.owner.graph
-        layout = self.owner.record['switch']
         summaries = self.proof.runtime_summaries
         runtimes = frozenset(target for target in self.owner.key[2].values()
                              if summaries is not None and summaries.covers(target))
-        record = prove(data, address, instructions, edges, layout, self.sites, frozenset(self.inspected), runtimes)
+        record = prove(data, address, instructions, edges, self.owner.layouts(), self.sites,
+                       frozenset(self.inspected), runtimes)
         self.record = close(record, self.proof)
         self.owner.record['thunks'] = self.record
         return self.record
 
 
-def _kinds(instruction, address, layout):
+def _kinds(instruction):
     """The kind of what one dispatch instruction writes: the pointer load gives the table base."""
     from capstone.arm import ARM_OP_MEM, ARM_REG_PC
     if instruction.mnemonic == 'ldr' and any(operand.type == ARM_OP_MEM for operand in instruction.operands):
@@ -227,8 +229,11 @@ def _kinds(instruction, address, layout):
     return DISPATCH
 
 
-def prove(data, address, instructions, edges, layout, sites, inspected=frozenset(), runtimes=frozenset()):
+def prove(data, address, instructions, edges, layouts, sites, inspected=frozenset(), runtimes=frozenset()):
     """The analysis itself, over exact instructions {site: capstone insn} and edges {site: successors}.
+
+    layouts are the owner's table layouts (one, or several under owner_switch_buffer_profile.TABLES):
+    every dispatch seeds its own transfer, and every table pointer is read by its own dispatch only.
 
     inspected are the call sites the walk handed to the buffer proof; runtimes the targets the walk
     summarises (a division runtime's results are a function of its operands, so they keep the
@@ -240,30 +245,34 @@ def prove(data, address, instructions, edges, layout, sites, inspected=frozenset
     tracked = frozenset(range(ARM_REG_R0, ARM_REG_R12 + 1)) | {ARM_REG_LR}
     results = (ARM_REG_R0, ARM_REG_R1, ARM_REG_R2, ARM_REG_R3, ARM_REG_R12)
     registers = {register: ARM_REG_R0 + register for register in range(13)}
-    dispatch, transfer = address + layout['dispatch'], address + layout['dispatch'] + 8
-    pointer = address + layout['literal']
-    if set(edges) != set(instructions) or address not in instructions or transfer not in instructions or \
-            instructions[transfer].mnemonic != 'mov' or any(site not in instructions for site in sites) or \
+    dispatches = [(address + layout['dispatch'], address + layout['dispatch'] + 8, address + layout['literal'])
+                  for layout in layouts]
+    if not dispatches or len({transfer for _, transfer, _ in dispatches}) != len(dispatches) or \
+            set(edges) != set(instructions) or address not in instructions or \
+            any(transfer not in instructions or instructions[transfer].mnemonic != 'mov'
+                for _, transfer, _ in dispatches) or any(site not in instructions for site in sites) or \
             any(instructions[site].mnemonic != 'bl' or not 0 <= register <= 12 or
                 instructions[site].operands[0].imm != function_thunk.START + 4 * register
                 for site, register in sites.items()):
         raise ValueError('owner switch thunk proof requires the exact owner graph and its thunk sites')
-    sequence = [site for site in range(dispatch, transfer, 2) if site in instructions]
-    if len(sequence) != 4:
-        raise ValueError('owner switch thunk proof requires the five-op dispatch')
     seeds = {}
-    for site in sequence:
-        for register in instructions[site].regs_access()[1]:
-            if register in tracked:
-                seeds[register] = frozenset((_kinds(instructions[site], address, layout),))
-    readers = []
-    for site, instruction in instructions.items():
-        for operand in instruction.operands:
-            if instruction.mnemonic == 'ldr' and operand.type == ARM_OP_MEM and operand.mem.base == ARM_REG_PC:
-                if ((site + 4) & ~3) + operand.mem.disp == pointer:
-                    readers.append(site)
-    if readers != [dispatch + 2]:
-        raise ValueError('owner switch table pointer has a reader other than its dispatch')
+    for dispatch, transfer, pointer in dispatches:
+        sequence = [site for site in range(dispatch, transfer, 2) if site in instructions]
+        if len(sequence) != 4:
+            raise ValueError('owner switch thunk proof requires the five-op dispatch')
+        seeds[transfer] = {}
+        for site in sequence:
+            for register in instructions[site].regs_access()[1]:
+                if register in tracked:
+                    seeds[transfer][register] = frozenset((_kinds(instructions[site]),))
+        readers = []
+        for site, instruction in instructions.items():
+            for operand in instruction.operands:
+                if instruction.mnemonic == 'ldr' and operand.type == ARM_OP_MEM and operand.mem.base == ARM_REG_PC:
+                    if ((site + 4) & ~3) + operand.mem.disp == pointer:
+                        readers.append(site)
+        if readers != [dispatch + 2]:
+            raise ValueError('owner switch table pointer has a reader other than its dispatch')
 
     def join(left, right):
         return {register: left.get(register, frozenset()) | right.get(register, frozenset())
@@ -323,7 +332,7 @@ def prove(data, address, instructions, edges, layout, sites, inspected=frozenset
                 for register in changed:
                     outgoing[register] = kinds
         for successor in edges[site]:
-            facts = join(outgoing, seeds) if site == transfer else outgoing
+            facts = join(outgoing, seeds[site]) if site in seeds else outgoing
             previous = states.get(successor)
             merged = facts if previous is None else join(previous, facts)
             if merged != previous:

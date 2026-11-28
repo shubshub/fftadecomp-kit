@@ -138,7 +138,9 @@ def verify_own_span_literals(data, address, instructions, table_pointer=None):
     """No reached literal may name the caller's own bytes (Thumb bit set or not),
     its own entry included. The one exception is the switch table pointer word at
     offset table_pointer, whose only reader the pool-switch record pins to the
-    dispatch; the table's case words are never exempt."""
+    dispatch (a frozenset of such offsets for a several-table owner switch, each
+    pinned to its own dispatch); the table's case words are never exempt."""
+    exempt = table_pointer if type(table_pointer) is frozenset else frozenset((table_pointer,))
     from match import ARM_OP_MEM, ARM_REG_PC
     for instruction in instructions:
         for operand in instruction.operands:
@@ -149,7 +151,7 @@ def verify_own_span_literals(data, address, instructions, table_pointer=None):
             if offset < 0 or offset + 4 > len(data) or (address + offset) % 4:
                 raise ValueError("thunk literal is not a complete aligned caller word")
             value = struct.unpack_from("<I", data, offset)[0]
-            if offset != table_pointer and address <= rom_mirror.canonical(value) & ~1 < address + len(data):
+            if offset not in exempt and address <= rom_mirror.canonical(value) & ~1 < address + len(data):
                 raise ValueError("thunk literals cannot name the caller's own bytes")
 
 

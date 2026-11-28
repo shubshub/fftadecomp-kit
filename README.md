@@ -3003,6 +3003,38 @@ Function literals beside the table stay refused, and so does an owner outside
 the retry. `owner_switch_thunk_profile.THUNKS.enabled = False` restores all
 three refusals.
 
+#### Several jump tables in one owner switch
+
+An owner switch may have up to eight guarded tables
+(`owner_switch_buffer_profile.TABLES`), on the plain proof and in the division
+leaf retry. Before this rule such an owner was refused at link time: the link
+read every local word as one table (`switch words must describe an adjacent
+table and forward local cases`). Now, when the single-table checks refuse, the
+link splits the words into tables. Each table is accepted exactly as a lone
+table would be, and the split must be unique (a table's guard bytes fix its
+word count). The buffer-free switch walks refuse that descriptor (`invalid
+switch descriptor`); only the owner switch takes it, re-derived from the ROM.
+
+Each table keeps the single table's proof:
+* its layout comes from its own bytes;
+* the bound check guards every path into its guard and dispatch;
+* its transfer goes to its own words and nowhere else;
+* its words and literal pool stay data;
+* its pointer is exempt from the typed-literal check only when its own dispatch
+  is its only reader.
+
+The call-via proof above seeds every dispatch. The owner may take no local BL,
+and the bounded-index leaf keeps one table. A one-table record is unchanged.
+The line has this form, with one entry per table (the pool rule is added for a
+table behind its literal pool):
+
+```
+* buffer owner switch: `guarded-switch-owner-tables-v1` 0x<owner>: <N> tables (dispatch at 0x<transfer>, bound <bound>, <k> successors, table <hash>; ...); table pointers: each one's only PC load is its own dispatch, case uses of the table registers unchecked; no local BL
+```
+
+`owner_switch_buffer_profile.TABLES.enabled = False` restores the link
+refusal.
+
 ### Jump tables behind their dispatch's literal pool
 
 agbcc ends a jump-table dispatch with `mov pc, rN`, an unconditional transfer,
