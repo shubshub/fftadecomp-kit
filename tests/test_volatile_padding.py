@@ -33,9 +33,14 @@ class PaddingTests(unittest.TestCase):
                          ("cmp\tr0, #0", "beq\t.L8", ".L7:", directive, ".L8:", "bx\tlr"),
                          ("bl\tfunc_0802A2C0", ".L7:", directive, "bx\tlr"),
                          ("pop\t{r4}", directive, "bx\tlr"),
+                         ("bl\tfunc_0802A2C0\t@ 12 call_insn", directive, "bx\tlr"),
+                         ("bl\t.L8\t@ far jump x", directive, ".L8:", "bx\tlr"),
                          (directive, "bx\tlr")):
                 with self.subTest(directive=directive, body=body):
                     self.refused(base.assembly(*body))
+            # the second function of a compile starts at its own entry, whatever the first ended with
+            with self.subTest(directive=directive, function="second"):
+                self.refused(base.assembly("bx\tlr") + base.assembly(directive, "bx\tlr", name="func_08028D00"))
 
     def test_padding_after_a_barrier_is_alignment(self):
         for barrier in (("b\t.L8",), ("bx\tlr",), ("pop\t{r4, pc}",), ("mov\tpc, r0",), ("add\tpc, r0",),
