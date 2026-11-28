@@ -447,6 +447,36 @@ class CompiledThunkSwitchTests(unittest.TestCase):
         self.assertNotIn(leaf.DIVISION_RETRY, output)
         self.assertNotIn(leaf.RETRY, output)
 
+    def test_a_local_pointer_runtime_operand_still_refuses(self):
+        root = self.fixture("pointer", SWITCH_THUNK % dict(division="(u32)buffer / 264u"))
+        code, output, report = base.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn(leaf.DIVISION_RETRY, output)
+        self.assertIn("local pointer in R0, R1 or LR", output)
+
+    def test_an_addressed_runtime_spelling_is_not_retried(self):
+        source = (SWITCH_THUNK % dict(division="func_08142950(value, 7)")).replace(
+            "u32 func_08000200", "extern int func_08142950(int, int);\nu32 func_08000200")
+        root = self.fixture("addressed", source)
+        code, output, report = base.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertNotIn(leaf.RETRY, output)
+        self.assertNotIn(leaf.DIVISION_RETRY, output)
+
+    def test_a_second_table_still_refuses(self):
+        source = (SWITCH_THUNK % dict(division="value % 7")).replace(
+            "    return 0;\n}", "    switch (value) {\n    case 0: return 7;\n    case 1: hook(8); return 9;\n"
+            "    case 2: return 11;\n    case 3: data_02000000[2] = 1; return 12;\n    case 4: return 13;\n    }\n"
+            "    return 0;\n}")
+        root = self.fixture("two_tables", source)
+        code, output, report = base.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn(leaf.RETRY, output)
+        self.assertRegex(output, "adjacent table|one guarded table|switch")
+
     def test_a_function_literal_beside_the_table_and_thunk_still_refuses(self):
         objects = dict(data_calls.OBJECTS, data_02000010="0x02000010")
         root = self.fixture("literal", LITERAL % dict(division="value % 7"),
