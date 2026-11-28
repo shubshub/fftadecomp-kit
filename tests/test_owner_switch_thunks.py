@@ -26,6 +26,7 @@ import data_buffer_profile as data_buffer
 import function_thunk_profile as function_thunk
 import owner_switch_buffer_profile as owner_switch
 import owner_switch_thunk_profile as owner_thunks
+import dead_register
 import signed_remainder_leaf_profile as leaf
 # Modules, not their classes: importing a TestCase class would make it run here again.
 import test_data_buffer_calls as data_calls
@@ -205,12 +206,22 @@ class AssembledProvenanceTests(unittest.TestCase):
                 proof = self.walk(f)
                 site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
                 record = proof.owner_switch.evidence()["thunks"]
-                self.assertEqual(record["closed"], [[site, f["symbols"]["child"], [0, 1], method]])
+                (closed,) = record["closed"]
+                body = dead_register.sha(proof.span(f["symbols"]["child"]))
+                self.assertEqual(closed[:5], [site, f["symbols"]["child"], [0, 1], method, body])
+                self.assertEqual(bool(closed[5]), method == "through calls")
                 self.assertEqual(record["premises"], [])
                 lines = proof.loop_replay_lines()
                 self.assertEqual(len(lines), 2)
-                self.assertTrue(lines[1].endswith(f"; {owner_thunks.CLOSED} at 0x{site:08X} "
-                                                  f"(0x{f['symbols']['child']:08X} r0/r1, {method})"), lines[1])
+                self.assertIn(f"; {owner_thunks.CLOSED} at 0x{site:08X} (0x{f['symbols']['child']:08X} r0/r1, "
+                              f"{method}, body {body[:16]}", lines[1])
+                if method == "through calls":
+                    self.assertIn("; followed: BL 0x", lines[1])
+                    # Without the kit's through-calls retry the site keeps its premise.
+                    with patch.object(dead_register.THROUGH_CALLS, "enabled", False):
+                        record = self.walk(f).owner_switch.evidence()["thunks"]
+                    self.assertEqual(record["closed"], [])
+                    self.assertEqual([premise[:2] for premise in record["premises"]], [[site, f["symbols"]["child"]]])
 
     def test_an_inspected_callee_cannot_launder_a_dispatch_register(self):
         # rv-W8T M1: the callee receives a frame address, so the walk models its memory; the stale
@@ -221,6 +232,40 @@ class AssembledProvenanceTests(unittest.TestCase):
                 self.assertProvenanceRefused(r"refuses a code-derived r1 \(table base\) at the inspected call at 0x",
                                              case0="movs r0, #0", case2="movs r0, #0", callee=callee,
                                              case1="mov r0, sp\nbl callee\nldr r3, [sp]\nbl via3")
+
+    def test_an_inspected_callee_cannot_launder_a_callee_saved_register(self):
+        # rv-W8T N1: the walked callee reads and stores the owner's r4 or r8.
+        for callee, keep in (("str r4, [r0]\nmovs r0, #0\nbx lr", "adds r4, r1, #0"),
+                             ("mov r1, r8\nstr r1, [r0]\nmovs r0, #0\nbx lr", "mov r8, r1")):
+            with self.subTest(callee=callee):
+                self.assertProvenanceRefused(
+                    r"refuses a code-derived r(4|8) \(table base\) at the inspected call at 0x",
+                    case0="movs r0, #0", case2="movs r0, #0", callee=callee,
+                    case1=f"{keep}\nmov r0, sp\nmovs r1, #0\nbl callee\nldr r3, [sp]\nmovs r0, #0\nmovs r1, #0\nbl via3")
+
+    def test_a_callee_saved_register_at_a_call(self):
+        # rv-W8T N2: a thunk's unknown target sees r4-r11 too, so it refuses; an ordinary call keeps the
+        # callee-saved premise on its own line.
+        self.assertProvenanceRefused(r"thunk call hands a code-derived r4 \(table base\) to its target",
+                                     case1="adds r4, r1, #0\nmovs r0, #0\nmovs r1, #0\nldr r3, [sp]\nbl via3")
+        f = self.fixture(case1="adds r4, r1, #0\nmovs r0, #0\nmovs r1, #0\nbl child\nmovs r4, #0\n" + CLEAN,
+                         child="str r4, [r0]\nbx lr")
+        proof = self.walk(f)
+        site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
+        record = proof.owner_switch.evidence()["thunks"]
+        self.assertEqual(record["premises"], [[site, f["symbols"]["child"], [[4, ["table base"]]]]])
+        self.assertEqual(record["closed"], [])
+        self.assertEqual(proof.loop_replay_lines()[2],
+                         f"{owner_thunks.PREMISE_LINE}: call at 0x{site:08X} to 0x{f['symbols']['child']:08X} "
+                         f"receives r4 (table base): {owner_thunks.PREMISE}")
+        # The dead-register proof closes the argument; the callee-saved r4 keeps its premise.
+        f = self.fixture(case1="adds r4, r1, #0\nmovs r0, #0\nbl child\nmovs r4, #0\n" + CLEAN,
+                         child="movs r1, #0\nbx lr")
+        proof = self.walk(f)
+        site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
+        record = proof.owner_switch.evidence()["thunks"]
+        self.assertEqual([entry[:4] for entry in record["closed"]], [[site, f["symbols"]["child"], [1], "entry"]])
+        self.assertEqual(record["premises"], [[site, f["symbols"]["child"], [[4, ["table base"]]]]])
 
     def test_a_thunk_call_cannot_hand_a_code_derived_argument(self):
         # rv-W8T M2: the unknown target receives r0-r3 and r12.
@@ -244,6 +289,18 @@ class AssembledProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"thunk register may hold a code address of the owner at 0x[0-9A-F]+ \(r3\)"):
             owner_thunks.prove(f["data"], A, instructions, edges, layout, sites,
                                runtimes=frozenset((f["symbols"]["child"],)))
+        # A summarised runtime that receives a code-derived r2 is no premise site (rv-W8T R13): its
+        # results carry the kinds, and here the owner clears them before a clean thunk call.
+        f = self.fixture(case1="adds r2, r1, #0\nmovs r0, #0\nmovs r1, #0\nbl child\nmovs r0, #0\nmovs r1, #0\n"
+                               "movs r2, #0\nmovs r3, #0\nmov r12, r3\nldr r3, [r4]\nbl via3")
+        proof = self.walk(f)
+        site = next(site for site, target in self.linked(f)[0].items() if target == f["symbols"]["child"])
+        self.assertEqual([premise[:2] for premise in proof.owner_switch.evidence()["thunks"]["premises"]],
+                         [[site, f["symbols"]["child"]]])
+        instructions, edges = proof.owner_switch.graph
+        sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
+        self.assertEqual(owner_thunks.prove(f["data"], A, instructions, edges, layout, sites,
+                                            runtimes=frozenset((f["symbols"]["child"],)))["relying"], [])
 
     def test_a_join_keeps_either_path(self):
         self.assertProvenanceRefused("owner switch thunk register may hold a code address",
@@ -516,6 +573,22 @@ class CompiledThunkSwitchTests(unittest.TestCase):
         code, output, _ = base.run(self.roots["__modsi3"], "--check-report", "--no-write")
         self.assertEqual(code, 0, output)
         self.assertIn("report  identical to the saved docs/match/08000200.md", output)
+
+    def test_a_premise_line_is_issued_and_replayed(self):
+        # A one-argument call leaves the dispatch's table base in r1; its callee never writes r1, so
+        # the site keeps one premise line, which the data-buffer replay must know and reproduce.
+        source = (SWITCH_THUNK % dict(division="value % 7")).replace(
+            "extern void func_08000400(u16 value, u16 *out);",
+            "extern void func_08000400(u16 value, u16 *out);\nextern void func_08000500(int value);").replace(
+            "        data_02000000[1] = 3;\n        return 2;", "        func_08000500(3);\n        return 2;")
+        root = self.fixture("premise", source, callees=(("func_08000400", base.STORES), ("func_08000500", "bx lr")))
+        code, output, report = base.run(root)
+        self.assertEqual(code, 0, output)
+        premise, = [line for line in report.splitlines() if line.startswith(owner_thunks.PREMISE_LINE + ":")]
+        self.assertRegex(premise, r"call at 0x0800[0-9A-F]{4} to 0x08000500 receives r1 \(table base\): ")
+        self.assertTrue(self.replays(report, root))
+        self.assertFalse(self.replays(report.replace(premise + "\n", ""), root))
+        self.assertFalse(self.replays(report.replace("r1 (table base)", "r1 (case address)"), root))
 
     def test_forged_thunk_lines_fail_replay(self):
         _, _, report = self.results["__udivsi3"]
