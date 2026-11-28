@@ -104,14 +104,17 @@ class OutsideTheRetry(unittest.TestCase):
         self.assertEqual(owner_thunks.table_pointer(proof), proof.owner_switch.record['switch']['literal'])
 
     def test_a_retry_proof_outside_the_retry_is_not_armed(self):
-        # A proof that summarises runtimes belongs to the retry; walked outside it, it keeps the refusal.
+        # A proof that summarises runtimes belongs to the retry; walked outside it, it keeps the refusal,
+        # with the opt-in as without it.
         f = self.fixture()
         calls, words = self.linked(f)
-        with leaf.activated():
-            proof = self.plain(f)
-        with self.assertRaisesRegex(ValueError, ROOT_SWITCH):
-            owner_switch.walk(proof, f['data'], A, calls, words)
-        self.assertIsNone(proof.owner_switch.thunks)
+        for frame_thunks in (False, True):
+            with self.subTest(frame_thunks=frame_thunks):
+                with leaf.activated():
+                    proof = self.plain(f)
+                with self.assertRaisesRegex(ValueError, ROOT_SWITCH):
+                    owner_switch.walk(proof, f['data'], A, calls, words, frame_thunks)
+                self.assertIsNone(proof.owner_switch.thunks)
 
     def test_without_the_opt_in_or_the_policy_the_walk_and_the_link_refuse_as_before(self):
         name, target = '_call_via_r3', function_thunk.START + 12
@@ -359,6 +362,31 @@ class Native(unittest.TestCase):
         code, report = self.forced('frame', [(data_buffer, 'prove', plain_frame)])
         self.assertIsNone(report)
         self.assertIn(f'{LINK}; owner-switch frame thunks: the relinked thunk beside the owner', str(code))
+
+    def test_the_relink_collects_its_own_read_only_binding(self):
+        # call_bindings binds an owner's `.rodata` initialiser before it checks the switch's targets, so a
+        # refused strict link can hand back a filled binding. The wrapper fills it the same way; the relink
+        # must collect its own, since a filled binding refuses as already bound.
+        real = match.link_calls
+        seen = []
+
+        def bound_then_refused(*args, **kwargs):
+            binding = kwargs.get('readonly_initializer')
+            seen.append((kwargs.get('owner_switch_thunks'), binding))
+            try:
+                return real(*args, **kwargs)
+            except ValueError as error:
+                if str(error) == LINK and type(binding) is dict:
+                    binding.update(base=0x08001000)
+                raise
+        code, report = self.forced('frame', [(match, 'link_calls', bound_then_refused)])
+        self.assertEqual(code, 0)
+        self.assertEqual(data_calls.verification(report), THUNKS)
+        (strict, refused), (relinked, own) = [item for item in seen if item[0] is not None]
+        self.assertEqual((strict, relinked), (False, True))
+        self.assertEqual((type(refused), type(own)), (dict, dict))
+        self.assertIsNot(refused, own)
+        self.assertEqual(own, {})
 
 
 if __name__ == '__main__':
