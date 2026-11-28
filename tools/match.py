@@ -2761,17 +2761,28 @@ def selected_switch_layout(data, address, relocations, data_relocations=None,
             all(type(offset) is int for offset in relocations) and \
             preloaded_switch_encoding(data, address, min(relocations)) is not None:
         return preloaded_switch_layout(data, address, relocations, data_relocations)
-    try:
-        return switch_layout(data, address, relocations, data_relocations, allow_backward_cases=True)
-    except ValueError as error:
-        if not pool_table_rule.POLICY.enabled:
-            raise
-        # Only where the fixed layouts refuse: the table behind its dispatch's literal pool
-        # (interposed_pool_switch). No walk takes this descriptor as it is: the buffer-free
-        # switch walk re-derives its fixed layout and refuses, and the owner-switch
-        # data-buffer proof re-derives the table from the ROM bytes.
+    def table(words):
         try:
-            return switch_layout(data, address, relocations, data_relocations, interposed_pool=True)
+            return switch_layout(data, address, words, data_relocations, allow_backward_cases=True)
+        except ValueError as error:
+            if not pool_table_rule.POLICY.enabled:
+                raise
+            # Only where the fixed layouts refuse: the table behind its dispatch's literal pool
+            # (interposed_pool_switch). No walk takes this descriptor as it is: the buffer-free
+            # switch walk re-derives its fixed layout and refuses, and the owner-switch
+            # data-buffer proof re-derives the table from the ROM bytes.
+            try:
+                return switch_layout(data, address, words, data_relocations, interposed_pool=True)
+            except ValueError:
+                raise error from None
+    try:
+        return table(relocations)
+    except ValueError as error:
+        # Only where one table refuses: several tables, each checked as a lone table
+        # (owner_switch_buffer_profile.TABLES, which refuses here when disabled). Only the
+        # owner-switch data-buffer proof takes them, re-derived from the ROM bytes.
+        try:
+            return owner_switch_buffer.link_layout(relocations, table)
         except ValueError:
             raise error from None
 
@@ -5893,6 +5904,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     cursor = None
     # The owner switch's own far default arm (owner_switch_buffer_profile.far_default).
     owner_switch_branches = {}
+    # A several-table owner switch: every table's layout and {transfer: successors}.
+    switch_layouts, owner_switch_transfers = None, {}
     if switch_relocations is not None:
         from named_data_buffer_profile import root_switch_context
         from owner_switch_buffer_profile import context as owner_switch_context
@@ -5911,6 +5924,13 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                       constants_layout(data, address, switch_relocations))
             reserved.update(range(address + switch["dispatch"] + 10,
                                   address + switch["literal"]))
+        elif owner_switch and "tables" in buffer_proof.owner_switch.record:
+            # Several tables (owner_switch_buffer_profile.TABLES): each re-derived from its own words;
+            # its pool bytes stay data and every transfer takes only its own table's targets.
+            switch_layouts, owner_switch_transfers, pools = owner_switch_buffer.walk_tables(
+                buffer_proof.owner_switch, data, address, switch_relocations)
+            switch = switch_layouts[0]
+            reserved.update(pools)
         elif owner_switch and pool_table_rule.marked(buffer_proof.owner_switch.record["switch"]):
             # The owner switch's table behind its own literal pool (interposed_pool_switch):
             # the alignment and pool words stay data; the typed-data proof binds each read word.
@@ -6375,6 +6395,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 successors += (current + instruction.size,)
             if finite_small_copy_context is not None and current == finite_small_copy_context.latch:
                 successors = finite_small_copy_context.successors(current, constants, aliases)
+        elif current in owner_switch_transfers:
+            successors = owner_switch_transfers[current]
         elif switch is not None and current == address + (
                 switch["transfer"] if preloaded_switch else switch["dispatch"] + 8):
             successors = tuple(sorted({address + addend for offset, addend
@@ -6782,18 +6804,19 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
         if preloaded_switch:
             verify_preloaded_switch_cfg(data, address, instructions, edges, predecessors, switch)
         else:
-            comparison = address + switch["comparison"]
-            guard = address + switch["guard"]
-            dispatch = address + switch["dispatch"]
-            expected = {guard: {comparison}, dispatch: {guard}}
-            if dispatch - guard in (4, 6):
-                expected[guard + 2] = {guard}
-            expected.update({dispatch + distance: {dispatch + distance - 2}
-                             for distance in range(2, 10, 2)})
-            if comparison not in instructions or any(
-                    current == address or predecessors.get(current) != incoming
-                    for current, incoming in expected.items()):
-                raise ValueError("switch selector bound is bypassed by an unverified predecessor edge")
+            for guarded in switch_layouts or (switch,):
+                comparison = address + guarded["comparison"]
+                guard = address + guarded["guard"]
+                dispatch = address + guarded["dispatch"]
+                expected = {guard: {comparison}, dispatch: {guard}}
+                if dispatch - guard in (4, 6):
+                    expected[guard + 2] = {guard}
+                expected.update({dispatch + distance: {dispatch + distance - 2}
+                                 for distance in range(2, 10, 2)})
+                if comparison not in instructions or any(
+                        current == address or predecessors.get(current) != incoming
+                        for current, incoming in expected.items()):
+                    raise ValueError("switch selector bound is bypassed by an unverified predecessor edge")
     if switch_constants_policy is ONE_FRAME_POLICY:
         from local_long_branch_profile import prove_frame
         prove_frame(instructions, edges, address, {}, calls)

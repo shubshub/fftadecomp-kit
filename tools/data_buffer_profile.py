@@ -393,11 +393,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     domain = {offset for offset, (value, _) in words.items() if rom_mirror.typed_domain(value)}
     remaining = domain - set(literals)
     if proof.owner_switch is not None:
-        # The owner switch's table pointer, read only by its dispatch, is that layout's word;
+        # Each owner switch table pointer, read only by its own dispatch, is that layout's word;
         # the case words are never loaded by PC.
-        switch = proof.owner_switch.record["switch"]
-        if words.get(switch["literal"], (None, []))[1] == [address + switch["dispatch"] + 2]:
-            remaining.discard(switch["literal"])
+        remaining -= proof.owner_switch.pointer_words(address, words)
     # The bound read-only initialiser's literal words (readonly_initializer_profile): each must be a
     # reached literal holding its bound address, and is typed by the binding.
     if any(words.get(offset, (None,))[0] != value for offset, value in readonly_sites.items()):

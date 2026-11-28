@@ -124,9 +124,88 @@ OWNER_EXIT_SCRATCH = OwnerExitScratch()
 PLAIN_FIELDS = frozenset(('calls', 'switch', 'data', 'data_policy'))
 
 
+# Several guarded tables in one plain owner, each authenticated as the single table is.
+TABLES_NAME = 'guarded-switch-owner-tables-v1'
+TABLES_POINTER_RULE = ('table pointers: each one\'s only PC load is its own dispatch, case uses of the table '
+                       'registers unchecked')
+MAX_TABLES = 8
+
+
+class Tables:
+    """The several-table owner; False restores `owner switch requires one guarded table without scalar words`."""
+    enabled = True
+
+
+TABLES = Tables()
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def link_layout(relocations, table):
+    """match.selected_switch_layout's last link-time fallback: the unique partition into 2..MAX_TABLES tables.
+
+    table(words) is that function's own single-table check of one table's words (the fixed layout,
+    then the interposed pool), so each table is accepted exactly as a lone table would be.  The
+    tables are found from the lowest remaining word: its pointer word and the one word count whose
+    guard bytes bound it, which must be unique.  No walk takes the result as it is: the buffer-free
+    switch walks refuse its shape (`invalid switch descriptor`) and OwnerSwitch re-derives every
+    table from the ROM bytes and the closed owner graph.
+    """
+    require(TABLES.enabled and isinstance(relocations, dict) and relocations,
+            'owner switch tables require their enabled policy and local words')
+    remaining, switches = dict(relocations), []
+    while remaining:
+        require(len(switches) < MAX_TABLES, 'owner switch tables exceed their budget')
+        first = min(remaining)
+        candidates = []
+        for count in range(1, min(256, len(remaining) - 1) + 1):
+            positions = range(first, first + 4 * (count + 1), 4)
+            if any(at not in remaining for at in positions):
+                break
+            try:
+                candidates.append(table({at: remaining[at] for at in positions}))
+            except ValueError:
+                continue
+        require(len(candidates) == 1, 'local relocation words have no unique complete guarded-table partition')
+        switches.append(candidates[0])
+        for at, _ in candidates[0]['relocations']:
+            del remaining[at]
+    require(len(switches) >= 2, 'owner switch tables require at least two tables')
+    return dict(policy=TABLES_NAME, switches=switches)
+
+
+def walk_tables(owner, data, address, relocations):
+    """match.verify_leaf_instructions' view of a several-table owner: (layouts, {transfer: successors}, pool bytes).
+
+    Each table is re-derived from its own words of the linked relocations (the fixed layout, or the
+    interposed pool its authenticated descriptor carries) and must equal the owner's record.
+    """
+    import match
+    import interposed_pool_switch as pool
+    tables = owner.record.get('tables')
+    require(TABLES.enabled and isinstance(tables, list) and len(tables) >= 2 and
+            sorted(offset for table in tables for offset, _ in table['switch']['relocations']) == sorted(relocations),
+            'owner switch tables differ from their linked relocations')
+    layouts, transfers, reserved = [], {}, set()
+    for table in tables:
+        expected = table['switch']
+        words = {offset: relocations[offset] for offset, _ in expected['relocations']}
+        marked = pool.marked(expected)
+        layout = match.switch_layout(data, address, words, None, interposed_pool=marked)
+        require(all(expected.get(key) == value for key, value in layout.items()),
+                'owner switch table layout differs from its authenticated owner')
+        transfer = address + layout['dispatch'] + 8
+        transfers[transfer] = tuple(sorted({address + addend for offset, addend in words.items()
+                                            if offset != layout['literal']}))
+        require(transfer == table['transfer'] and list(transfers[transfer]) == table['successors'],
+                'owner switch table transfer differs from its authenticated owner')
+        if marked:
+            reserved.update(range(address + layout['dispatch'] + 10, address + layout['literal']))
+        layouts.append(layout)
+    return layouts, transfers, reserved
 
 
 def far_default(switch, address, branches):
@@ -164,7 +243,9 @@ class OwnerSwitch:
             max_bytes=len(data), max_instructions=len(data) // 2, rom_end=0x09000000,
             same_owner_long_branches=True, interposed_pool_switch=pool.POLICY.enabled)
         switches = refinement['word_switches']
-        require(len(switches) == 1 and (not switches[0].get('interposed_words', 0) or pool.marked(switches[0])),
+        several = len(switches) > 1
+        require((len(switches) == 1 or TABLES.enabled and plain and 2 <= len(switches) <= MAX_TABLES) and
+                all(not switch.get('interposed_words', 0) or pool.marked(switch) for switch in switches),
                 'owner switch requires one guarded table without scalar words')
         instructions, edges, branches, actual, words = graph.graph(data, address, refinement)
         # The closed owner graph the walk must equal; the call-via provenance proof runs over it.
@@ -174,6 +255,8 @@ class OwnerSwitch:
         self.returns_end = bool(self.returns) and not any(edges[site] for site in self.returns)
         require(plain or not branches, 'owner switch excludes local BL control')
         # The walk takes this arm as a jump; match.verify_leaf_instructions re-derives it.
+        # Several tables take no local BL at all.
+        require(not (several and branches), 'owner switch excludes local BL control')
         self.branches = far_default(switches[0], address, branches)
         require(dict(linked) == words and dict(calls) == actual,
                 'owner switch differs from its linked relocations')
@@ -188,11 +271,22 @@ class OwnerSwitch:
                             'bounded-index leaf switch words may only feed the canonical dispatch')
         self.key = (data, address, dict(actual), dict(words))
         self.instructions = frozenset(instructions)
-        self.record = dict(policy=POLICY, address=address, end=address + len(data), bytes=len(data),
-            body_sha256=hashlib.sha256(data).hexdigest(), switch=layout, transfer=transfer,
-            successors=list(edges[transfer]),
-            table_words_sha256=hashlib.sha256(b''.join(
-                data[offset:offset + 4] for offset in sorted(words))).hexdigest())
+        if several:
+            tables = []
+            for switch in switches:
+                table = {key: value for key, value in switch.items() if key != 'schema'}
+                at = address + table['dispatch'] + 8
+                tables.append(dict(switch=table, transfer=at, successors=list(edges[at]),
+                    table_words_sha256=hashlib.sha256(b''.join(
+                        data[offset:offset + 4] for offset in sorted(dict(table['relocations'])))).hexdigest()))
+            self.record = dict(policy=TABLES_NAME, address=address, end=address + len(data), bytes=len(data),
+                               body_sha256=hashlib.sha256(data).hexdigest(), tables=tables)
+        else:
+            self.record = dict(policy=POLICY, address=address, end=address + len(data), bytes=len(data),
+                body_sha256=hashlib.sha256(data).hexdigest(), switch=layout, transfer=transfer,
+                successors=list(edges[transfer]),
+                table_words_sha256=hashlib.sha256(b''.join(
+                    data[offset:offset + 4] for offset in sorted(words))).hexdigest())
         if len(self.branches) == 1:
             # Only an owner whose switch has the far default arm carries this key.
             (site, target), = self.branches.items()
@@ -214,9 +308,26 @@ class OwnerSwitch:
             self.record['local_cursor'] = self.cursor.evidence()
         return self.record
 
+    def pointer_words(self, address, words):
+        """The table pointer offsets whose only PC load is their own table's dispatch.
+
+        words are data_buffer_profile.reached_words: {offset: (value, [PC load sites])}.  A pointer
+        with any other reader stays an untyped literal there, and the typed-data proof refuses it.
+        """
+        return {layout['literal'] for layout in self.layouts()
+                if words.get(layout['literal'], (None, []))[1] == [address + layout['dispatch'] + 2]}
+
+    def layouts(self):
+        """Every authenticated table layout of the owner, in address order."""
+        if 'tables' in self.record:
+            return [table['switch'] for table in self.record['tables']]
+        return [self.record['switch']]
+
     def lines(self):
         import interposed_pool_switch as pool
         record = self.evidence()
+        if 'tables' in record:
+            return self.tables_lines(record)
         cursor = record.get('local_cursor')
         detail = (f"; counted local STM at 0x{cursor['store']:08X} through SP offsets {cursor['offsets']}, "
                   f"adjacent output at SP+{cursor['adjacent_output']}" if cursor else '')
@@ -236,12 +347,33 @@ class OwnerSwitch:
             import owner_switch_thunk_profile as owner_thunks
             lines.extend(owner_thunks.lines(record['thunks']))
         if 'exit_scratch' in record:
-            scratch = record['exit_scratch']
-            sites = ', '.join(f'`0x{site:08X} r{register} {offset:+d}`' for site, register, offset in scratch['sites'])
-            lines.append(f"{EXIT_SCRATCH_LINE}: `{scratch['schema']}` premise, not checked: {scratch['contract']}; "
-                         f"own-frame addresses dropped at the owner's normal returns: {sites}; R0/R1 and every "
-                         f"callee return keep the escape refusal")
+            lines.extend(self.exit_scratch_lines(record['exit_scratch']))
         return lines
+
+    def tables_lines(self, record):
+        """The several-table owner's line: each table as the single table states it."""
+        import interposed_pool_switch as pool
+        tables = []
+        for table in record['tables']:
+            text = (f'dispatch at 0x{table["transfer"]:08X}, bound {table["switch"]["bound"]}, '
+                    f'{len(table["successors"])} successors, table {table["table_words_sha256"][:16]}')
+            if 'pool_policy' in table['switch']:
+                text += ', ' + pool.RULE.format(words=table['switch']['interposed_words'])
+            tables.append(text)
+        lines = [f'{LINE}: `{TABLES_NAME}` 0x{record["address"]:08X}: {len(tables)} tables ('
+                 + '; '.join(tables) + f'); {TABLES_POINTER_RULE}; no local BL']
+        if 'thunks' in record:
+            import owner_switch_thunk_profile as owner_thunks
+            lines.extend(owner_thunks.lines(record['thunks']))
+        if 'exit_scratch' in record:
+            lines.extend(self.exit_scratch_lines(record['exit_scratch']))
+        return lines
+
+    def exit_scratch_lines(self, scratch):
+        sites = ', '.join(f'`0x{site:08X} r{register} {offset:+d}`' for site, register, offset in scratch['sites'])
+        return [f"{EXIT_SCRATCH_LINE}: `{scratch['schema']}` premise, not checked: {scratch['contract']}; "
+                f"own-frame addresses dropped at the owner's normal returns: {sites}; R0/R1 and every "
+                f"callee return keep the escape refusal"]
 
     def bind_exit_scratch(self, proof, address, data):
         """Bind the R2/R3 return projection (named_data_buffer_profile.RootReturnScratchMixin) to proof."""
