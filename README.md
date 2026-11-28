@@ -6936,7 +6936,11 @@ symbolically along every path, and the check requires:
   compile that stores the literal `0` instead still does not pair (a false
   refusal). The report lists each such store under `branch-proven constant
   stores`, with the `cmp` and the branch that prove it, and the replay
-  recomputes that list. A volatile `sym.x = sym.x;` or `sym.x |= 0;` in
+  recomputes that list. The explorer does not prune infeasible paths, so
+  the list can name a store on a path that cannot run (`cmp r2, #0; bne`
+  untaken, then `cmp r2, #1; beq` taken gives `stores r2 = 0x1`). Each
+  listed fact holds on the path it names, and an exemption on a path that
+  cannot run admits no behaviour. A volatile `sym.x = sym.x;` or `sym.x |= 0;` in
   that arm reloads the member, and the reloaded register holds no constant.
   `t = sym.x; if (t == 0) sym.x = t;` compiles to the same code as
   `sym.x = 0;` there and is admitted with it.
