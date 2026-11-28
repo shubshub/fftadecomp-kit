@@ -6666,8 +6666,23 @@ symbolically along every path, and the check requires:
   typedef or a direct `R (*name[N])(params)` declarator) is such a
   prototype, every use of that object in a body is a direct call
   `name[K](...)` (or `name(...)`) with a literal index and the prototype's
-  argument count, and rN is not one of those argument registers. Casts,
-  copies, `(*name[K])`, computed indices, unprototyped or variadic pointer
+  argument count, and rN is not one of those argument registers. The one
+  other use admitted is a local bound to a table typed through a typedef,
+  which 08140310 needs: `const BufferCopier08140310 *copy = data_0836D4BC;
+  copy[0](...);` reproduces the ROM, and the same calls written
+  `data_0836D4BC[0](...)` compile 4 bytes shorter. A use `L = name;` binds L
+  when every occurrence of L lies in a body and is its declaration
+  `const T *L;` or `const T *L = name;` (T the elements' typedef with
+  exactly their qualifiers, one declarator, starting a statement, no
+  qualifier on the pointer itself), an assignment statement `L = name;`, or
+  a direct call `L[K](...)` held to the same index and argument rules. L
+  then holds the table wherever it is called through. Its address, an
+  increment, a comparison, an argument use, a cast, a conditional
+  assignment, `static`, another table, an element (`&name[1]`) and a
+  parameter, global or member of the same name fail closed. The executor
+  still proves that each call's target is a word loaded from the table,
+  and the record names the bound locals after the table's argument count.
+  Casts, other copies, `(*name[K])`, computed indices, unprototyped or variadic pointer
   types and callback-typed parameters of the pointer's own prototype fail
   closed. A named callee is held to the same use rule: every use of it in
   a body is `name(` with its declared argument count, so a cast or a block

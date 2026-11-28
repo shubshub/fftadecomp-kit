@@ -252,6 +252,8 @@ TYPE_SIZES = {"u8": 1, "s8": 1, "char": 1, "vu8": 1, "vs8": 1,
 # rule re-runs a refused check; unset, every executor keeps the rule above.
 FRAME_MODELS = contextvars.ContextVar("escaped_local_frame_models", default=None)
 REGISTER_ALIASES = {"sb": "r9", "sl": "r10", "fp": "r11", "ip": "r12"}
+# signatures key of the locals a call table is bound to (table_binding)
+TABLE_LOCALS = "table locals"
 INVERSE = {"eq": "ne", "ne": "eq", "cs": "cc", "cc": "cs", "hs": "lo", "lo": "hs",
            "mi": "pl", "pl": "mi", "vs": "vc", "vc": "vs", "hi": "ls", "ls": "hi",
            "ge": "lt", "lt": "ge", "gt": "le", "le": "gt"}
@@ -755,41 +757,103 @@ def body_uses(code, word):
     return uses
 
 
-def call_uses(code, word, elements, arity, original=None):
+def call_uses(code, word, elements, arity, original=None, element=None, bound=None):
     """None if every use of `word` inside a body is a direct call `word(...)` (or
     `word[K](...)` for an array) with exactly arity arguments; else the reason,
     with `{name}` for the object. A cast, copy, address or member use fails
     closed. original, the text before literals were blanked, has the same
-    offsets: an index that was not written as digits (`['\\x02']`) is refused."""
+    offsets: an index that was not written as digits (`['\\x02']`) is refused.
+    element, the (typedef, qualifiers) of a table's elements, also admits a use
+    that binds a local the way table_binding allows; bound collects the locals."""
     for start, _ in body_uses(code, word):
         before = start
         while before and code[before - 1].isspace():
             before -= 1
         if code[max(before - 1, 0):before] == "." or code[max(before - 2, 0):before] == "->":
             return "a member named {name} is used"
-        call = re.match(word + (r"\s*\[\s*(" + INDEX + r")\s*\]" if elements is not None else "()") +
-                        r"\s*\(", code[start:])
-        if call is None:
-            return "{name} is used other than as a direct call through its declared type"
-        if elements is not None and original is not None and not original[start + call.start(1)].isdigit():
-            return "a call through {name} has an index that is not written as digits"
-        if elements and c_integer(call[1]) >= elements:
-            return "a call through {name} indexes outside the array"
-        first, level = start + call.end(), 1
-        for end in range(first, len(code)):
-            level += {"(": 1, ")": -1}.get(code[end], 0)
-            if not level:
-                break
-        else:
-            return "a call through {name} is unterminated"
-        arguments = code[first:end].strip()
-        try:
-            count = len(parameter_parts(arguments)) if arguments else 0
-        except SemanticError:
-            return "the arguments of a call through {name} cannot be read"
-        if count != arity:
-            return f"a call through {{name}} passes {count} arguments to its {arity}-argument prototype"
+        if element is not None and re.match(word + r"\s*;", code[start:]):
+            local, reason = table_binding(code, word, start, element, elements, arity, original)
+            if reason:
+                return reason
+            if bound is not None:
+                bound.add(local)
+            continue
+        reason = direct_call(code, word, start, elements, arity, original)
+        if reason:
+            return reason
     return None
+
+
+def direct_call(code, word, start, elements, arity, original):
+    """None when the use of `word` at start is a direct call `word(...)` (or `word[K](...)` with a
+    literal K inside the array) with exactly arity arguments, else the reason (with `{name}`)"""
+    call = re.match(word + (r"\s*\[\s*(" + INDEX + r")\s*\]" if elements is not None else "()") +
+                    r"\s*\(", code[start:])
+    if call is None:
+        return "{name} is used other than as a direct call through its declared type"
+    if elements is not None and original is not None and not original[start + call.start(1)].isdigit():
+        return "a call through {name} has an index that is not written as digits"
+    if elements and c_integer(call[1]) >= elements:
+        return "a call through {name} indexes outside the array"
+    first, level = start + call.end(), 1
+    for end in range(first, len(code)):
+        level += {"(": 1, ")": -1}.get(code[end], 0)
+        if not level:
+            break
+    else:
+        return "a call through {name} is unterminated"
+    arguments = code[first:end].strip()
+    try:
+        count = len(parameter_parts(arguments)) if arguments else 0
+    except SemanticError:
+        return "the arguments of a call through {name} cannot be read"
+    if count != arity:
+        return f"a call through {{name}} passes {count} arguments to its {arity}-argument prototype"
+    return None
+
+
+def table_binding(code, word, start, element, elements, arity, original):
+    """(local, None) when the use of the table `word` at start is `L = word;` that binds a local L the
+    way 08140310's `const BufferCopier08140310 *copy = data_0836D4BC; copy[0](...)` does, else
+    (None, reason with `{name}`).  Every occurrence of L must lie inside a body and be one of:
+    - its declaration `const T *L;` or `const T *L = word;`, starting a statement, with T the typedef
+      of word's elements and exactly their qualifiers (element), one declarator, no qualifier on the
+      pointer itself;
+    - an assignment statement `L = word;`;
+    - a direct call `L[K](...)` with a literal K inside the array and exactly arity arguments, as
+      word's own calls must be (direct_call).
+    So L holds word wherever it is called through.  Nothing else (an address, an increment, a
+    comparison, an argument, a cast, a member of that name, a parameter or global of that name) is
+    admitted, and the executor still proves every call's target is a word loaded from word."""
+    typedef, qualifiers = element
+    head = re.search(r"\b([A-Za-z_]\w*)\s*=\s*$", code[:start])
+    if head is None:
+        return None, "{name} is used other than as a direct call through its declared type"
+    local = head[1]
+    name = re.escape(local)
+    uses = body_uses(code, name)
+    if len(re.findall(r"\b" + name + r"\b", code)) != len(uses):
+        return None, f"{{name}} is bound to `{local}`, which is also named outside a body"
+    pointee = r"[;{}]\s*((?:(?:const|volatile)\s+)*)" + re.escape(typedef) + \
+        r"((?:\s+(?:const|volatile))*)\s*\*\s*$"
+    declarations = 0
+    for at, _ in uses:
+        rest = code[at + len(local):]
+        declaration = re.search(pointee, code[:at])
+        if declaration and re.match(r"\s*(?:=\s*" + word + r"\s*)?;", rest):
+            if frozenset(re.findall(r"\b(?:const|volatile)\b", declaration[1] + declaration[2])) != qualifiers:
+                return None, f"`{local}`, bound to {{name}}, does not point to {{name}}'s element type"
+            declarations += 1
+        elif re.search(r"[;{}]\s*$", code[:at]) and re.match(r"\s*=\s*" + word + r"\s*;", rest):
+            continue
+        else:
+            reason = direct_call(code, name, at, elements, arity, original)
+            if reason:
+                return None, (f"{{name}} is bound to `{local}`, which is used other than as its declaration, "
+                              f"an assignment of {{name}} or a direct call ({reason.format(name=local)})")
+    if not declarations:
+        return None, f"{{name}} is bound to `{local}`, which is not declared as a pointer to its element type"
+    return local, None
 
 
 def named_callee_uses(code, scope, name, arity):
@@ -814,7 +878,7 @@ def named_callee_uses(code, scope, name, arity):
             raise SemanticError(f"{name} is called before its file-scope prototype")
 
 
-def indirect_signature(code, scope, name, original=None):
+def indirect_signature(code, scope, name, original=None, bound=None):
     """(returns, arity, elements) of calls through the file-scope pointer object `name`.
 
     elements is None for one pointer, else the array length (0 if unsized).
@@ -826,11 +890,13 @@ def indirect_signature(code, scope, name, original=None):
     arguments: a cast, copy, address or member use fails closed. A
     parameter of callback-typedef type in the pointer's own prototype is
     refused (callback_declaration reads it without callback types). Returns
-    the reason as a string when the object cannot be typed that way.
+    the reason as a string when the object cannot be typed that way.  A
+    table typed through a typedef may also be bound to locals that are
+    called only by index (table_binding); bound collects their names.
     """
     callback_types = callback_typedefs(scope)
     scalars = verified_scalars(scope)
-    found = set()
+    found, elements_typed = set(), set()
     word = re.escape(name)
     # `[]` exactly; a blanked literal (`['a']`) reads `[0  ]`, a zero size, refused below
     dimension = r"(\[\s*(" + INDEX + r")\s*\]|\[\])?"
@@ -850,6 +916,7 @@ def indirect_signature(code, scope, name, original=None):
                                            declared_before(callback_types, at),
                                            declared_before(scalars, at))
             array = typed[2]
+            elements_typed.add((typed[1], frozenset(re.findall(r"\b(?:const|volatile)\b", text))))
         else:
             direct = re.fullmatch(r"(?:extern )?([^()]+?) ?\( ?\* ?(?:(?:const|volatile) )*" + word +
                                   r" ?" + dimension + r" ?\) ?\((.*)\)", text)
@@ -859,6 +926,7 @@ def indirect_signature(code, scope, name, original=None):
                                                declared_before(scalars, index))
                 typed = direct
             array = direct and direct[2]
+            elements_typed.add(None)
         if prototype is None:
             return f"the declaration of {name} is not a prototyped function pointer of one-word arguments"
         if array and typed[3] and not c_integer(typed[3]):
@@ -871,7 +939,8 @@ def indirect_signature(code, scope, name, original=None):
             len({entry[2] for entry in found} - {None, 0}) > 1:
         return f"the file-scope declarations of {name} disagree"
     returns, arity, elements = max(found, key=lambda entry: entry[2] or 0)
-    reason = call_uses(code, word, elements, arity, original)
+    element = next(iter(elements_typed)) if len(elements_typed) == 1 and elements is not None else None
+    reason = call_uses(code, word, elements, arity, original, element, bound)
     if reason:
         return reason.format(name=name)
     return returns, arity, elements
@@ -2020,7 +2089,11 @@ class Executor:
             count, trusted = 4, False        # BIOS calls take r0-r3 only
         elif isinstance(target, tuple) and target[0] == "via":
             count, trusted = self.indirect_arity(target[1], via, text), False
-            record.indirect = f"{global_symbol(target[1][2])} as {count} argument{'s' if count != 1 else ''}"
+            table = global_symbol(target[1][2])
+            locals_ = self.signatures.get((TABLE_LOCALS, table), ())
+            record.indirect = f"{table} as {count} argument{'s' if count != 1 else ''}" + \
+                (f", bound in the source to the local{'s' if len(locals_) != 1 else ''} " +
+                 ", ".join(f"`{local}`" for local in locals_) if locals_ else "")
         elif isinstance(target, str) and self.signatures.get(target, (None, None))[1] is not None:
             count, trusted = self.signatures[target][1], False
         else:
@@ -4250,7 +4323,11 @@ def _compare_compiles(real_assembly, stripped_assembly, preprocessed, symbol, de
                     pointer = global_symbol(word) if not isinstance(word, int) and word[0] != "code" else None
                     if pointer and ("via", pointer) not in signatures:
                         try:
-                            signatures[("via", pointer)] = indirect_signature(code, scope, pointer, preprocessed)
+                            bound = set()
+                            signatures[("via", pointer)] = indirect_signature(code, scope, pointer, preprocessed,
+                                                                              bound)
+                            if bound and isinstance(signatures[("via", pointer)], tuple):
+                                signatures[(TABLE_LOCALS, pointer)] = tuple(sorted(bound))
                         except SemanticError as error:
                             # kept as the reason, raised only if a call uses it
                             signatures[("via", pointer)] = str(error)
