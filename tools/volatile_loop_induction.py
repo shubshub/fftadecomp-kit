@@ -431,6 +431,12 @@ def effects(probe, pc, signatures, interfaces, returns):
                 return set(ALL_ARGUMENTS) | {vs.register(via[1])}, {"lr", "r12"}, False, True, \
                     clobbers, following, True
             target = operands[0]
+            helpers = vs.DOUBLE_HELPERS.get()
+            if helpers is not None and target in helpers.words:
+                # a pinned software-double helper (kit#616): exactly its argument words are read
+                # and only what its ROM code writes on every path is killed
+                _, _, reads, writes = helpers.interface(target)
+                return set(reads), {"lr", "r12"} | set(writes), False, True, clobbers, following, True
             if target in vs.RUNTIME_ARITY:
                 # a runtime helper may leave r2 and r3 alone, so it kills neither
                 named = {f"r{n}" for n in range(vs.RUNTIME_ARITY[target])}
@@ -757,6 +763,11 @@ class Context:
         if isinstance(target, str) and target in vs.RUNTIME_ARITY or \
                 isinstance(target, tuple) and target[0] == "swi":
             return frozenset()
+        helpers = vs.DOUBLE_HELPERS.get()
+        if isinstance(target, str) and helpers is not None and target in helpers.words:
+            if target not in self.returns:
+                self.returns[target] = popped_return_registers(helpers.rom, helpers.addresses[target])
+            return self.returns[target]
         found = re.fullmatch(r"func_([0-9A-F]{8})", target) if isinstance(target, str) else None
         rom = interfaces if isinstance(interfaces, vs.RomInterfaces) else \
             getattr(interfaces, "ordinary", None)
