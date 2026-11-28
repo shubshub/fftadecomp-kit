@@ -273,6 +273,20 @@ class Runner:
     def write_text(self, path, text):
         self.sh(f"printf %s {shlex.quote(text)} > {shlex.quote(path)}")
 
+    def write_binary(self, path, data):
+        """write `data` to `path` with no command line carrying it, so its size is not bounded by the
+        kernel's limit on one argument (write_text's printf passes the text as one, at most 128 KiB on
+        Linux): directly, or under WSL through the shell's standard input"""
+        if self.wsl:
+            here = "/mnt/c/" + "/".join(self.root[3:].split(os.sep))
+            r = subprocess.run(self.wsl + [f"{self.prefix}cd {here} && cat > {shlex.quote(path)}"], input=data,
+                               capture_output=True, timeout=self.timeout)
+            if r.returncode != 0:
+                raise RuntimeError((r.stderr or r.stdout or b"command failed").decode(errors="replace").strip())
+            return
+        with open(os.path.join(self.root, path), "wb") as handle:
+            handle.write(data)
+
     @contextmanager
     def workspace(self):
         path = self.sh('mkdir -p build && mktemp -d "$PWD/build/ffta_match_XXXXXXXX"').strip()
@@ -341,7 +355,7 @@ def compile_object(runner, workspace, args, root, address, source, thumb=True, r
         verify_dependencies(preprocessed, root, address)
     if rewrite is not None:
         preprocessed = rewrite(preprocessed)
-        runner.write_text(f"{workspace}/f.i", preprocessed)
+        runner.write_binary(f"{workspace}/f.i", preprocessed.encode("utf-8"))
     output = runner.sh(f"{environment}{args.cc} {args.flags} {temporary}/f.i -o {temporary}/f.s" +
                        (" 2>&1" if diagnostics is not None else ""))
     if diagnostics is not None:
@@ -682,10 +696,12 @@ def unit_compile_findings(runner, args, root, address, source, thumb, preprocess
 
 def unit_pedantic_output(runner, args, preprocessed):
     """the recorded unit compiled with -pedantic, in a workspace of its own: agbcc's output followed by its exit
-    status (not -fsyntax-only, which crashes agbcc on some units; a pedantic error exits 1 after the whole unit)"""
+    status (not -fsyntax-only, which crashes agbcc on some units; a pedantic error exits 1 after the whole unit).
+    The unit is written as the bytes cpp wrote, with no command line carrying it: a unit is mostly shared
+    headers, and one argument is bounded (write_binary)."""
     with runner.workspace() as workspace:
         temporary = shlex.quote(workspace)
-        runner.write_text(f"{workspace}/f.i", preprocessed)
+        runner.write_binary(f"{workspace}/f.i", preprocessed.encode("utf-8"))
         return runner.sh(f"export TMPDIR={temporary}; {args.cc} {args.flags} -pedantic {temporary}/f.i "
                          f"-o {temporary}/f.s 2>&1; echo \"agbcc exit $?\"")
 
