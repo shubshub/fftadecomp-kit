@@ -7785,7 +7785,8 @@ def main():
                     # A thunk beside the owner's own table: relinked only for the owner switch frame thunks
                     # schema, which this attempt must then reach (checked below); otherwise this refusal stands.
                     if not owner_thunks.link_retries(link_error, default_call_route(args, unit_context),
-                                                     switch_relocations, thunk_switch_selector):
+                                                     switch_relocations, thunk_switch_selector,
+                                                     function_relocations):
                         raise
                     frame_thunks_link = link_error
                     got, calls, data_relocations, readonly_binding = link(True)

@@ -137,21 +137,24 @@ class OutsideTheRetry(unittest.TestCase):
     def test_only_the_strict_default_links_exact_thunk_refusal_is_retried(self):
         error = ValueError(owner_thunks.LINK_EXCLUSION)
         words = {0: 4}
-        self.assertTrue(owner_thunks.link_retries(error, True, words, None))
+        self.assertTrue(owner_thunks.link_retries(error, True, words, None, {}))
         for name, arguments in (
-                ('another refusal', (ValueError(owner_thunks.LINK_EXCLUSION + '!'), True, words, None)),
-                ('another exception type', (RuntimeError(owner_thunks.LINK_EXCLUSION), True, words, None)),
-                ('not the default route', (error, False, words, None)),
-                ('a truthy default route', (error, 1, words, None)),
-                ('no own table', (error, True, {}, None)),
-                ('a switch-thunk selector', (error, True, words, 'switch-thunks-v1'))):
+                ('another refusal', (ValueError(owner_thunks.LINK_EXCLUSION + '!'), True, words, None, {})),
+                ('another exception type', (RuntimeError(owner_thunks.LINK_EXCLUSION), True, words, None, {})),
+                ('not the default route', (error, False, words, None, {})),
+                ('a truthy default route', (error, 1, words, None, {})),
+                ('no own table', (error, True, {}, None, {})),
+                ('a switch-thunk selector', (error, True, words, 'switch-thunks-v1', {})),
+                # The relinked link refuses a thunk beside a function literal too (link_admits): such an
+                # owner keeps the strict refusal's text.
+                ('a function literal', (error, True, words, None, {8: ('func_08000501', 0x08000501)}))):
             with self.subTest(case=name):
                 self.assertFalse(owner_thunks.link_retries(*arguments))
         with leaf.activated():
-            self.assertFalse(owner_thunks.link_retries(error, True, words, None))
+            self.assertFalse(owner_thunks.link_retries(error, True, words, None, {}))
         for policy in (owner_thunks.OUTSIDE_RETRY, owner_thunks.THUNKS):
             with self.subTest(policy=type(policy).__name__), patch.object(policy, 'enabled', False):
-                self.assertFalse(owner_thunks.link_retries(error, True, words, None))
+                self.assertFalse(owner_thunks.link_retries(error, True, words, None, {}))
 
 
 class FrameSchema(unittest.TestCase):
@@ -239,6 +242,19 @@ class FrameSchema(unittest.TestCase):
         self.assertTrue(proof.buffer_evidence())
         self.assertIsNotNone(owner_thunks.table_pointer(proof))
 
+    def test_inside_the_retry_the_frame_schema_takes_no_thunk(self):
+        # The retry's thunks follow its own rule; a no-buffer thunk owner there is not this schema's,
+        # with the opt-in or without it.
+        f, objects, literals = self.typed()
+        for frame_thunks in (False, True):
+            with self.subTest(frame_thunks=frame_thunks), leaf.activated(), \
+                    self.assertRaisesRegex(ValueError, EXCLUDES):
+                self.proved(f, objects, literals, frame_thunks=frame_thunks)
+        # The same owner without its thunk call keeps the frame schema inside the retry.
+        f, objects, literals = self.typed(case1='movs r0, #0')
+        with leaf.activated():
+            self.assertEqual(self.proved(f, objects, literals, frame_thunks=False)[2], FRAME)
+
     def test_without_the_opt_in_or_the_policy_prove_refuses_as_before(self):
         f, objects, literals = self.typed()
         with self.assertRaisesRegex(ValueError, ROOT_SWITCH):
@@ -276,6 +292,19 @@ def build_owner(root, source, callees):
     return root
 
 
+def build_literal_owner(root, source, callees):
+    """frame_tests.build_owner for an owner storing a function literal beside its table: the ROM image
+    comes from the function-literal selector's link, since the default link refuses the owner."""
+    real = match.link_calls
+
+    def with_literals(*args, **kwargs):
+        kwargs.setdefault('switch_function_literals', True)
+        return real(*args, **kwargs)
+
+    with patch.object(match, 'link_calls', with_literals):
+        return frame_tests.build_owner(root, source, callees)
+
+
 @unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
 class Native(unittest.TestCase):
     """match.py's default path on compiled owners: issuance, --check-report, replay, forgeries and kit main."""
@@ -295,6 +324,13 @@ class Native(unittest.TestCase):
                 raise AssertionError(f'{name}: the fixture lost its thunk call')
             root = build_owner(Path(cls.temporary.name) / name, source, callees)
             cls.runs[name] = (root, *data_calls.run(root))
+        # A thunk-free frame owner, built as test_owner_switch_frame builds it.
+        root = frame_tests.build_owner(Path(cls.temporary.name) / 'plain', frame_tests.FRAME_SWITCH,
+                                       [('func_08000400', 'bx lr')])
+        cls.runs['plain'] = (root, *data_calls.run(root))
+        root = build_literal_owner(Path(cls.temporary.name) / 'literal', frame_tests.LITERAL_SWITCH,
+                                   [('func_08000400', 'bx lr'), ('func_08000500', 'bx lr')])
+        cls.runs['literal'] = (root, *data_calls.run(root))
 
     @classmethod
     def tearDownClass(cls):
@@ -335,6 +371,18 @@ class Native(unittest.TestCase):
                 self.assertNotEqual(forged, report)
                 self.assertFalse(self.replays('frame', forged))
 
+    def test_a_thunk_free_report_claiming_the_thunks_schema_fails(self):
+        _, code, output, report = self.runs['plain']
+        self.assertEqual(code, 0, output)
+        self.assertEqual(data_calls.verification(report), FRAME)
+        self.assertTrue(self.replays('plain', report))
+        field = data_buffer.FRAME_FIELD
+        forged = report.replace(f'`{FRAME}`', f'`{THUNKS}`').replace(
+            field + data_buffer.SUMMARIES[FRAME], field + data_buffer.SUMMARIES[THUNKS])
+        self.assertNotEqual(forged, report)
+        self.assertEqual(data_calls.verification(forged), THUNKS)
+        self.assertFalse(self.replays('plain', forged))
+
     def test_kit_main_refuses_the_owner_and_its_report(self):
         _, _, _, report = self.runs['frame']
         with patch.object(owner_thunks.OUTSIDE_RETRY, 'enabled', False):
@@ -350,6 +398,15 @@ class Native(unittest.TestCase):
         self.assertIsNone(report)
         self.assertIn(f'compile failed:\n{LINK}; owner-switch frame thunks: ', output)
         self.assertIn('owner-switch data-buffer proof: ' + SCOPE, output)
+
+    def test_a_function_literal_owner_keeps_the_strict_refusal_unchanged(self):
+        # The strict link records the literal before it refuses the switch's targets, and the relinked
+        # link would refuse it again, so main does not relink: the refusal reads as kit main's.
+        _, code, output, report = self.runs['literal']
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn(f'compile failed:\n{LINK}\n', output)
+        self.assertNotIn('owner-switch frame thunks', output)
 
     def test_a_relinked_owner_that_reaches_no_thunk_schema_keeps_the_link_refusal(self):
         # Whatever else admits the relinked owner, only the frame thunks schema may: forced to the plain

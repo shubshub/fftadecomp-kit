@@ -118,8 +118,9 @@ def owner_switch_frame(proof, calls, function_relocations, instructions):
     The plain path's proof, bound to an owner switch whose walk completed (owner_switch_buffer_profile
     authenticated the table from the ROM bytes and the walk covered the complete owner graph), over an
     owner with a fixed frame and at least one call (the shape match.py retries), with no stack address in a
-    dead register at a call, no `_call_via_rN` thunk call, no function literal and no summarised division
-    runtime call.
+    dead register at a call, no function literal and no summarised division runtime call.  A `_call_via_rN`
+    thunk call stands only outside the division leaf retry, beside the owner switch's recorded call-via
+    provenance proof armed for its target (the owner switch frame thunks schema).
     """
     import match
     import function_thunk_profile as thunk
@@ -138,11 +139,13 @@ def owner_switch_frame(proof, calls, function_relocations, instructions):
         # evidence rule (signed_remainder_leaf_profile); this schema never stands in for it.
         raise ValueError("data-buffer evidence requires an inspected buffer call")
     # Every `_call_via_rN` entry, in any ROM mirror, lies in the reserved thunk range.  A thunk call stands
-    # only beside the owner switch's recorded call-via provenance proof, armed for its own target
-    # (owner_switch_thunk_profile): no register a thunk target can see may hold a code address of the owner.
+    # only outside the division leaf retry (whose thunks are its own rule's), beside the owner switch's
+    # recorded call-via provenance proof, armed for its own target (owner_switch_thunk_profile): no register
+    # a thunk target can see may hold a code address of the owner.
     import owner_switch_thunk_profile as owner_thunks
     thunks = [target for target in calls.values() if thunk.reserved(target)]
-    if function_relocations or thunks and (owner_thunks.table_pointer(proof) is None or
+    if function_relocations or thunks and (match.remainder_leaf.active() or
+                                           owner_thunks.table_pointer(proof) is None or
                                            not all(owner_thunks.armed(proof, target) for target in thunks)):
         raise ValueError("owner switch frame proof excludes call-via thunks and function literals")
     return True
