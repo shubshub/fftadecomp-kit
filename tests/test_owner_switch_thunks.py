@@ -1,0 +1,433 @@
+"""Canonical call-via thunks beside the division leaf retry's owner switch (owner_switch_thunk_profile).
+
+AssembledProvenanceTests walk assembled owners with owner_switch_buffer_profile.walk under the
+retry's plain stack-argument proof, so every hostile register flow can be written down directly.
+CompiledThunkSwitchTests compile natural C callers with the fixed agbcc (test_signed_remainder_leaf's
+fixture: the pinned runtimes and thunks from the approved ROM) and run match.py end to end.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tests"))
+import match
+import match_evidence as evidence
+import data_buffer_profile as data_buffer
+import function_thunk_profile as function_thunk
+import owner_switch_buffer_profile as owner_switch
+import owner_switch_thunk_profile as owner_thunks
+import signed_remainder_leaf_profile as leaf
+# Modules, not their classes: importing a TestCase class would make it run here again.
+import test_data_buffer_calls as data_calls
+import test_signed_remainder_leaf as base
+
+A, B, C = 0x08010000, 0x08010100, 0x08010200
+CALLEE = "movs r1, #5\nstrh r1, [r0, #2]\nmovs r0, #0\nbx lr"
+ROM_END = function_thunk.END
+THUNK_SETS = "".join(f".thumb_set via{register}, 0x{function_thunk.START + 4 * register | 1:08X}\n"
+                     for register in range(15))
+# A clean thunk call: the register comes from memory through the caller's own pointer (r4).
+CLEAN = "ldr r3, [r4]\nbl via3"
+
+
+def tools_present():
+    return data_calls.tools_present()
+
+
+@unittest.skipUnless(tools_present(), "fixed ARM tools required")
+class AssembledProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        self.temporary = tempfile.TemporaryDirectory(prefix="owner_switch_thunks_", dir=scratch)
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def fixture(self, *, case0="mov r0, sp\nbl callee", case1=CLEAN, case2="add r0, sp, #4\nbl callee",
+                prologue="push {r4, lr}\nsub sp, #8\nadds r4, r1, #0\n",
+                epilogue="add sp, #8\npop {r4}\npop {r1}\nbx r1\n", body=None):
+        """caller(index, out): test_owner_switch_buffers' three-entry guarded table, thunks indexed."""
+        caller = (prologue + "cmp r0, #2\nbhi default\n"
+                  "dispatch: lsls r0, r0, #2\nldr r1, pointer\nadds r0, r0, r1\nldr r0, [r0]\nmov pc, r0\n"
+                  ".balign 4, 0\npointer: .word table\ntable: .word case0, case1, case2\n"
+                  f"case0: {case0}\nb done\ncase1: {case1}\nb done\ncase2: {case2}\nb done\n"
+                  "default: movs r0, #0\ndone: " + epilogue)
+        if body is not None:
+            caller = body
+        assembly = self.root / "fixture.s"
+        assembly.write_text(".syntax unified\n.arch armv4t\n.thumb\n.text\n" + THUNK_SETS +
+                            ".global caller, caller_end, callee, callee_end, child, child_end\n"
+                            f"caller:\n{caller}\ncaller_end:\n.org 0x100\n"
+                            f"callee:\n{CALLEE}\ncallee_end:\n.org 0x200\n"
+                            "child:\nbx lr\nchild_end:\n")
+        for command in (
+                [match.DEFAULT_AS, "-mthumb-interwork", str(assembly), "-o", str(self.root / "f.o")],
+                [match.DEFAULT_LD, f"-Ttext=0x{A:08X}", "-e", "caller", str(self.root / "f.o"),
+                 "-o", str(self.root / "f.elf")],
+                [match.DEFAULT_OBJCOPY, "-O", "binary", "--only-section=.text", str(self.root / "f.elf"),
+                 str(self.root / "rom.bin")]):
+            subprocess.run(command, check=True, capture_output=True)
+        image = match.elf_image((self.root / "f.elf").read_bytes())
+        symbols = {symbol["name"]: symbol["value"] for symbol in image["symbols"]}
+        rows = [dict(rom=f"0x{symbols[name]:08X}", end=f"0x{symbols[name + '_end']:08X}", mode="thumb", instrs=0)
+                for name in ("caller", "callee", "child")]
+        rows += [dict(rom=f"0x{start:08X}", end=f"0x{start + 2:08X}", mode="thumb", instrs=1)
+                 for start in sorted(match.RUNTIME_HELPERS.values())]
+        binary = (self.root / "rom.bin").read_bytes()
+        rom = bytearray(ROM_END - match.ROM_BASE)
+        rom[A - match.ROM_BASE:A - match.ROM_BASE + len(binary)] = binary
+        for register in range(15):
+            struct.pack_into("<HH", rom, match.RUNTIME_HELPERS[f"_call_via_r{register}"] - match.ROM_BASE,
+                             0x4700 | register << 3, 0x46C0)
+        index = "".join(f"{int(row['rom'], 16):08X} {int(row['end'], 16):08X} "
+                        f"{int(row['end'], 16) - int(row['rom'], 16)} {row['instrs']} return\n" for row in rows).encode()
+        return dict(data=binary[:symbols["caller_end"] - A], rom=bytes(rom), mapping=json.dumps(rows).encode(),
+                    index=index, symbols=symbols)
+
+    def plain(self, f, proof_class=None):
+        return (proof_class or match.BufferCallProof)(
+            f["rom"], f["mapping"], stack_arguments=True, loop_replay=True, bios_wrappers=True,
+            copy_helper_index=f["index"], switch_callee_index=f["index"], dead_registers=True,
+            call_via_targets=True, forward_slots=True)
+
+    def linked(self, f):
+        import analyze
+        import owner_graph_profile as graph
+        refinement = analyze.refine_function(f["data"], A, json.loads(f["mapping"]), max_bytes=len(f["data"]),
+                                             max_instructions=len(f["data"]) // 2, rom_end=0x09000000,
+                                             same_owner_long_branches=True)
+        _, _, _, calls, words = graph.graph(f["data"], A, refinement)
+        return calls, words
+
+    def walk(self, f, active=True):
+        calls, words = self.linked(f)
+        if active:
+            with leaf.activated():
+                proof = self.plain(f)
+                owner_switch.walk(proof, f["data"], A, calls, words)
+        else:
+            proof = self.plain(f)
+            owner_switch.walk(proof, f["data"], A, calls, words)
+        return proof
+
+    def assertProvenanceRefused(self, message, **parts):
+        with self.assertRaisesRegex(ValueError, message):
+            self.walk(self.fixture(**parts))
+
+    # Admitted.
+
+    def test_a_thunk_through_a_loaded_register_is_admitted_and_recorded(self):
+        f = self.fixture()
+        proof = self.walk(f)
+        record = proof.owner_switch.evidence()
+        site = next(site for site, target in self.linked(f)[0].items() if target == function_thunk.START + 12)
+        self.assertEqual(record["thunks"], dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]]))
+        lines = proof.loop_replay_lines()
+        self.assertEqual(lines[1], f"{owner_thunks.LINE}: `{owner_thunks.SCHEMA}` call-via at 0x{site:08X} (r3): "
+                                   f"{owner_thunks.RULE}")
+        self.assertEqual(owner_thunks.table_pointer(proof), record["switch"]["literal"])
+
+    def test_clean_flows_are_admitted(self):
+        for name, case in (
+                ("overwritten before the call", "adds r3, r0, #0\nldr r3, [r4]\nbl via3"),
+                ("constant in an argument", "ldr r2, [r4]\nmovs r0, #1\nbl via2"),
+                ("a callee result with clean arguments",
+                 "movs r0, #0\nmovs r1, #0\nbl child\nadds r3, r0, #0\nbl via3"),
+                ("the stale case word compared only", "cmp r0, #0\nldr r3, [r4]\nbl via3")):
+            with self.subTest(name=name):
+                proof = self.walk(self.fixture(case1=case))
+                self.assertIn("thunks", proof.owner_switch.evidence())
+
+    def test_the_fingerprint_binds_the_thunk_record(self):
+        proof = self.walk(self.fixture())
+        before = proof.fingerprint()
+        proof.owner_switch.record["thunks"]["sites"][0][1] = 2
+        self.assertNotEqual(proof.fingerprint(), before)
+
+    def test_the_walk_is_repeatable(self):
+        f = self.fixture()
+        first, second = self.walk(f), self.walk(f)
+        self.assertEqual(first.fingerprint(), second.fingerprint())
+        self.assertEqual(first.loop_replay_lines(), second.loop_replay_lines())
+
+    # The provenance proof's refusals.
+
+    def test_a_dispatch_register_as_the_thunk_register_refuses(self):
+        for name, case in (("case word", "bl via0"), ("table base", "bl via1"),
+                           ("copy", "adds r3, r0, #0\nbl via3"), ("arithmetic", "adds r3, r1, #4\nbl via3"),
+                           ("high copy", "mov r12, r0\nmov r3, r12\nbl via3"),
+                           ("load through the table base", "ldr r3, [r1, #4]\nbl via3"),
+                           ("after a compare", "cmp r0, #4\nadds r2, r0, #0\nbl via2")):
+            with self.subTest(name=name):
+                self.assertProvenanceRefused("owner switch thunk register may hold a code address", case1=case)
+
+    def test_a_link_register_after_a_call_refuses(self):
+        self.assertProvenanceRefused("owner switch thunk register may hold a code address",
+                                     case1="movs r0, #0\nbl child\nmov r3, lr\nbl via3")
+
+    def test_a_callee_result_is_an_unknown_value(self):
+        # The ordinary-call premise, stated in the report line: child (`bx lr`) hands r0 back, and the
+        # walk takes a callee's results as unknown values, as T1/T2 trust a thunk through any callee
+        # result.  The owner's own flow stays closed: the callee-saved and LR cases refuse.
+        proof = self.walk(self.fixture(case1="bl child\nbl via0"))
+        self.assertIn("ordinary-call premise", proof.loop_replay_lines()[1])
+
+    def test_a_join_keeps_either_path(self):
+        self.assertProvenanceRefused("owner switch thunk register may hold a code address",
+                                     case1="cmp r4, #0\nbeq 1f\nadds r3, r0, #0\nb 2f\n1:\nldr r3, [r4]\n"
+                                           "2:\nbl via3")
+        self.assertProvenanceRefused("owner switch thunk register may hold a code address",
+                                     case1="cmp r4, #0\nbeq 1f\nldr r3, [r4]\nb 2f\n1:\nadds r3, r0, #0\n"
+                                           "2:\nbl via3")
+
+    def test_a_callee_saved_register_keeps_its_taint_across_calls(self):
+        f = self.fixture(prologue="push {r4, r5, lr}\nsub sp, #8\nadds r4, r1, #0\n",
+                         epilogue="add sp, #8\npop {r4, r5}\npop {r1}\nbx r1\n",
+                         case1="adds r5, r0, #0\nmovs r0, #0\nbl child\nadds r3, r5, #0\nbl via3")
+        with self.assertRaisesRegex(ValueError, "owner switch thunk register may hold a code address"):
+            self.walk(f)
+
+    def test_a_stored_code_address_refuses(self):
+        for name, case in (("word", "str r0, [r4]\nldr r3, [r4]\nbl via3"),
+                           ("halfword base", "strh r4, [r1]\n" + CLEAN),
+                           ("block", "adds r2, r4, #0\nstmia r2!, {r1}\n" + CLEAN)):
+            with self.subTest(name=name):
+                self.assertProvenanceRefused("owner switch thunk proof refuses a stored code address", case1=case)
+        # A store in a case with no thunk call is refused too: the proof covers the whole owner.
+        self.assertProvenanceRefused("owner switch thunk proof refuses a stored code address",
+                                     case0="str r1, [r4]", case1=CLEAN)
+
+    def test_a_second_table_pointer_reader_refuses(self):
+        # Thumb literal loads reach forward only: the second reader sits before the dispatch.
+        self.assertProvenanceRefused("owner switch table pointer has a reader other than its dispatch",
+                                     prologue="push {r4, lr}\nsub sp, #8\nadds r4, r1, #0\nldr r2, pointer\n",
+                                     case1="adds r3, r2, #0\nbl via3")
+
+    def test_the_analysis_core_refuses_bad_inputs(self):
+        f = self.fixture()
+        proof = self.walk(f)
+        instructions, edges = proof.owner_switch.graph
+        layout = proof.owner_switch.record["switch"]
+        site, register = proof.owner_switch.record["thunks"]["sites"][0]
+        for name, sites in (("wrong register", {site: 2}), ("not a call", {A: 3}), ("register 13", {site: 13})):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "exact owner graph and its thunk sites"):
+                owner_thunks.prove(f["data"], A, instructions, edges, layout, sites)
+        with self.assertRaisesRegex(ValueError, "exact owner graph"):
+            owner_thunks.prove(f["data"], A, instructions, {**edges, A + len(f["data"]): ()}, layout, {site: 3})
+        self.assertEqual(owner_thunks.prove(f["data"], A, instructions, edges, layout, {site: 3}),
+                         dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]]))
+
+    # Unarmed owners keep every refusal.
+
+    def test_outside_the_retry_the_walk_refuses_as_before(self):
+        with self.assertRaisesRegex(ValueError, "switch evidence excludes fixed frames and runtime call thunks"):
+            self.walk(self.fixture(), active=False)
+
+    def test_the_disabled_policy_refuses_as_before(self):
+        with patch.object(owner_thunks.THUNKS, "enabled", False), \
+                self.assertRaisesRegex(ValueError, "switch evidence excludes fixed frames and runtime call thunks"):
+            self.walk(self.fixture())
+
+    def test_a_noncanonical_thunk_refuses(self):
+        with self.assertRaisesRegex(ValueError, "canonical _call_via_r0.._call_via_r12"):
+            self.walk(self.fixture(case1="ldr r3, [r4]\nbl via13"))
+
+    def test_an_owner_without_thunks_has_no_record(self):
+        proof = self.walk(self.fixture(case1="movs r0, #1"))
+        self.assertNotIn("thunks", proof.owner_switch.evidence())
+        self.assertIsNone(proof.owner_switch.thunks)
+        self.assertIsNone(owner_thunks.table_pointer(proof))
+        self.assertEqual(len(proof.loop_replay_lines()), 1)
+
+    def test_only_an_armed_owner_admits_a_thunk(self):
+        f = self.fixture()
+        proof = self.walk(f)
+        target = function_thunk.START + 12
+        self.assertTrue(owner_thunks.armed(proof, target))
+        self.assertFalse(owner_thunks.armed(proof, function_thunk.START + 8))  # r2: not one of its sites
+        self.assertFalse(owner_thunks.armed(self.plain(f), target))
+        with patch.object(owner_thunks.THUNKS, "enabled", False):
+            self.assertFalse(owner_thunks.armed(proof, target))
+            self.assertIsNone(owner_thunks.table_pointer(proof))
+        # A record that differs from the proved one exempts nothing.
+        proof.owner_switch.record["thunks"] = dict(proof.owner_switch.record["thunks"], sites=[])
+        self.assertIsNone(owner_thunks.table_pointer(proof))
+
+    def test_the_link_admits_only_canonical_thunks_in_the_retry(self):
+        name, target = "_call_via_r3", function_thunk.START + 12
+        with leaf.activated():
+            self.assertTrue(owner_thunks.link_admits(name, target, {}, None, False))
+            for label, arguments in (("function literals", (name, target, {0: ("func_08000401", 0x08000401)},
+                                                            None, False)),
+                                     ("switch thunk selector", (name, target, {}, "switch-thunks-v1", False)),
+                                     ("function-thunk profile", (name, target, {}, None, True)),
+                                     ("wrong address", (name, target + 4, {}, None, False)),
+                                     ("r13", ("_call_via_r13", function_thunk.START + 52, {}, None, False))):
+                with self.subTest(label=label):
+                    self.assertFalse(owner_thunks.link_admits(*arguments))
+            with patch.object(owner_thunks.THUNKS, "enabled", False):
+                self.assertFalse(owner_thunks.link_admits(name, target, {}, None, False))
+        self.assertFalse(owner_thunks.link_admits(name, target, {}, None, False))
+
+    def test_the_own_span_check_exempts_only_the_proved_table_pointer(self):
+        f = self.fixture()
+        proof = self.walk(f)
+        instructions = list(proof.owner_switch.graph[0].values())
+        function_thunk.verify_own_span_literals(f["data"], A, instructions, owner_thunks.table_pointer(proof))
+        with self.assertRaisesRegex(ValueError, "thunk literals cannot name the caller's own bytes"):
+            function_thunk.verify_own_span_literals(f["data"], A, instructions, None)
+
+
+# A switch owner with a buffer call, typed data, a callback through a thunk and one division.
+SWITCH_THUNK = base.HEADER + """extern void func_08000400(u16 value, u16 *out);
+u32 func_08000200(u32 phase, int value, void (*hook)(int))
+{
+    u16 buffer[4];
+
+    switch (phase) {
+    case 0:
+        func_08000400(1, buffer);
+        return buffer[0] + %(division)s;
+    case 1:
+        data_02000000[0] = 5;
+        hook(value);
+        return 1;
+    case 2:
+        func_08000400(2, buffer);
+        return buffer[3];
+    case 3:
+        hook(2);
+        return 3;
+    case 4:
+        data_02000000[1] = 3;
+        return 2;
+    }
+    return 0;
+}
+"""
+DIVISIONS = (("__modsi3", "value % 7"), ("__divsi3", "value / 10"), ("__udivsi3", "(u32)value / 264"),
+             ("__umodsi3", "(u32)value % 40"))
+# The same owner with a function literal beside the table and the thunk.
+LITERAL = SWITCH_THUNK.replace("extern void func_08000400(u16 value, u16 *out);",
+                               "extern void func_08000400(u16 value, u16 *out);\n"
+                               "extern void func_08000500(int value);\nextern void (*data_02000010)(int);") \
+    .replace("        data_02000000[0] = 5;\n", "        data_02000000[0] = 5;\n        data_02000010 = func_08000500;\n")
+
+
+def thunk_lines(report):
+    return [line for line in report.splitlines() if line.startswith(owner_thunks.LINE)]
+
+
+@unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
+class CompiledThunkSwitchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.runtime = base.approved_rom()
+        if cls.runtime is None:
+            raise unittest.SkipTest("FFTA_ROM must reference the approved ROM")
+        scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        cls.temporary = tempfile.TemporaryDirectory(prefix="owner_switch_thunks_c_", dir=scratch)
+        cls.base = Path(cls.temporary.name)
+        cls.roots, cls.results = {}, {}
+        for name, division in DIVISIONS:
+            cls.roots[name] = cls.fixture(name, SWITCH_THUNK % dict(division=division))
+            cls.results[name] = base.run(cls.roots[name])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    @classmethod
+    def fixture(cls, name, source, callees=(("func_08000400", base.STORES),), objects=data_calls.OBJECTS):
+        return base.build(cls.base / name, source, list(callees), runtime=cls.runtime, objects=objects)
+
+    def replays(self, report, root):
+        with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+            return evidence.report_matches(report, root, base.A)
+
+    def test_each_runtime_beside_a_thunk_and_the_table_is_admitted(self):
+        for name, _ in DIVISIONS:
+            with self.subTest(runtime=name):
+                code, output, report = self.results[name]
+                self.assertEqual(code, 0, output)
+                self.assertIn("verdict MATCH - byte identical", output)
+                self.assertEqual(data_calls.verification(report), data_buffer.SCHEMA)
+                line, = thunk_lines(report)
+                self.assertRegex(line, r"^\* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` "
+                                       r"call-via at 0x0800[0-9A-F]{4} \(r\d+\), 0x0800[0-9A-F]{4} \(r\d+\): ")
+                self.assertTrue(any(name in row for row in report.splitlines()
+                                    if row.startswith(("* buffer division runtime", "* buffer signed remainder"))))
+                self.assertTrue(self.replays(report, self.roots[name]))
+
+    def test_check_report_reproduces_the_saved_report(self):
+        code, output, _ = base.run(self.roots["__modsi3"], "--check-report", "--no-write")
+        self.assertEqual(code, 0, output)
+        self.assertIn("report  identical to the saved docs/match/08000200.md", output)
+
+    def test_forged_thunk_lines_fail_replay(self):
+        _, _, report = self.results["__udivsi3"]
+        lines = report.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith(owner_thunks.LINE))
+        for change, edited in (
+                ("removed", lines[:at] + lines[at + 1:]),
+                ("register", lines[:at] + [re.sub(r"\(r(\d+)\)", lambda m: f"(r{int(m[1]) ^ 1})", lines[at], 1)] +
+                 lines[at + 1:]),
+                ("site", lines[:at] + [re.sub(r"0x0800([0-9A-F]{4}) \(", lambda m: f"0x0800{int(m[1], 16) + 2:04X} (",
+                                              lines[at], 1)] + lines[at + 1:]),
+                ("schema", lines[:at] + [lines[at].replace("provenance-v1", "provenance-v2")] + lines[at + 1:]),
+                ("duplicated", lines[:at + 1] + lines[at:])):
+            with self.subTest(change=change):
+                self.assertFalse(self.replays("\n".join(edited) + "\n", self.roots["__udivsi3"]))
+
+    def test_a_thunk_line_on_an_owner_without_thunks_fails_replay(self):
+        root = self.fixture("no_thunk", base.SWITCH % dict(remainder="value % 41"))
+        code, output, report = base.run(root)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(thunk_lines(report), [])
+        _, _, other = self.results["__modsi3"]
+        lines = report.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.startswith(owner_switch.LINE)) + 1
+        forged = lines[:at] + thunk_lines(other) + lines[at:]
+        self.assertFalse(self.replays("\n".join(forged) + "\n", root))
+
+    def test_the_disabled_policy_keeps_the_plain_refusal_and_fails_replay(self):
+        with patch.object(owner_thunks.THUNKS, "enabled", False):
+            code, output = base.cli(self.roots["__divsi3"])
+            self.assertIsInstance(code, str)
+            self.assertTrue(code.endswith(f"{leaf.DIVISION_RETRY}switch evidence excludes object, callback and "
+                                          "runtime-thunk bindings"), code)
+            _, _, report = self.results["__divsi3"]
+            self.assertFalse(self.replays(report, self.roots["__divsi3"]))
+
+    def test_without_a_division_runtime_the_owner_is_not_retried(self):
+        root = self.fixture("no_division", SWITCH_THUNK % dict(division="value"))
+        code, output, report = base.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn("switch evidence excludes object, callback and runtime-thunk bindings", output)
+        self.assertNotIn(leaf.DIVISION_RETRY, output)
+        self.assertNotIn(leaf.RETRY, output)
+
+    def test_a_function_literal_beside_the_table_and_thunk_still_refuses(self):
+        objects = dict(data_calls.OBJECTS, data_02000010="0x02000010")
+        root = self.fixture("literal", LITERAL % dict(division="value % 7"),
+                            callees=(("func_08000400", base.STORES), ("func_08000500", "bx lr")), objects=objects)
+        code, output, report = base.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertRegex(output, re.escape(leaf.RETRY) + ".*(switch evidence|function literals)")
+
+
+if __name__ == "__main__":
+    unittest.main()

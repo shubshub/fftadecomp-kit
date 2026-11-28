@@ -2834,6 +2834,63 @@ lines (`... __divsi3: divisor nonzero and not -1
 (nonzero-not-minus-one-divisor) ...`), so the `__modsi3`-only lines keep their
 two kinds. `signed_remainder_leaf_profile.SIGN.enabled = False` drops the kind.
 
+#### Call-via thunks beside the retry's owner switch
+
+Inside either retry, an owner whose host walk is the owner switch above may
+also call through agbcc's `_call_via_r0` .. `_call_via_r12` thunks
+(`owner_switch_thunk_profile`). Before this rule, the owner was refused three
+times over: the link's switch clause (`switch evidence excludes object,
+callback and runtime-thunk bindings`), the walk's root-switch check (`switch
+evidence excludes fixed frames and runtime call thunks`), and the own-span
+literal check, which counted the table pointer as a literal naming the owner's
+own code.
+
+A thunk call that passes no frame address is an ordinary call through an
+external value, as on the plain path (`call-via-exact-target-v1` resolves one
+that passes a frame address). The values that are certainly not functions are
+the owner's own code addresses. Without a switch the owner never builds one:
+no literal may name its own bytes, and the walk refuses every other read of PC.
+The owner switch adds two producers. One is the dispatch's registers after
+`mov pc` (the table base, the entry address and the case word), whose case uses
+the owner switch line leaves unchecked. The other is LR after a BL. Only a
+thunk turns either of them into a control transfer. So the owner switch arms a
+proof before its walk, the walk admits the armed thunk calls, and after the
+walk the proof runs over the authenticated owner graph. It tracks
+code-derived registers (r0-r12, lr):
+
+* every register the dispatch sequence writes is code-derived at each case
+  entry, and LR is code-derived after every BL;
+* an instruction that reads a code-derived register makes what it writes
+  code-derived. One that reads none clears what it writes;
+* a call clears r0-r3 and r12, and r4-r11 keep their state;
+* a join takes the union, iterated to a fixed point.
+
+It refuses:
+
+* a thunk call whose register may be code-derived (`owner switch thunk register
+  may hold a code address of the owner`);
+* any store, push or block store that reads a code-derived register as value,
+  base or index (`owner switch thunk proof refuses a stored code address`);
+* a table pointer with any PC load other than the dispatch's (`owner switch
+  table pointer has a reader other than its dispatch`).
+
+Only a recorded proof exempts the table pointer from the own-span literal
+check. The case words never are. The record is bound into the buffer
+fingerprint, and the proof states one line:
+
+```
+* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` call-via at 0x080BA9AA (r4), 0x080BAA12 (r4): no call-via register may hold a dispatch table register or a post-BL link register of the owner, tracked through the owner's registers, and the owner stores none; the table pointer is read only by the dispatch; callees (results unknown, memory unmodelled) are the ordinary-call premise
+```
+
+Premise, stated and not checked: a callee that receives a code-derived value
+in an argument register is an ordinary call (a stale table register is left
+there by any call with fewer arguments). Its results are unknown values and
+its memory effects are not modelled, as for every ordinary call. The
+call-via rules already rely on the same premise for a thunk through a callee's
+result. Function literals beside the table stay refused, and so does an owner
+outside the retry. `owner_switch_thunk_profile.THUNKS.enabled = False`
+restores all three refusals.
+
 ### Jump tables behind their dispatch's literal pool
 
 agbcc ends a jump-table dispatch with `mov pc, rN`, an unconditional transfer,
