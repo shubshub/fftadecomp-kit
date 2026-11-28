@@ -402,7 +402,11 @@ class OwnerSwitchRouteReachTests(unittest.TestCase):
                 self.assertTrue(replayed, route)
         found = x1.scan()
         sites = {site: sorted(routes) for site, routes in reached.items() if site in found}
-        self.assertIn("match.py:_check_arguments", sites)
+        # Each of the three routes ran under the profiler and reached the callee argument walk and the
+        # shared far-jump successor rule, so none of them is checked vacuously.
+        routes = ["far default off", "shared far default off", "two tables"]
+        for site in ("match.py:_check_arguments", "far_jump_profile.py:successors"):
+            self.assertEqual(sites.get(site), sorted(routes), site)
         self.assertEqual({site: routes for site, routes in sites.items()
                           if x1.SUCCESSOR_SITES.get(site) not in x1.DEFAULT_ROUTE_KINDS}, {})
 
