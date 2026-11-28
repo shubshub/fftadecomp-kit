@@ -284,7 +284,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         proof = self.walk(f)
         self.assertEqual(len(proof.owner_switch.evidence()["thunks"]["premises"]), 1)
         instructions, edges = proof.owner_switch.graph
-        layout = proof.owner_switch.record["switch"]
+        layout = [proof.owner_switch.record["switch"]]
         sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
         with self.assertRaisesRegex(ValueError, r"thunk register may hold a code address of the owner at 0x[0-9A-F]+ \(r3\)"):
             owner_thunks.prove(f["data"], A, instructions, edges, layout, sites,
@@ -337,7 +337,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         f = self.fixture()
         proof = self.walk(f)
         instructions, edges = proof.owner_switch.graph
-        layout = proof.owner_switch.record["switch"]
+        layout = [proof.owner_switch.record["switch"]]
         site, register = proof.owner_switch.record["thunks"]["sites"][0]
         for name, sites in (("wrong register", {site: 2}), ("not a call", {A: 3}), ("register 13", {site: 13})):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "exact owner graph and its thunk sites"):
@@ -347,7 +347,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         self.assertEqual(owner_thunks.prove(f["data"], A, instructions, edges, layout, {site: 3}),
                          dict(schema=owner_thunks.SCHEMA, sites=[[site, 3]], relying=[]))
         # A dispatch that is not the five-op sequence (one of its instructions missing from the graph).
-        gone = A + layout["dispatch"] + 4
+        gone = A + layout[0]["dispatch"] + 4
         short = {address: item for address, item in instructions.items() if address != gone}
         rerouted = {address: tuple(gone + 2 if successor == gone else successor for successor in successors)
                     for address, successors in edges.items() if address != gone}
@@ -362,7 +362,7 @@ class AssembledProvenanceTests(unittest.TestCase):
         f = self.fixture()
         proof = self.walk(f)
         instructions, edges = proof.owner_switch.graph
-        layout = proof.owner_switch.record["switch"]
+        layout = [proof.owner_switch.record["switch"]]
         sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
         site = next(address for address, item in instructions.items()
                     if item.mnemonic == "ldr" and item.op_str == "r3, [r4]")
@@ -385,11 +385,11 @@ class AssembledProvenanceTests(unittest.TestCase):
         f = self.fixture(case1="movs r0, #0\nmovs r1, #0\nbl via2")
         proof = self.walk(f)
         instructions, edges = proof.owner_switch.graph
-        layout = proof.owner_switch.record["switch"]
+        layout = [proof.owner_switch.record["switch"]]
         sites = {site: register for site, register in proof.owner_switch.record["thunks"]["sites"]}
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
-        word, transfer = A + layout["dispatch"] + 6, A + layout["dispatch"] + 8
+        word, transfer = A + layout[0]["dispatch"] + 6, A + layout[0]["dispatch"] + 8
         replaced = dict(instructions)
         replaced[word] = next(decoder.disasm(bytes.fromhex("0268"), word))
         replaced[transfer] = next(decoder.disasm(bytes.fromhex("9746"), transfer))
@@ -652,17 +652,18 @@ class CompiledThunkSwitchTests(unittest.TestCase):
         self.assertNotIn(leaf.RETRY, output)
         self.assertNotIn(leaf.DIVISION_RETRY, output)
 
-    def test_a_second_table_still_refuses(self):
+    def test_a_second_table_refuses_without_the_tables_policy(self):
+        # With owner_switch_buffer_profile.TABLES this owner is admitted (test_owner_switch_tables).
         source = (SWITCH_THUNK % dict(division="value % 7")).replace(
             "    return 0;\n}", "    switch (value) {\n    case 0: return 7;\n    case 1: hook(8, 0); return 9;\n"
             "    case 2: return 11;\n    case 3: data_02000000[2] = 1; return 12;\n    case 4: return 13;\n    }\n"
             "    return 0;\n}")
         root = self.fixture("two_tables", source)
-        code, output, report = base.run(root)
-        self.assertNotEqual(code, 0, output)
-        self.assertIsNone(report)
-        self.assertIn(leaf.RETRY, output)
-        self.assertRegex(output, "adjacent table|one guarded table|switch")
+        with patch.object(owner_switch.TABLES, "enabled", False):
+            code, output = base.cli(root)
+        self.assertIsInstance(code, str, output)
+        self.assertIn(leaf.RETRY, code)
+        self.assertIn("switch words must describe an adjacent table and forward local cases", code)
 
     def test_a_function_literal_beside_the_table_and_thunk_still_refuses(self):
         objects = dict(data_calls.OBJECTS, data_02000010="0x02000010")
