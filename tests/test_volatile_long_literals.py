@@ -113,6 +113,10 @@ class LongLiteralTests(unittest.TestCase):
                          ("pop\t{r4}", ".L7:", f"{directive}\t0x1234", "bx\tlr"),
                          ("mov\tr0, pc", ".L7:", f"{directive}\t0x1234", "bx\tlr"),
                          ("add\tr0, pc", ".L7:", f"{directive}\t0x1234", "bx\tlr"),
+                         # a call with a comment (agbcc -dp form), and a far-jump marker with more text,
+                         # are calls: only `@ far jump` itself marks agbcc's far jump
+                         ("bl\tfunc_0802A2C0\t@ 12 call_insn", ".L7:", f"{directive}\t0x1234", "bx\tlr"),
+                         ("bl\t.L8\t@ far jump x", ".L7:", f"{directive}\t0x1234", ".L8:", "bx\tlr"),
                          (".L7:", f"{directive}\t0x1234", "bx\tlr")):
                 with self.subTest(directive=directive, body=body):
                     self.refused(base.assembly(*body), "literal data in the executable path")
@@ -126,6 +130,16 @@ class LongLiteralTests(unittest.TestCase):
                                          "bx\tlr")
                     (_, _, pools), = semantics.parse_assembly(text)[0].values()
                     self.assertEqual(pools[".L7"], [0x1234])
+
+    def test_every_function_starts_where_execution_enters(self):
+        # The second function of a compile starts at its own entry, whatever the first one ended with.
+        first = base.assembly("bx\tlr")
+        for directive in (".word", ".long"):
+            with self.subTest(directive=directive):
+                second = base.assembly(".L7:", f"{directive}\t0x1234", "bx\tlr", name="func_08028D00")
+                self.refused(first + second, "literal data in the executable path")
+                pool = base.assembly("bx\tlr", ".L7:", f"{directive}\t0x1234", name="func_08028D00")
+                self.assertEqual(len(semantics.parse_assembly(first + pool)[0]), 2)
 
     def test_misaligned_or_partial_long_words(self):
         # A jump table of `.long` entries is the `.word` table: known aligned after `.align 2, 0`,
