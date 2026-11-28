@@ -52,6 +52,16 @@ The record names each followed call (site, callee, depth, its body hash and
 its killing writes) and each decided branch (site, condition, operands,
 edge), and the report line states them under `thumb-dead-stack-register-calls-v1`;
 a callee the entry proof admits keeps its version-1 record and line.
+
+The proof is also kept over an inspection that admits the call (`prefer`) when
+that inspection stated a premise (the boot-image, fresh-block or call-via
+rules, or a callee-saved premise of its own walk), returned the alias-free
+result and hands the owner no released callee frame address: the call then
+needs no premise.  The inspection's records are dropped and the callee-saved
+checker is rolled back to the state before it, except the released-scratch
+rule's ledgers, which a later call of an inner callee still reads (they only
+ever mark and refuse).  An inspection that is the proof's only buffer call so
+far is kept, so the choice never leaves a proof without one.
 """
 import hashlib
 from collections import namedtuple, defaultdict
@@ -408,6 +418,7 @@ class DeadStackRegisters:
         self.proof = proof
         self.entries = {}
         self.calls = {}
+        self.coverage = {}          # (callee, registers) -> its entry record, or None where it refuses
 
     # ledger ----------------------------------------------------------------
     def snapshot(self):
@@ -454,16 +465,27 @@ class DeadStackRegisters:
                 self.entries[key].update(schema=CALLS_SCHEMA, followed=followed, decided=decided)
         return self.entries[key]
 
-    # the refusal site ------------------------------------------------------
-    def call(self, address, arguments, incoming, protected, context, saved):
-        """After inspecting ``address`` refused: the record that makes it an alias-free call, or None."""
+    def covers(self, address, arguments, incoming, protected, context):
+        """The entry record when this proof covers the call: its stack addresses are all in R0-R3 and each
+        is written before any read (``entry``), and nothing else is handed over (no incoming or protected
+        words, no word or watched-register context, no resident-effect replay); else None."""
         if not arguments or set(arguments) - ARGUMENTS or incoming or protected or \
                 context.get('words') or context.get('watched') or self.proof.resident_effect_replay(address) or \
                 type(context.get('site')) is not int:
             return None
-        try:
-            entry = self.entry(address, arguments)
-        except ValueError:
+        key = (address, frozenset(arguments))
+        if key not in self.coverage:
+            try:
+                self.coverage[key] = self.entry(address, arguments)
+            except ValueError:
+                self.coverage[key] = None
+        return self.coverage[key]
+
+    # the refusal site ------------------------------------------------------
+    def call(self, address, arguments, incoming, protected, context, saved):
+        """After inspecting ``address`` refused: the record that makes it an alias-free call, or None."""
+        entry = self.covers(address, arguments, incoming, protected, context)
+        if entry is None:
             return None
         self.proof._restore_ledgers(saved)
         site = context['site']
@@ -472,6 +494,52 @@ class DeadStackRegisters:
                       entry=entry)
         self.calls[(site, address, tuple(sorted(arguments.items())))] = record
         return record
+
+    # the admission site ----------------------------------------------------
+    def begin(self, address, arguments, incoming, protected, context):
+        """Before inspecting a call this proof covers: the callee-saved checker and its state, which
+        ``prefer`` compares the inspection with and rolls back to; None for any other call."""
+        if self.covers(address, arguments, incoming, protected, context) is None:
+            return None
+        import callee_saved_watch
+        checker = callee_saved_watch.checker_for(self.proof)
+        return checker, checker._snapshot()
+
+    def prefer(self, address, arguments, incoming, protected, context, saved, begun, result):
+        """After inspecting ``address`` admitted it with ``result``: whether this proof replaces the
+        inspection, which then leaves no record.  It does when ``begun`` (the call is covered), the result
+        is the alias-free one (no returned alias, no word), so the walk goes on from the same state either
+        way, and the inspection stated a premise: one of the proof's own premise rules
+        (``_premised_since``) or a premise or boot-image call of the callee-saved checker.  It does not
+        when the inspection hands the owner a released callee frame address (released_scratch_profile:
+        a released register of the call, or a call that applied a marker), nor when the inspection is the
+        proof's only evidence of a buffer call so far (``buffer_evidence``), so the choice never turns
+        an admission into a refusal.  The proof ledgers are restored to ``saved`` but for the
+        released-scratch ones, and the checker is rolled back."""
+        if begun is None or result or getattr(result, 'words', ()):
+            return False
+        checker, state = begun
+        if not (self.proof._premised_since(saved) or checker.premises - state[0]['premises'] or
+                set(checker.image_calls or ()) - (state[3] or set())):
+            return False
+        import released_scratch_profile as released_scratch
+        key = released_scratch.call_key(self.proof, address, context.get('constants') or {}, context['site'])
+        if released_scratch.released(self.proof, key) or self.proof._released_calls_since(saved):
+            return False
+        # The released-scratch rule's ledgers stay as the inspection left them: a later call of an inner
+        # callee that is not walked reads its release there.  They only ever mark and refuse.
+        kept = released_scratch.ledgers(self.proof)
+        inspected = self.proof._snapshot_ledgers()
+        if self.call(address, arguments, incoming, protected, context, saved) is None:
+            return False
+        if not self.proof.buffer_evidence():
+            # The inspection is the proof's only buffer call so far: it is kept, so that dropping it
+            # cannot leave a proof that refuses for want of an inspected call.
+            self.proof._restore_ledgers(inspected)
+            return False
+        released_scratch.restore(self.proof, kept)
+        checker._rollback(state)
+        return True
 
     # evidence --------------------------------------------------------------
     def evidence(self):
