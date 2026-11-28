@@ -155,8 +155,14 @@ class SignedWideDivisionTests(unittest.TestCase):
     def test_status_recompiles_signed_division_from_its_saved_report(self):
         import status
         self.assertTrue((self.root/'src/08142280.c').is_file())
-        result = status.collect(str(self.root), verify=True, quiet=True)
-        self.assertFalse(any(problem.startswith('08142280:') for problem in result[4]), result[4])
+        root = report_fixtures.status_root(self, self.root, [A])
+        result = status.collect(str(root), verify=True, quiet=True)
+        # (functions, matched functions, bytes, matched bytes, problems, ...): this one function,
+        # recompiled from its saved report and accepted.  The only other problems are the library
+        # units', whose proving functions this root leaves out.
+        unproved = [f'library unit {unit.name}: proving function 0x{unit.proof:08X} is not verified'
+                    for unit in units.load(root)]
+        self.assertEqual((result[1], result[3], result[4]), (1, len(self.body), unproved), result[4])
 
     def test_source_table_and_original_caller_index_negatives(self):
         with tempfile.TemporaryDirectory(dir=self.root/'build') as temp:

@@ -60,6 +60,35 @@ def rom_holding(test, data, address):
     return rom_image(test, bytes(address - match.ROM_BASE) + bytes(data))
 
 
+def status_root(test, root, addresses):
+    """For the rest of `test`: a root holding only these functions' sources and saved reports, so
+    status.collect verifies just them (over a whole game tree it recompiles every matched function,
+    for hours).  Beside them it copies every header, which a saved report binds by path (the source
+    digest covers include/ and src/**/*.h, and the plausibility check follows a source's include
+    closure inside its root), and links the root's config, indexes and ROM."""
+    import os
+    import shutil
+    import tempfile
+    root = Path(root)
+    scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", root / "build"))
+    scratch.mkdir(parents=True, exist_ok=True)
+    directory = tempfile.TemporaryDirectory(prefix="status_root_", dir=scratch)
+    test.addCleanup(directory.cleanup)
+    stage = Path(directory.name)
+    for part in ("config", "symbols", "baserom.bin"):
+        (stage / part).symlink_to(root / part)
+    shutil.copytree(root / "include", stage / "include")
+    paths = [header.relative_to(root) for header in (root / "src").rglob("*.h")]
+    for address in addresses:
+        sources = sorted((root / "src").rglob(f"{address:08X}.c"))
+        test.assertEqual(len(sources), 1, f"one source for {address:08X} in {root}")
+        paths += [sources[0].relative_to(root), Path("docs/match") / f"{address:08X}.md"]
+    for path in paths:
+        (stage / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / path, stage / path)
+    return stage
+
+
 def premise_line_checked_elsewhere():
     """A patch under which report_matches passes a report to its schema replay without the standing
     frame premise check, for a synthetic report with no ROM bytes line whose schema replay is itself
