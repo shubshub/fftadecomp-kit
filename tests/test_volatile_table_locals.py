@@ -79,9 +79,12 @@ class BindingTests(unittest.TestCase):
         # one declarator only: the table followed by a comma is no binding
         self.refused(CONST, "const Callback *copy = g_cb, *other;\n    copy[0](0, 5);", "other than as a direct call")
         self.refused(CONST, "const Callback *other, *copy = g_cb;\n    copy[0](0, 5);", USED)
-        # the `R (*name[])(...)` declarator types no element for a local to point to
-        self.refused("extern void (*const g_cb[])(void *, u32);\n",
-                     "void (*const *copy)(void *, u32) = g_cb;\n    copy[0](0, 5);", "other than as a direct call")
+        # the `R (*name[])(...)` declarator types no element for a local to point to; its return type is no
+        # element type either
+        for declaration in ("void (*const *copy)(void *, u32)", "const void *copy", "void *copy"):
+            with self.subTest(declaration=declaration):
+                self.refused("extern void (*const g_cb[])(void *, u32);\n",
+                             f"{declaration} = g_cb;\n    copy[0](0, 5);", "other than as a direct call")
 
     def test_the_local_holds_the_table_and_nothing_else(self):
         for uses in ("copy = g_other;", "copy = &g_cb[1];", "copy++;", "copy += 1;", "f(copy);",
