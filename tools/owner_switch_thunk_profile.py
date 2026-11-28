@@ -55,6 +55,11 @@ kinds (kit #350's convention: a line only where a site relies on it).  The premi
 stated, not checked: the callee is an ordinary call, its results are unknown values, its memory
 effects are not modelled and it uses callee-saved registers only to save and restore them.
 
+Outside the retry (``OUTSIDE_RETRY``; ``enabled = False`` restores the retry-only rule) the same proof is
+armed for the default plain proof, one that summarises no runtime; no step of it depends on the retry,
+which only adds the summarised runtimes.  There only the owner switch frame schema takes it
+(``data_buffer_profile.OWNER_SWITCH_FRAME_THUNKS_SCHEMA``): a buffer-call owner refuses.
+
 Only then is the table pointer exempt from the own-span literal check (every other own-span
 literal, each case word included, still refuses; the proof itself checks no case-word load).
 The proof is recorded in the owner switch record (bound into the buffer fingerprint) and stated in
@@ -86,18 +91,46 @@ THUNKS = Policy()
 ENTRIES = frozenset(function_thunk.ALIASES.values())
 
 
+class OutsideRetry:
+    """The plain walk's owner switch outside the division leaf retry (no summarised runtime), which only the
+    owner switch frame schema takes (data_buffer_profile); False restores the retry-only rule.
+
+    Only an explicit opt-in reaches it: match.py's default link retried after its strict link's
+    LINK_EXCLUSION (link_retries), the data-buffer proof that retry drives, and that schema's replay.
+    Every other link and walk keeps the retry-only rule."""
+    enabled = True
+
+
+OUTSIDE_RETRY = OutsideRetry()
+# The strict link's refusal of a thunk beside the owner's table (match.call_bindings).
+LINK_EXCLUSION = 'switch evidence excludes object, callback and runtime-thunk bindings'
+
+
 def _leaf():
     import signed_remainder_leaf_profile as leaf
     return leaf
 
 
-def link_admits(name, target, function_relocations, switch_thunks, function_thunks):
-    """call_bindings' switch clause: a canonical thunk beside the owner's table, in the retry only.
+def link_admits(name, target, function_relocations, switch_thunks, function_thunks, frame_thunks=False):
+    """call_bindings' switch clause: a canonical thunk beside the owner's table, in the retry, or outside it
+    for the owner switch frame schema's walk when the link opts in (frame_thunks, OUTSIDE_RETRY).
 
     Function literals beside a switch, the switch-thunk selectors and the function-thunk profile
     keep their own rules."""
-    return THUNKS.enabled and _leaf().active() and not function_relocations and switch_thunks is None and \
+    return THUNKS.enabled and (_leaf().active() or frame_thunks is True and OUTSIDE_RETRY.enabled) and \
+        not function_relocations and switch_thunks is None and \
         not function_thunks and name in function_thunk.ALIASES and function_thunk.ALIASES[name] == target
+
+
+def link_retries(error, default_route, switch_relocations, switch_thunks):
+    """match.py's default link: whether its strict link's thunk refusal is retried with frame_thunks.
+
+    Only the default route's own-table link outside the retry, refused for exactly LINK_EXCLUSION; the
+    retried link's owner must then reach the owner switch frame thunks schema, or main reports this
+    refusal first."""
+    return THUNKS.enabled and OUTSIDE_RETRY.enabled and not _leaf().active() and default_route is True and \
+        bool(switch_relocations) and switch_thunks is None and type(error) is ValueError and \
+        str(error) == LINK_EXCLUSION
 
 
 def thunk_sites(calls):
@@ -112,15 +145,19 @@ def thunk_sites(calls):
     return sites
 
 
-def arm(owner, proof, calls):
+def arm(owner, proof, calls, frame_thunks=False):
     """Before the walk: bind the provenance proof to an owner switch that calls thunks.
 
-    Any other owner, proof or context leaves it unarmed, and the walk keeps its refusal."""
+    In the retry, its summarising proof; outside it, only when the walk opts in (frame_thunks, for the
+    owner switch frame schema) and the proof summarises no runtime.  Any other owner, proof or context
+    leaves it unarmed, and the walk keeps its refusal."""
     import call_via_target_profile as call_via
     match = call_via.kit_match(proof)
     leaf = _leaf()
-    if not THUNKS.enabled or not leaf.active() or type(proof) is not match.BufferCallProof or \
-            proof.owner_switch is not owner or not leaf.is_summaries(proof.runtime_summaries):
+    if not THUNKS.enabled or type(proof) is not match.BufferCallProof or proof.owner_switch is not owner:
+        return
+    if not (leaf.is_summaries(proof.runtime_summaries) if leaf.active() else
+            frame_thunks is True and OUTSIDE_RETRY.enabled and proof.runtime_summaries is None):
         return
     if not any(target in match.RUNTIME_HELPERS.values() for target in calls.values()):
         return
@@ -171,7 +208,8 @@ class Provenance:
         instructions, edges = self.owner.graph
         layout = self.owner.record['switch']
         summaries = self.proof.runtime_summaries
-        runtimes = frozenset(target for target in self.owner.key[2].values() if summaries.covers(target))
+        runtimes = frozenset(target for target in self.owner.key[2].values()
+                             if summaries is not None and summaries.covers(target))
         record = prove(data, address, instructions, edges, layout, self.sites, frozenset(self.inspected), runtimes)
         self.record = close(record, self.proof)
         self.owner.record['thunks'] = self.record

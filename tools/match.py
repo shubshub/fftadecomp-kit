@@ -1100,8 +1100,12 @@ def call_bindings(image, name, address, mapping, rom_size,
                    allow_double_data=False, signed_runtime_profile=None, unsigned_runtime_profile=None, thunk_pool_words=5, umod_r1_profile=None, multiple_switch_profile=None,
                    allow_self_call=False, switch_interposed_pool=False, unsigned_thunk_profile=None,
                    switch_function_literals=False, switch_thunks=None, function_literal_thunks=False,
-                   readonly_initializer=None):
+                   readonly_initializer=None, owner_switch_thunks=False):
     """Bind external Thumb calls and explicitly mapped absolute data words.
+
+    owner_switch_thunks, main's retried default link only (owner_switch_thunk_profile.link_retries) and
+    the owner switch frame thunks schema's replay, admits a canonical thunk beside the owner's own table
+    outside the division leaf retry; every other link keeps that refusal.
 
     function_literal_thunks (the default path only, call_via_target_profile T1) lets a caller
     with function literals and no switch keep its canonical `_call_via_rN` calls; the proofs
@@ -1607,7 +1611,8 @@ def call_bindings(image, name, address, mapping, rom_size,
                 allow_switch_data or double_bindings is not None and allow_double_data)) or
                 function_relocations and not switch_function_literals or
                 any(target in RUNTIME_HELPERS.values() and name not in composed_thunks and
-                    not owner_thunks.link_admits(name, target, function_relocations, switch_thunks, function_thunks)
+                    not owner_thunks.link_admits(name, target, function_relocations, switch_thunks, function_thunks,
+                                                 owner_switch_thunks)
                     for name, target in targets.items())):
             raise ValueError("switch evidence excludes object, callback and runtime-thunk bindings")
         data_names = {binding[0] for binding in data_relocations.values()}
@@ -1615,7 +1620,7 @@ def call_bindings(image, name, address, mapping, rom_size,
             if target_name not in data_names and target_name not in composed_thunks and not (
                     target_name in leaf_remainders.values()) and not (
                     owner_thunks.link_admits(target_name, targets[target_name], function_relocations, switch_thunks,
-                                             function_thunks)) and not (
+                                             function_thunks, owner_switch_thunks)) and not (
                     function_thunks and target_name in function_thunk.ALIASES) and not (
                     target_name == "__divsi3" and divsi3_bindings and division_switches.POLICY.enabled) and not (double_bindings is not None and
                     (software_double.call_target(target_name) is not None or target_name == "__modsi3")):
@@ -2039,7 +2044,7 @@ def link_calls(runner, workspace, args, original, address, mapping, rom_size,
                allow_double_data=False, signed_runtime_profile=None, unsigned_runtime_profile=None, thunk_pool_words=5, umod_r1_profile=None,
                allow_self_call=False, switch_interposed_pool=False, unsigned_thunk_profile=None,
                switch_function_literals=False, switch_thunks=None, function_literal_thunks=False,
-               readonly_initializer=None):
+               readonly_initializer=None, owner_switch_thunks=False):
     function_thunk.check_pool_opt_in(thunk_pool_words, function_thunks)
     if umod_r1_profile is not None:
         from umod_r1_thunk_profile import check_link_context
@@ -2078,7 +2083,8 @@ def link_calls(runner, workspace, args, original, address, mapping, rom_size,
                                                     switch_function_literals=switch_function_literals,
                                                     switch_thunks=switch_thunks,
                                                     function_literal_thunks=function_literal_thunks,
-                                                    readonly_initializer=readonly_initializer)
+                                                    readonly_initializer=readonly_initializer,
+                                                    owner_switch_thunks=owner_switch_thunks)
     data_names = {binding[0] for binding in data_relocations.values()}
     linked = link_typed_targets(runner, workspace, args, name, address, targets, data_names,
                                 readonly_initializer=readonly_initializer)
@@ -7156,7 +7162,7 @@ def render_report(*, addr, src_rel, schema, fingerprint, compiler, want, span, g
     if far_jumps:
         # X1: the root walk's far jumps (far_jump_profile), from its verified instructions.
         out.append(far_jump.report_line(far_jumps) + "\n")
-    owner_switch_frame = schema == data_buffer.OWNER_SWITCH_FRAME_SCHEMA
+    owner_switch_frame = schema in data_buffer.FRAME_SCHEMAS
     if buffer_proof is not None and (buffer_proof.buffer_evidence() or owner_switch_frame):
         # The owner switch frame schema states that no call took a local buffer (data_buffer_profile).
         summary = (data_buffer.NO_BUFFER_CALLS if owner_switch_frame else
@@ -7682,6 +7688,8 @@ def main():
                     timeout=software_double.REPLAY_TIMEOUT if double_profile or thunk_profile else None)
     original = None
     unit, unit_finding = UnitDiagnostics(addr), None
+    # The strict link's refusal when main relinked a thunk beside the owner's table (owner_switch_thunk_profile).
+    frame_thunks_link = None
     try:
         with runner.workspace() as workspace:
             object_data, text_data, original = compile_object(
@@ -7745,24 +7753,42 @@ def main():
                     raise ValueError("linked profile supports only Thumb callers")
                 if thunk_switch_selector:
                     function_thunk.namespace(runner.read_binary(f"{workspace}/f.i").decode("utf-8"))
-                got, calls, data_relocations = link_calls(runner, workspace, args, original,
-                                                          addr, mapping, len(rom), rom, data_mapping,
-                                                          function_relocations, switch_relocations,
-                                                          allow_switch_data=True,
-                                                          udivsi3_bindings=udivsi3_bindings,
-                                                          allow_preloaded_switch=True,
-                                                          modsi3_bindings=modsi3_bindings,
-                                                          divsi3_bindings=divsi3_bindings,
-                                                          umodsi3_bindings=umodsi3_bindings,
-                                                          ashldi3_bindings=ashldi3_bindings,
-                                                          ashldi3_index=empty_index,
-                                                          float_bindings=float_bindings, float_index=empty_index,
-                                                          allow_self_call=True,
-                                                          switch_interposed_pool=pool_switch_profile,
-                                                          switch_function_literals=function_switch_profile,
-                                                          switch_thunks=thunk_switch_selector,
-                                                          function_literal_thunks=default_call_route(args, unit_context),
-                                                          readonly_initializer=readonly_binding)
+                def link(owner_switch_thunks):
+                    # Each link fills the collections afresh: a refused strict link may have filled some, and
+                    # its read-only initialiser binding (an empty dict on the default route) is its own.
+                    for collection in (function_relocations, switch_relocations, udivsi3_bindings, modsi3_bindings,
+                                       divsi3_bindings, umodsi3_bindings, ashldi3_bindings, float_bindings):
+                        collection.clear()
+                    binding = None if readonly_binding is None else {}
+                    return (*link_calls(runner, workspace, args, original,
+                                      addr, mapping, len(rom), rom, data_mapping,
+                                      function_relocations, switch_relocations,
+                                      allow_switch_data=True,
+                                      udivsi3_bindings=udivsi3_bindings,
+                                      allow_preloaded_switch=True,
+                                      modsi3_bindings=modsi3_bindings,
+                                      divsi3_bindings=divsi3_bindings,
+                                      umodsi3_bindings=umodsi3_bindings,
+                                      ashldi3_bindings=ashldi3_bindings,
+                                      ashldi3_index=empty_index,
+                                      float_bindings=float_bindings, float_index=empty_index,
+                                      allow_self_call=True,
+                                      switch_interposed_pool=pool_switch_profile,
+                                      switch_function_literals=function_switch_profile,
+                                      switch_thunks=thunk_switch_selector,
+                                      function_literal_thunks=default_call_route(args, unit_context),
+                                      readonly_initializer=binding,
+                                      owner_switch_thunks=owner_switch_thunks), binding)
+                try:
+                    got, calls, data_relocations, readonly_binding = link(False)
+                except ValueError as link_error:
+                    # A thunk beside the owner's own table: relinked only for the owner switch frame thunks
+                    # schema, which this attempt must then reach (checked below); otherwise this refusal stands.
+                    if not owner_thunks.link_retries(link_error, default_call_route(args, unit_context),
+                                                     switch_relocations, thunk_switch_selector):
+                        raise
+                    frame_thunks_link = link_error
+                    got, calls, data_relocations, readonly_binding = link(True)
                 linked_profile = bool(calls)
                 self_sites = frozenset(site for site, target in calls.items() if target == addr)
             else:
@@ -8014,7 +8040,8 @@ def main():
                                 data_buffer.prove(got, addr, rom, mapping, data_mapping, calls, data_relocations,
                                                   index=inert_spin.index_snapshot(ROOT),
                                                   switch_relocations=switch_relocations,
-                                                  readonly_initializer=readonly_binding or None)
+                                                  readonly_initializer=readonly_binding or None,
+                                                  frame_thunks=frame_thunks_link is not None)
                         except ValueError as owner_error:
                             raise ValueError(f"{switch_error}; owner-switch data-buffer proof: "
                                              f"{owner_error}") from owner_error
@@ -8157,9 +8184,13 @@ def main():
                     got, addr, verified_instructions,
                     switch_evidence["switch"]["literal"] if thunk_switch_selector else
                     owner_thunks.table_pointer(buffer_proof))
+            # The retried link (owner_switch_thunk_profile.link_retries) admits nothing but this schema.
+            if frame_thunks_link is not None and data_buffer_schema != data_buffer.OWNER_SWITCH_FRAME_THUNKS_SCHEMA:
+                raise ValueError("the relinked thunk beside the owner's table requires the owner switch frame "
+                                 "thunks schema")
             # data_buffer.prove returns the owner switch frame schema only for the walk it admits without one.
             if buffer_proof.stack_arguments and not buffer_proof.buffer_evidence() and \
-                    data_buffer_schema != data_buffer.OWNER_SWITCH_FRAME_SCHEMA:
+                    data_buffer_schema not in data_buffer.FRAME_SCHEMAS:
                 raise ValueError("stack-buffer evidence requires an inspected buffer call")
             if buffer_proof.buffer_evidence() and data_relocations and data_buffer_evidence is None:
                 raise ValueError("buffer-call evidence does not support data relocations")
@@ -8183,6 +8214,9 @@ def main():
                 # Only the plain framed schemas state the premise (render_report, plain_report_fields).
                 raise ValueError(return_scratch_profile.ESCAPE)
     except Exception as e:                       # noqa: BLE001
+        if frame_thunks_link is not None:
+            # The relinked attempt refused: the strict link's refusal comes first, then why.
+            e = ValueError(f"{frame_thunks_link}; owner-switch frame thunks: {e}")
         if remainder_leaf.active():
             sys.exit(f"compile failed:\n{e}")
         routed = addressed_signed_runtime.COMPILER_THUNKS_POLICY
