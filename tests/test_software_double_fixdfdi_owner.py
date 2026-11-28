@@ -15,6 +15,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import report_fixtures
 import test_software_double_profile as fixture
 from test_unit_double_add_parts import OriginalCPU
 
@@ -73,8 +74,10 @@ class SignedWideConversionTests(unittest.TestCase):
         self.assertIn(profile.RUNTIME, report)
         opening, reading = self.patched_rom()
         with opening, reading:
-            self.assertTrue(profile.report_matches(report, self.root, BASE))
-            self.assertFalse(profile.report_matches(report.replace('"__fixdfdi"', '"__fixunsdfdi"'),
+            # the profile's own replay reads the report without the standing frame premise line
+            plain = report_fixtures.uncarried(report)
+            self.assertTrue(profile.report_matches(plain, self.root, BASE))
+            self.assertFalse(profile.report_matches(plain.replace('"__fixdfdi"', '"__fixunsdfdi"'),
                                                     self.root, BASE))
 
     def test_caller_aliases_symbols_addends_and_forged_links_are_refused(self):
@@ -223,6 +226,8 @@ class SignedWideConversionTests(unittest.TestCase):
         report = self.owner_report(OWNER)
         self.assertIn(f"{END-START}/{END-START} bytes", report)
         self.assertIn(profile.RUNTIME, report)
+        # the profile's own replay reads the report without the standing frame premise line
+        report = report_fixtures.uncarried(report)
         self.assertTrue(profile.report_matches(report, self.root, START))
         self.assertFalse(profile.report_matches(report.replace('"__negdf2"', '"__negdi2"'), self.root, START))
         runner = match.Runner(match.DEFAULT_CC, root=self.root, timeout=120)
