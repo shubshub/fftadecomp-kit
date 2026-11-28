@@ -786,6 +786,13 @@ class Checker:
         # iwram_image_profile: an exact odd value in the boot IWRAM image as a call-via destination,
         # (value, site) -> the routine's address or None (set by attach_image).
         self.image_target = None
+        # iwram_image_profile: True while ``call`` repeats a refused check with every call-via call
+        # into the boot IWRAM image walked over its bytes; the caches each mode fills are its own
+        # (``_image_mode``), and ``image_calls`` is the proof's ledger of the image calls these walks
+        # resolved (set by attach_image), rolled back with the premises when a check is repeated.
+        self.walk_images = False
+        self._other_caches = None
+        self.image_calls = None
         self.limits = {}
         self.leaves = {}
         self.heads = {}
@@ -887,7 +894,72 @@ class Checker:
         only) adds register values known at the call.  ``known``, when given, is the caller's
         register values at the call ({number: value}) and replaces ``known_at`` for this call
         only (call_via_target_profile passes its strict values).  Returns the copies
-        {R0-R3/R12: watched register} the callee hands back."""
+        {R0-R3/R12: watched register} the callee hands back.
+
+        With the boot IWRAM image (iwram_image_profile), the check first walks an image call only
+        where leaving it unresolved would refuse, and otherwise keeps the call premise.  A check
+        that refuses is repeated once from the state before it with every call-via call into the
+        image walked over the image's bytes (``walk_images``), with that mode's own caches: leaving
+        an image call unresolved forgets the frame words an escaped address may write, which can
+        refuse later code that walking the routine keeps exact, while walking can leave bytes of
+        unknown provenance that the premise does not.  Each mode is a complete check, so either
+        admission proves the call; if both refuse, the first refusal stands.  A check the first mode
+        admits is unchanged.  A top-level destination in the image keeps its call premise in both
+        modes: the first mode cannot refuse such a call, so it is never repeated."""
+        arguments = dict(caller=caller, site=site, known=known)
+        if self.image_target is None or self.walk_images:
+            return self._call(target, watched, constants, **arguments)
+        saved = self._ledgers()
+        try:
+            return self._call(target, watched, constants, **arguments)
+        except WatchRefusal as refusal:
+            first = refusal
+        self._restore(saved)
+        self._image_mode(True)
+        try:
+            return self._call(target, watched, constants, **arguments)
+        except WatchRefusal:
+            self._restore(saved)
+            raise first
+        finally:
+            self._image_mode(False)
+
+    # The caches whose entries depend on how image calls are treated: each mode keeps its own.
+    _MODE_CACHES = ("results", "continued", "isolated", "isolation_log", "probing", "assumed")
+
+    def _image_mode(self, walk):
+        """Enter (``walk``) or leave the mode that walks every image call, swapping in its caches."""
+        if walk == self.walk_images:
+            return
+        other = self._other_caches or {"results": {}, "continued": set(), "isolated": {}, "isolation_log": [],
+                                       "probing": {}, "assumed": set()}
+        self._other_caches = {name: getattr(self, name) for name in self._MODE_CACHES}
+        for name, value in other.items():
+            setattr(self, name, value)
+        self.walk_images = walk
+
+    def _ledgers(self):
+        """What a check adds that reports read, and its probe budget: restored when it is repeated."""
+        return (set(self.premises), set(self.mended), {key: set(value) for key, value in self.recursion.items()},
+                {key: set(value) for key, value in self.recursive.items()},
+                None if self.trace is None else len(self.trace), self.probe_work, dict(self.spans),
+                None if self.image_calls is None else set(self.image_calls))
+
+    def _restore(self, saved):
+        premises, mended, recursion, recursive, trace, work, spans, image_calls = saved
+        for ledger, values in ((self.premises, premises), (self.mended, mended), (self.recursion, recursion),
+                               (self.recursive, recursive), (self.spans, spans)):
+            ledger.clear()
+            ledger.update(values)
+        if trace is not None:
+            del self.trace[trace:]
+        self.probe_work = work
+        if image_calls is not None:
+            self.image_calls.clear()
+            self.image_calls.update(image_calls)
+
+    def _call(self, target, watched, constants=None, *, caller=None, site=None, known=None):
+        """``call`` in the current image mode."""
         watched = frozenset(watched)
         if not watched <= CALLEE_SAVED:
             raise ValueError("only R4-R11 are watched across a call")
@@ -1055,7 +1127,8 @@ class Checker:
         (followed through further thunks), else None: rN unknown, or code outside ROM.  With
         ``site``, a destination in the boot IWRAM image is that routine (``image_target``, which
         notes the call); only a call that would otherwise refuse asks for it (``call`` in the
-        walk), so an image call the walk admits unresolved keeps that treatment.  ``watched``
+        walk), so an image call the walk admits unresolved keeps that treatment, except in a
+        check repeated with every image call walked (``walk_images``, see ``call``).  ``watched``
         holds the registers whose values must not become a branch target."""
         seen = set()
         while target not in seen:
@@ -2209,7 +2282,8 @@ class Checker:
                 # A thunk may not branch to a dependent value or a frame address; a probed
                 # callee's input is checked where its summary is used.
                 guarded = frozenset(n for n in range(13) if taints(regs[n]) or fragment(regs[n]))
-                destination = self.resolve(target, constants, guarded) if mode != KNOWN else None
+                destination = self.resolve(target, constants, guarded, site=site if self.walk_images else None) \
+                    if mode != KNOWN else None
                 stacked = sorted(off - sp for off, word in memory.items() if taints(word))
                 # A frame address in the caller's frame may be a stack argument.
                 framed = [off for off, word in memory.items() if sp <= off < entry_sp and off not in pushed
@@ -3509,6 +3583,7 @@ def attach_image(checker, proof):
     if iwram_image.applies(proof):
         checker.image_span = iwram_image.watch_span(proof)
         checker.image_target = iwram_image.watch_target(proof)
+        checker.image_calls = proof.iwram_image_watch_calls
     return checker
 
 

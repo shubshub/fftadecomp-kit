@@ -398,8 +398,10 @@ def span(proof, address):
 def watch_target(proof):
     """The callee-saved walks' resolver hook (callee_saved_watch.Checker.resolve): an exact odd value
     inside the derived image, as a call-via destination at `site`, is that routine's address.  The
-    call is noted on the proof (never rolled back, as those walks' premises are not) and stated with
-    the buffer walks' own (`record`).  A mirror is folded, as by the resolver."""
+    call is noted on the proof (the buffer proof's ledgers never roll it back, as they do not roll back
+    those walks' premises; a callee-saved check repeated in its other image mode restores it with its
+    premises, Checker.call) and stated with the buffer walks' own (`record`).  A mirror is folded, as
+    by the resolver."""
     def lookup(value, site):
         address = name(proof, value)
         if address is None:
