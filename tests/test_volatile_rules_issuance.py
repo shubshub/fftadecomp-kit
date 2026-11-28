@@ -13,7 +13,8 @@ and the report must say MATCH and carry the rule's record:
   through match_evidence.report_matches (status.py --verify's owner pre-check);
 - R2: `bldcnt_lo |= 0xff`;
 - Z: a reviewed ordinary-RAM object (a tools copy with a test entry);
-- B: a branch-proven constant store (0809E8F8's case 4), issued, replayed and tampered.
+- B: a branch-proven constant store (0809E8F8's case 4), issued, replayed and tampered;
+- L: a call table bound to a local called only by index (08140310), issued, replayed and tampered.
 """
 import json
 import os
@@ -140,20 +141,21 @@ SPILL_OBJECTS = dict(OBJECTS, data_0200F3B0="0x0200F3B0", data_03003860="0x03003
                      data_06005000="0x06005000", g_callbacks_0836D4B8="0x02000300")
 
 
-def tree(root, source, callees=(("func_08000400", "bx lr"),), objects=OBJECTS, callee_base=None):
-    """calls.build() with the allowlisted header in place first (callees from callee_base, if given)"""
+def tree(root, source, callees=(("func_08000400", "bx lr"),), objects=OBJECTS, callee_base=None, large=False):
+    """calls.build() with the allowlisted header in place first (callees from callee_base, if given;
+    large places the _call_via_rN thunks)"""
     root = Path(root)
     if callee_base is not None:
         saved = calls.CALLEES
         calls.CALLEES = callee_base
         try:
-            return tree(root, source, callees, objects)
+            return tree(root, source, callees, objects, large=large)
         finally:
             calls.CALLEES = saved
     (root / "include").mkdir(parents=True, exist_ok=True)
     entry = plausible.volatile_allow_entries()[0]
     (root / entry["header"]).write_text(fixtures.HEADER.format(declaration=entry["declaration"].replace("; ", ";\n    ")))
-    return calls.build(root, PROLOGUE + source, list(callees), objects=objects)
+    return calls.build(root, PROLOGUE + source, list(callees), objects=objects, large=large)
 
 
 COPY80 = "named-data-buffer-compiler-copy80-binding-v1"
@@ -387,6 +389,23 @@ class IssuanceTests(unittest.TestCase):
         # the record is recomputed on replay: another constant in the saved text does not replay
         path = root / "docs/match/08000200.md"
         path.write_text(report.replace(" = 0x0 to " + SYMBOL, " = 0x1 to " + SYMBOL, 1))
+        self.assertFalse(replayed(self, root))
+
+    def test_l_table_bound_local(self):
+        # 08140310: `const BufferCopier08140310 *copy = data_0836D4BC; copy[0](...);`
+        root = tree(self.base / "l", "typedef void (*Copier)(void *destination, const void *source, u32 size);\n"
+                    "extern Copier const data_02000300[];\nextern unsigned char data_02000400[];\n"
+                    "void func_08000200(u32 fade)\n{\n    const Copier *copy = data_02000300;\n\n"
+                    "    " + SYMBOL + ".bldy_lo = fade;\n"
+                    "    copy[0](data_02000400, data_02000400 + 0x20, 0x20);\n}\n",
+                    objects=dict(OBJECTS, data_02000300="0x02000300", data_02000400="0x02000400"), large=True)
+        report = issued(self, root)
+        self.assertIn("indirect calls typed by declaration: data_02000300 as 3 arguments, bound in the source to "
+                      "the local `copy`", report)
+        self.assertTrue(replayed(self, root))
+        # the record is recomputed on replay: another local's name in the saved text does not replay
+        path = root / "docs/match/08000200.md"
+        path.write_text(report.replace("to the local `copy`", "to the local `kopy`", 1))
         self.assertFalse(replayed(self, root))
 
 
