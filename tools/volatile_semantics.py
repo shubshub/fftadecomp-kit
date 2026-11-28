@@ -138,7 +138,19 @@ symbolically along every path, and the check requires
    the load);
 5. no store to write back the value just loaded from the same member (an
    `ldrb`/`strb` or `ldrh`/`strh` self-assignment, `sym.x = sym.x` or
-   `sym.x |= 0`).
+   `sym.x |= 0`), except a store of a branch-proven constant
+   (branch_constants): on the edge of the `beq`/`bne` directly after
+   `cmp rN, #K` that implies rN == K, every register holding rN's value
+   holds K, so a store of one is a store of K.  agbcc's cse stores
+   `sym.x = 0;` from the register a `cmp rN, #0; beq` tested (0809E8F8).
+   "Holding rN's value" means joined to rN by register-to-register copies
+   only (`mov rD, rS`, `add rD, rS, #0`), each register leaving its class
+   on any write to it; a write ends a constant too.  The per-path explorer
+   has no joins, and relational loop induction, whose cuts and joins merge
+   states, has the rule off.  Only the exemption changes: every value the
+   executor computes stays symbolic, and the record lists each such store
+   with the `cmp` and branch that prove it.  A volatile `sym.x = sym.x` in
+   that arm reloads the member, and the reloaded register holds no constant.
 
 The real/stripped comparison cannot tell `(void)sym.x; *(sym.array + k) =
 v;` from `sym.x = v;`: they compile identically.  Provenance is therefore
@@ -1252,6 +1264,9 @@ class Record:
         self.conditional_interface = None
         self.local_fill_premise = None
         self.indirect = None
+        # branch_constants: (K, cmp record, branch record, taken) when the stored register is one the
+        # branch after `cmp rN, #K` proved equal to K on this path
+        self.branch_constant = None
         self.__dict__.update(fields)
 
 
@@ -1426,6 +1441,11 @@ def narrow_spill_reload(width, signed, address, stored_width, stored_address, st
 class Executor:
     """symbolic execution of one agbcc Thumb function along one path"""
 
+    # branch_constants: the per-path explorer has no joins, so a branch-proven constant lives until its
+    # register is written.  Relational loop induction (InductionExecutor) merges states at its cuts and
+    # joins and turns it off.
+    BRANCH_CONSTANTS = True
+
     def __init__(self, name, function, signatures, label, layout, interfaces=None):
         self.name, self.label = name, label
         self.instructions, self.labels, self.pools = function
@@ -1507,6 +1527,9 @@ class Executor:
         self.whole_results = set()
         self.load_captures = [] if _capture_load_provenance else None
         self.escaped, self.known, self.conditions = False, {}, []
+        # branch_constants: register -> (class token, value) for registers joined by copies, register ->
+        # ((K, cmp, branch, taken), value) for a branch-proven constant, and the `cmp rN, #K` just executed
+        self.copies, self.proven, self.compared, self.after_compare = {}, {}, None, None
         self.frame_base = None
         self.frame = self.frame_model.state() if self.frame_model is not None else None
         # the path relied on FRAME_READ_PREMISES (frame_read, escape, load)
@@ -2137,6 +2160,52 @@ class Executor:
         return add(self.regs[base], offset), reads
 
     def step(self, pc, mnemonic, operands, text):
+        """one instruction (execute), then the register copies and branch-proven constants it leaves
+        (branch_constants)"""
+        before, count = dict(self.regs), len(self.records)
+        self.after_compare, self.compared = self.compared, None
+        result = self.execute(pc, mnemonic, operands, text)
+        self.track_copies(before, self.records[count:])
+        return result
+
+    def holding(self, table, name):
+        """table's entry for register name while name still holds the value it had when the entry was made"""
+        entry = table.get(name)
+        return entry[0] if entry is not None and entry[1] is self.regs.get(name) else None
+
+    def track_copies(self, before, records):
+        """branch_constants: drop every register the instruction wrote from its copy class and its proven
+        constant, then join a register-to-register copy to its source's class (and constant)"""
+        written = set().union(*(record.writes for record in records)) | \
+            {name for name, value in self.regs.items() if before.get(name) is not value}
+        for name in written:
+            self.copies.pop(name, None)
+            self.proven.pop(name, None)
+        if len(records) != 1 or not self.BRANCH_CONSTANTS:
+            return
+        record = records[0]
+        general = {f"r{n}" for n in range(13)}
+        destination = next(iter(record.writes)) if len(record.writes) == 1 else None
+        if record.alu_operation == "mov" and len(record.alu_sources) == 1:
+            source = record.alu_sources[0][0]
+        elif record.alu_operation == "add" and len(record.alu_sources) == 2 and \
+                record.alu_sources[1] == (None, 0) and record.copy:
+            source = record.alu_sources[0][0]
+        else:
+            return
+        if destination not in general or source not in general or source == destination or \
+                self.regs[destination] != self.regs[source]:
+            return
+        token = self.holding(self.copies, source)
+        if token is None:
+            token = object()
+            self.copies[source] = (token, self.regs[source])
+        self.copies[destination] = (token, self.regs[destination])
+        fact = self.holding(self.proven, source)
+        if fact is not None:
+            self.proven[destination] = (fact, self.regs[destination])
+
+    def execute(self, pc, mnemonic, operands, text):
         record = Record(pc, text)
         flags = self.flags
         alu = ("mov", "add", "sub", "neg", "mvn", "and", "orr", "eor", "bic", "mul",
@@ -2232,6 +2301,14 @@ class Executor:
             self.flags_derived = bool(record.reads & self.derived)
             record.flags_written = True
             self.records.append(record)
+            compared = register(operands[0])
+            if self.BRANCH_CONSTANTS and mnemonic == "cmp" and compared in {f"r{n}" for n in range(13)} and \
+                    immediate(operands[1]) is not None:
+                # branch_constants: the registers holding rN's value here, through copies only
+                token = self.holding(self.copies, compared)
+                holders = {compared} | ({name for name in self.copies if self.holding(self.copies, name) is token}
+                                        if token is not None else set())
+                self.compared = (immediate(operands[1]), record, frozenset(holders))
             return None
         if mnemonic in ("ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "str", "strb", "strh"):
             if len(operands) != 2 or register(operands[0]) in (None, "pc"):
@@ -2272,6 +2349,7 @@ class Executor:
                     self.derived.discard(subject)
             else:
                 record.kind, record.reads, record.value_register = "store", reads | {subject}, subject
+                record.branch_constant = self.holding(self.proven, subject)
                 value = truncate(regs[subject], width * 8)
                 record.self_assignment = isinstance(value, tuple) and value[0] == "load" and \
                     value == self.current(width, address)
@@ -2335,7 +2413,13 @@ class Executor:
             record.kind = "branch"
             record.unconditional = mnemonic == "b"
             self.records.append(record)
-            if mnemonic == "b" or self.decide(mnemonic[1:], text):
+            taken = mnemonic == "b" or self.decide(mnemonic[1:], text)
+            if self.after_compare is not None and mnemonic in ("beq", "bne") and taken == (mnemonic == "beq"):
+                # branch_constants: the edge directly after `cmp rN, #K` that implies rN == K
+                constant, compare, holders = self.after_compare
+                for name in holders:
+                    self.proven[name] = ((constant, compare, record, taken), self.regs[name])
+            if taken:
                 return self.target(operands[0], text)
             return None
         if mnemonic == "bl" and pc in self.labels.far:
@@ -3047,6 +3131,11 @@ class SpillReloads(list):
     a tagged result part"""
 
 
+class BranchConstants(list):
+    """branch_constants: the stores of a register the branch after `cmp rN, #K` proved equal to K, a
+    tagged result part"""
+
+
 class WholeObjectArguments(list):
     """kit#375, rule U: the admitted whole-object arguments of a function, a tagged
     result part (record() lists it after the positional ones)"""
@@ -3562,6 +3651,7 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
     reloads = set()         # kit#165: dead loads whose window holds a spill reload
     tests = set()           # kit#375, rule R4: stored-value test re-reads
     copies = set()          # kit#375, rule T: the typed copies
+    constants = set()       # branch_constants: stores of a branch-proven constant
     operands = set()        # kit#165, R2: `|= ALL_ONES` operand reads a variant compile proves
     # kit#582: the word spills each compile reloads by their low bytes (narrow_spill_reload)
     narrowed = {"real": set(), "stripped": set()}
@@ -3585,11 +3675,22 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
                            f"{binding['selector']}; premise: the copy at {show(call.copy_destination)} is read "
                            "only by member, through this function's typed declaration (no other function, "
                            "and no pointer this function does not derive from its base, reads it)")
-        # 4. a store must not write back the value it read from the same byte
+        # 4. a store must not write back the value it read from the same byte, unless the
+        # branch just after `cmp rN, #K` proved its register equal to K on this path
+        # (branch_constants): then it stores the constant K, which is what the value is
         for record in records:
             if record.kind == "store" and pinned_width(record.address) and record.self_assignment:
-                raise SemanticError(f"{name}: {describe(record)} writes back the value it read "
-                                    f"from {where(record.address)} (a load/store self-assignment)")
+                if record.branch_constant is None:
+                    raise SemanticError(f"{name}: {describe(record)} writes back the value it read "
+                                        f"from {where(record.address)} (a load/store self-assignment)")
+                constant, compare, branch, taken = record.branch_constant
+
+                def said(record):
+                    return f"`{' '.join(record.text.split())}` (instruction {record.index + 1})"
+                constants.add(f"{said(record)} stores {record.value_register} = "
+                              f"{constant & ((1 << 8 * record.width) - 1):#x} to {where(record.address)}, "
+                              f"proved by {said(compare)} and the {'taken' if taken else 'untaken'} "
+                              f"{said(branch)}")
         # 2. classify every load of the object in the real compile
         counterparts, explained_stores = [], set()
         classified_dead_reads = set()
@@ -3815,7 +3916,8 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
         ((SpillReloads(sorted(reloads)),) if reloads else ()) + \
         ((StoredTestRereads(sorted(tests)),) if tests else ()) + \
         ((TypedCopies(sorted(copies)),) if copies else ()) + \
-        ((OperandReads(sorted(operands)),) if operands else ())
+        ((OperandReads(sorted(operands)),) if operands else ()) + \
+        ((BranchConstants(sorted(constants)),) if constants else ())
     if narrowed_perturbed is not None:
         narrowed["layout-perturbed"] = set(narrowed_perturbed)
     if any(narrowed.values()):
@@ -4209,9 +4311,10 @@ def record(symbol, results, perturbed=False):
         copies = next((part for part in extra if isinstance(part, TypedCopies)), [])
         operands = next((part for part in extra if isinstance(part, OperandReads)), [])
         narrowed = next((part for part in extra if isinstance(part, NarrowReloads)), [])
+        constants = next((part for part in extra if isinstance(part, BranchConstants)), [])
         extra = [part for part in extra if not isinstance(part, (WholeObjectArguments, SpillReloads,
                                                                  StoredTestRereads, TypedCopies, OperandReads,
-                                                                 NarrowReloads))]
+                                                                 NarrowReloads, BranchConstants))]
         unloaded, relied, updates, ordinary, conditional, indirect, premises = (extra + [[]] * 7)[:7]
         parts.append(f"`{name}` agrees on {paths} path{'s' if paths != 1 else ''}; "
                      f"read-modify-write loads at {list(n + 1 for n in read_modify_write)}, "
@@ -4243,7 +4346,8 @@ def record(symbol, results, perturbed=False):
                      (f", frame reads under premises: {'; '.join(premises)}" if premises else "") +
                      (f", {loops.describe()}" if loops else "") +
                      (f", BIOS calls by their GBATEK interfaces: {'; '.join(bios)} ({BIOS_NAME}, premise: "
-                      f"{BIOS_PREMISE})" if bios else ""))
+                      f"{BIOS_PREMISE})" if bios else "") +
+                     (f", branch-proven constant stores: {'; '.join(constants)}" if constants else ""))
     return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to the same "
             f"behaviour{', and a compile with the pinned bytes moved follows every pinned access' if perturbed else ''}; " +
             "; ".join(parts))

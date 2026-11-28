@@ -6901,7 +6901,28 @@ symbolically along every path, and the check requires:
   that the real compile drops (or the reverse), the object accesses differ
   and the source is refused: a false refusal;
 * no store to write back the value just loaded from the same member (an
-  `ldrb`/`strb` or `ldrh`/`strh` self-assignment).
+  `ldrb`/`strb` or `ldrh`/`strh` self-assignment). The one exception is a
+  store of a branch-proven constant. agbcc's cse stores the `0` of
+  `if (sym.x != 0) ...; else sym.x = 0;` from the register that
+  `cmp rN, #0; beq` tested (0809E8F8's `strb r2, [r4]`). On the edge of a
+  `beq` or `bne` directly after `cmp rN, #K` that implies rN == K (`beq`
+  taken, `bne` not taken), every register holding rN's value holds K, so a
+  store of one stores K. "Holding rN's value" means joined to rN by
+  register-to-register copies only (`mov rD, rS`, `add rD, rS, #0`); a
+  register leaves its class on any write to it, and a write ends its
+  constant. Equal values reached another way, flags from anything but
+  `cmp` with an immediate, any other condition, an instruction between the
+  `cmp` and the branch, and memory are not narrowed. The constant is a fact
+  of one path: the explorer runs each path from the entry, and relational
+  loop induction, whose cuts and joins merge states, has the rule off.
+  Only the refusal changes; every value stays symbolic, so a stripped
+  compile that stores the literal `0` instead still does not pair (a false
+  refusal). The report lists each such store under `branch-proven constant
+  stores`, with the `cmp` and the branch that prove it, and the replay
+  recomputes that list. A volatile `sym.x = sym.x;` or `sym.x |= 0;` in
+  that arm reloads the member, and the reloaded register holds no constant.
+  `t = sym.x; if (t == 0) sym.x = t;` compiles to the same code as
+  `sym.x = 0;` there and is admitted with it.
 
 **Provenance by layout perturbation.** The real and stripped compiles alone
 cannot tell `(void)sym.x; *(sym.unknown_02 + 0x3A) = a;` from `sym.x = a;`,
