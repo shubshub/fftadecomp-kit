@@ -135,6 +135,22 @@ class AssembledTablesTests(unittest.TestCase):
                 ValueError, "owner switch requires one guarded table without scalar words"):
             owner_switch.walk(self.plain(f), f["data"], A, calls, words)
 
+    def test_only_the_default_path_links_take_several_tables(self):
+        # selected_switch_layout and call_bindings stay strict by default (test_multiple_switch_owner_
+        # prerequisite pins that); main's link and the data-buffer replay's link opt in.
+        f = self.two()
+        _, words = self.linked(f)
+        with self.assertRaisesRegex(ValueError, "switch words must describe an adjacent table and forward local cases"):
+            match.selected_switch_layout(f["data"], A, words)
+        layout = match.selected_switch_layout(f["data"], A, words, owner_switch_tables=True)
+        self.assertEqual(layout["policy"], owner_switch.TABLES_NAME)
+        self.assertEqual([switch["bound"] for switch in layout["switches"]], [2, 1])
+        with patch.object(owner_switch.TABLES, "enabled", False), self.assertRaisesRegex(
+                ValueError, "switch words must describe an adjacent table and forward local cases"):
+            match.selected_switch_layout(f["data"], A, words, owner_switch_tables=True)
+        with self.assertRaisesRegex(ValueError, "opt-in must be Boolean"):
+            match.selected_switch_layout(f["data"], A, words, owner_switch_tables=1)
+
     def test_the_walk_is_repeatable(self):
         f = self.two()
         first = self.walk(f, active=False).owner_switch.evidence()

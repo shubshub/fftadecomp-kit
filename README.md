@@ -3009,8 +3009,12 @@ An owner switch may have up to eight guarded tables
 (`owner_switch_buffer_profile.TABLES`), on the plain proof and in the division
 leaf retry. Before this rule such an owner was refused at link time: the link
 read every local word as one table (`switch words must describe an adjacent
-table and forward local cases`). Now, when the single-table checks refuse, the
-link splits the words into tables. Each table is accepted exactly as a lone
+table and forward local cases`). Now, when the single-table checks refuse,
+main's own link and switch evidence (whatever selector the run names) and the
+data-buffer replay's link split the words into tables; `selected_switch_layout`
+and `call_bindings` stay strict unless a caller passes
+`owner_switch_tables=True`, and only those three callers pass it. Each table is
+accepted exactly as a lone
 table would be, and the split must be unique (a table's guard bytes fix its
 word count). The buffer-free switch walks refuse that descriptor (`invalid
 switch descriptor`); only the owner switch takes it, re-derived from the ROM.
