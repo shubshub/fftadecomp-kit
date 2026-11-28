@@ -145,8 +145,8 @@ def require(condition, message):
 
 
 # agbcc's far jumps beside the owner switch: the kit's X1 rule (far_jump_profile) on the owner's own walk.
-FAR_JUMPS_RULE = ('far jumps ({schema}) at {count} sites: each the canonical pair to an instruction of the owner '
-                  'graph that is no symbol start, walked by X1')
+FAR_JUMPS_RULE = ('far jumps ({schema}): {count}, each the canonical pair to an instruction of the owner graph '
+                  'that is no symbol start, walked by X1')
 
 
 class FarJumps:
