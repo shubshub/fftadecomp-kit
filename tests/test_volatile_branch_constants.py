@@ -139,6 +139,17 @@ class BranchConstantTests(unittest.TestCase):
                                  "strb\tr2, [r4]", "bx\tlr")
         self.refused(real)
 
+    def test_a_fact_is_held_only_while_its_register_keeps_the_value(self):
+        # every write inside an instruction ends a fact (track_copies); a register replaced outside one, as a
+        # cut or join of a subclass would, ends it too, because each fact is checked against its value
+        executor = semantics.Executor("func_08028C34", ([], {}, {}), {}, "real", (SYMBOL, 0x3E, {}))
+        executor.regs = {"r2": ("load", 1, ("sym", SYMBOL))}
+        executor.proven = {"r2": ("fact", executor.regs["r2"])}
+        self.assertEqual(executor.holding(executor.proven, "r2"), "fact")
+        executor.regs["r2"] = ("load", 1, ("sym", SYMBOL))
+        self.assertIsNone(executor.holding(executor.proven, "r2"))
+        self.assertIsNone(executor.holding(executor.proven, "r3"))
+
     def test_the_values_stay_symbolic(self):
         # the stripped compile storing the literal 0 does not pair with the real store of r2: the rule
         # lifts only the self-assignment refusal (a false refusal, kept on purpose)
