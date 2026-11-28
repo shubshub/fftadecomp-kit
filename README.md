@@ -2847,49 +2847,65 @@ own code.
 
 A thunk call that passes no frame address is an ordinary call through an
 external value, as on the plain path (`call-via-exact-target-v1` resolves one
-that passes a frame address). The values that are certainly not functions are
-the owner's own code addresses. Without a switch the owner never builds one:
-no literal may name its own bytes, and the walk refuses every other read of PC.
-The owner switch adds two producers. One is the dispatch's registers after
-`mov pc` (the table base, the entry address and the case word), whose case uses
-the owner switch line leaves unchecked. The other is LR after a BL. Only a
-thunk turns either of them into a control transfer. So the owner switch arms a
-proof before its walk, the walk admits the armed thunk calls, and after the
-walk the proof runs over the authenticated owner graph. It tracks
-code-derived registers (r0-r12, lr):
+that passes a frame address). Among the values that are certainly not functions
+are the owner's own code addresses. The owner switch adds one producer of them
+that the plain path cannot have: the dispatch's registers after `mov pc` (the
+table base and the case address), whose case uses the owner switch line leaves
+unchecked. Other producers are not special to the switch, and the plain path
+already admits a thunk through them under the call-via premise: LR after a BL,
+the entry or saved LR, an own address built from immediates, and a callee that
+stores or returns its LR. So the owner switch arms a proof before its walk. The
+walk admits the armed thunk calls and records every call it inspects. After the
+walk, the proof runs over the authenticated owner graph. It tracks
+code-derived registers (r0-r12, lr), each with its kinds:
 
 * every register the dispatch sequence writes is code-derived at each case
-  entry, and LR is code-derived after every BL;
+  entry (`table base` for the pointer load, `case address` for the case
+  word), and LR is code-derived after every BL (`link register`);
 * an instruction that reads a code-derived register makes what it writes
-  code-derived. One that reads none clears what it writes;
-* a call clears r0-r3 and r12, and r4-r11 keep their state;
+  code-derived, with the kinds it read. One that reads none clears what it
+  writes;
+* a call clears r0-r3 and r12, and r4-r11 keep their state. A summarised
+  division runtime's results keep its operands' kinds;
 * a join takes the union, iterated to a fixed point.
 
 It refuses:
 
 * a thunk call whose register may be code-derived (`owner switch thunk register
-  may hold a code address of the owner`);
+  may hold a code address of the owner`), or that hands a code-derived r0-r3 or
+  r12 to its unknown target (`owner switch thunk call hands a code-derived ...
+  to its target`);
+* a code-derived r0-r3 or r12 at a call the walk inspected, since the walk
+  models that callee's memory (`owner switch thunk proof refuses a code-derived
+  ... at the inspected call`);
 * any store, push or block store that reads a code-derived register as value,
   base or index (`owner switch thunk proof refuses a stored code address`);
+* any PC read other than a literal load, `adr` included;
 * a table pointer with any PC load other than the dispatch's (`owner switch
   table pointer has a reader other than its dispatch`).
 
+Any other call that receives a code-derived r0-r3 or r12 relies on the
+ordinary-call premise unless the kit's dead-register proof closes it. That
+proof is `dead_register.prove` from the callee's entry, then
+`dead_register.through_calls`, and it shows that every path writes each such
+register before reading it. A closed site is named in the rule line. Each
+remaining site gets its own premise line, with the call, the callee and each
+register's kinds. The premise is stated, not checked: the callee is an ordinary
+call, its results are unknown values and its memory effects are not modelled.
+
 Only a recorded proof exempts the table pointer from the own-span literal
 check. The case words never are. The record is bound into the buffer
-fingerprint, and the proof states one line:
+fingerprint. For 080BA8E4, whose first call receives the case address and the
+table base, the lines read:
 
 ```
-* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` call-via at 0x080BA9AA (r4), 0x080BAA12 (r4): no call-via register may hold a dispatch table register or a post-BL link register of the owner, tracked through the owner's registers, and the owner stores none; the table pointer is read only by the dispatch; callees (results unknown, memory unmodelled) are the ordinary-call premise
+* buffer owner switch thunks: `owner-switch-call-via-provenance-v1` call-via at 0x080BA9AA (r4), 0x080BAA12 (r4): no call-via register, and no argument register of a thunk call or of an inspected call, may hold a dispatch table register or a post-BL link register of the owner, tracked through the owner's registers, and the owner stores none; the table pointer is read only by the dispatch; code-derived arguments proved dead in the callee at 0x080BAAF4 (0x08141520 r1, entry), 0x080BAB32 (0x08091AC8 r1, through calls), 0x080BAB40 (0x08091BB0 r1, entry)
+* buffer owner switch thunks premise: call at 0x080BA940 to 0x08096F7C receives r0 (case address), r1 (table base): an ordinary call: its results are unknown values and its memory effects are not modelled (premise, not checked)
 ```
 
-Premise, stated and not checked: a callee that receives a code-derived value
-in an argument register is an ordinary call (a stale table register is left
-there by any call with fewer arguments). Its results are unknown values and
-its memory effects are not modelled, as for every ordinary call. The
-call-via rules already rely on the same premise for a thunk through a callee's
-result. Function literals beside the table stay refused, and so does an owner
-outside the retry. `owner_switch_thunk_profile.THUNKS.enabled = False`
-restores all three refusals.
+Function literals beside the table stay refused, and so does an owner outside
+the retry. `owner_switch_thunk_profile.THUNKS.enabled = False` restores all
+three refusals.
 
 ### Jump tables behind their dispatch's literal pool
 

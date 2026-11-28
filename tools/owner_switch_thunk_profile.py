@@ -11,51 +11,66 @@ own-span literal check, which counts the owner's table pointer as a literal nami
 The refusal guards one thing.  The walk treats a thunk call that passes no frame address as an
 ordinary call through an external value, exactly as the plain and function-literal walks do
 (call_via_target_profile T1/T2): the call premise is that the register names an ABI function.
-The values that certainly do not are addresses of the owner's own code, and without a switch the
-owner never builds one (no literal may name its own bytes; the walk refuses every other read of
-PC).  An owner switch adds two producers: the dispatch's registers after ``mov pc`` (the table
-base, the entry address and the case word; the owner switch's own report line states that case
-uses of them are unchecked) and LR after a BL, which holds that BL's return address in the owner.
-Only a thunk call turns either into a control transfer.
+Among the values that certainly do not are addresses of the owner's own code.  The owner switch
+adds one producer of them that the plain path cannot have: the dispatch's registers after
+``mov pc`` (the table base and the case address; the owner switch's own report line states that
+case uses of them are unchecked).  Other producers are not special to the switch, and the plain
+path already admits a thunk through them under T1/T2's premise: LR after a BL, the entry or saved
+LR, an own address built from immediates, a callee that stores or returns its LR.  This rule
+tracks the dispatch registers and LR after the owner's BLs; the rest stay that premise.
 
 In the retry only (``THUNKS``; ``enabled = False`` restores all three refusals), an owner
 switch whose calls include canonical thunks (``function_thunk_profile.ALIASES``, ``bx rN;
-mov r8, r8`` checked at binding) is armed before the walk, admits those thunk calls in its walk,
-and after the walk proves over the authenticated owner graph (the graph the walk must equal):
+mov r8, r8`` checked at binding) is armed before the walk, admits those thunk calls in its walk
+(recording every call the walk hands to the buffer proof, i.e. inspects), and after the walk
+proves over the authenticated owner graph (the graph the walk must equal):
 
-* code-derived registers (r0-r12, lr): every register the dispatch sequence writes is
-  code-derived at every case entry, and LR is code-derived after every BL (external, thunk,
-  runtime or the owner's same-owner far default);
+* code-derived registers (r0-r12, lr), each with its kinds: every register the dispatch
+  sequence writes at every case entry (``table base`` for the pointer load, ``case address`` for
+  the case word), and LR after every BL (``link register``: external, thunk, runtime or the
+  owner's same-owner far default);
 * an instruction that reads a code-derived register makes every register it writes
-  code-derived, one that reads none clears what it writes; a call clears r0-r3 and r12 (its
-  results are unknown values, as every walk models an ordinary call) and r4-r11 keep their state;
+  code-derived with the kinds it read, one that reads none clears what it writes; a call clears
+  r0-r3 and r12 (its results are unknown values, as every walk models an ordinary call) and r4-r11
+  keep their state;
 * joins take the union, to the fixed point over the closed graph;
-* a ``bl _call_via_rN`` whose rN may be code-derived refuses; so does any store, push or block
-  store that reads a code-derived register (as value, base or index), so no code address the
-  owner built can come back through memory it wrote; and any PC read other than a PC-relative
-  literal load (the walk refuses those first);
+* a ``bl _call_via_rN`` refuses when rN, or any of r0-r3 and r12 that the unknown target
+  receives, may be code-derived;
+* a call the walk inspected (it receives a frame address, so the walk models the callee's memory
+  and a stored code address could come back through the frame) refuses when any of r0-r3 and r12
+  may be code-derived;
+* any store, push or block store that reads a code-derived register (as value, base or index)
+  refuses, so no code address the owner built can come back through memory it wrote; so does any
+  PC read other than a PC-relative literal load, ``adr`` included (the walk refuses those first);
 * the table pointer word is read only by the dispatch's own load.
 
-Only then is the table pointer exempt from the own-span literal check (every other own-span
-literal, each case word included, still refuses).  The proof is recorded in the owner switch
-record (bound into the buffer fingerprint) and stated in one report line; the data-buffer replay
-reruns the walk and recomputes it.
+Any other call that receives a code-derived r0-r3 or r12 relies on the ordinary-call premise,
+unless the kit's dead-register proof closes it: ``dead_register.prove`` from the callee's entry,
+then ``dead_register.through_calls``, shows that every path writes each such register before
+reading it.  A closed site is recorded and named in the report line; every remaining site gets
+its own premise line naming the call, the callee and each register with its kinds (kit #350's
+convention: a line only where a site relies on it).  The premise there is stated, not checked:
+the callee is an ordinary call, its results are unknown values and its memory effects are not
+modelled.
 
-Premise, stated and not closed: what a callee does with a code-derived value left in an argument
-register (a stale table register at a call with fewer arguments) is the ordinary-call premise every
-walk already relies on: a callee that receives no frame address is not walked, its results are
-unknown values and its memory effects are not modelled.  T1/T2 rely on the same premise today for a
-thunk through a callee's result (``r = f(); r()``), and the owner switch for its unchecked table
-registers.  What this rule closes is the owner's own flow: no instruction of the owner moves a code
-address it built into a thunk register or into memory.
+Only then is the table pointer exempt from the own-span literal check (every other own-span
+literal, each case word included, still refuses; the proof itself checks no case-word load).
+The proof is recorded in the owner switch record (bound into the buffer fingerprint) and stated in
+its report lines; the data-buffer replay reruns the walk and recomputes it.
 """
 import function_thunk_profile as function_thunk
 
 SCHEMA = 'owner-switch-call-via-provenance-v1'
 LINE = '* buffer owner switch thunks'
-RULE = ('no call-via register may hold a dispatch table register or a post-BL link register of the owner, '
-        'tracked through the owner\'s registers, and the owner stores none; the table pointer is read only by '
-        'the dispatch; callees (results unknown, memory unmodelled) are the ordinary-call premise')
+RULE = ('no call-via register, and no argument register of a thunk call or of an inspected call, may hold a '
+        'dispatch table register or a post-BL link register of the owner, tracked through the owner\'s '
+        'registers, and the owner stores none; the table pointer is read only by the dispatch')
+PREMISE_LINE = '* buffer owner switch thunks premise'
+PREMISE = ('an ordinary call: its results are unknown values and its memory effects are not modelled '
+           '(premise, not checked)')
+CLOSED = 'code-derived arguments proved dead in the callee'
+# The kinds of a code-derived value, by the instruction that produced it.
+TABLE, CASE, LINK, DISPATCH = 'table base', 'case address', 'link register', 'dispatch value'
 
 
 class Policy:
@@ -105,7 +120,17 @@ def arm(owner, proof, calls):
         return
     if not any(target in match.RUNTIME_HELPERS.values() for target in calls.values()):
         return
-    owner.thunks = Provenance(owner, thunk_sites(calls))
+    owner.thunks = Provenance(owner, thunk_sites(calls), proof)
+
+
+def inspected(buffer_proof, site):
+    """The walk hands the call at site to the buffer proof; record it.
+
+    A walked callee's own calls are recorded too; prove() only reads the owner's sites."""
+    owner = getattr(buffer_proof, 'owner_switch', None)
+    provenance = getattr(owner, 'thunks', None)
+    if type(provenance) is Provenance and provenance.owner is owner:
+        provenance.inspected.add(site)
 
 
 def armed(buffer_proof, target):
@@ -130,26 +155,46 @@ def table_pointer(buffer_proof):
 class Provenance:
     """The code-derived register proof of one armed owner switch."""
 
-    def __init__(self, owner, sites):
+    def __init__(self, owner, sites, proof):
         self.owner = owner
         self.sites = dict(sites)
+        self.proof = proof
+        self.inspected = set()
         self.record = None
 
     def prove(self, data, address):
-        """Run the analysis over the owner graph; record it into the owner switch record."""
+        """Run the analysis over the owner graph, close what dead_register proves; record it."""
         instructions, edges = self.owner.graph
         layout = self.owner.record['switch']
-        self.record = prove(data, address, instructions, edges, layout, self.sites)
+        summaries = self.proof.runtime_summaries
+        runtimes = frozenset(target for target in self.owner.key[2].values() if summaries.covers(target))
+        record = prove(data, address, instructions, edges, layout, self.sites, frozenset(self.inspected), runtimes)
+        self.record = close(record, self.proof)
         self.owner.record['thunks'] = self.record
         return self.record
 
 
-def prove(data, address, instructions, edges, layout, sites):
-    """The analysis itself, over exact instructions {site: capstone insn} and edges {site: successors}."""
+def _kinds(instruction, address, layout):
+    """The kind of what one dispatch instruction writes: the pointer load gives the table base."""
+    from capstone.arm import ARM_OP_MEM, ARM_REG_PC
+    if instruction.mnemonic == 'ldr' and any(operand.type == ARM_OP_MEM for operand in instruction.operands):
+        pc = any(operand.type == ARM_OP_MEM and operand.mem.base == ARM_REG_PC for operand in instruction.operands)
+        return TABLE if pc else CASE
+    return DISPATCH
+
+
+def prove(data, address, instructions, edges, layout, sites, inspected=frozenset(), runtimes=frozenset()):
+    """The analysis itself, over exact instructions {site: capstone insn} and edges {site: successors}.
+
+    inspected are the call sites the walk handed to the buffer proof; runtimes the targets the walk
+    summarises (a division runtime's results are a function of its operands, so they keep the
+    operands' kinds instead of relying on the ordinary-call premise).  Returns the record with
+    ``relying``: every other call that receives a code-derived r0-r3/r12, for close().
+    """
     from capstone.arm import (ARM_OP_MEM, ARM_REG_LR, ARM_REG_PC, ARM_REG_R0, ARM_REG_R1, ARM_REG_R2,
                               ARM_REG_R3, ARM_REG_R12)
     tracked = frozenset(range(ARM_REG_R0, ARM_REG_R12 + 1)) | {ARM_REG_LR}
-    results = frozenset((ARM_REG_R0, ARM_REG_R1, ARM_REG_R2, ARM_REG_R3, ARM_REG_R12))
+    results = (ARM_REG_R0, ARM_REG_R1, ARM_REG_R2, ARM_REG_R3, ARM_REG_R12)
     registers = {register: ARM_REG_R0 + register for register in range(13)}
     dispatch, transfer = address + layout['dispatch'], address + layout['dispatch'] + 8
     pointer = address + layout['literal']
@@ -159,10 +204,14 @@ def prove(data, address, instructions, edges, layout, sites):
                 instructions[site].operands[0].imm != function_thunk.START + 4 * register
                 for site, register in sites.items()):
         raise ValueError('owner switch thunk proof requires the exact owner graph and its thunk sites')
-    seeds = frozenset(register for site in range(dispatch, transfer, 2) if site in instructions
-                      for register in instructions[site].regs_access()[1] if register in tracked)
-    if len([site for site in range(dispatch, transfer, 2) if site in instructions]) != 4:
+    sequence = [site for site in range(dispatch, transfer, 2) if site in instructions]
+    if len(sequence) != 4:
         raise ValueError('owner switch thunk proof requires the five-op dispatch')
+    seeds = {}
+    for site in sequence:
+        for register in instructions[site].regs_access()[1]:
+            if register in tracked:
+                seeds[register] = frozenset((_kinds(instructions[site], address, layout),))
     readers = []
     for site, instruction in instructions.items():
         for operand in instruction.operands:
@@ -171,45 +220,116 @@ def prove(data, address, instructions, edges, layout, sites):
                     readers.append(site)
     if readers != [dispatch + 2]:
         raise ValueError('owner switch table pointer has a reader other than its dispatch')
-    states, pending = {address: frozenset()}, [address]
+
+    def join(left, right):
+        return {register: left.get(register, frozenset()) | right.get(register, frozenset())
+                for register in left.keys() | right.keys()}
+
+    def named(state, chosen):
+        return ', '.join(f'r{register - ARM_REG_R0} ({", ".join(sorted(state[register]))})'
+                         for register in chosen if register in state)
+
+    relying = {}
+    states, pending = {address: {}}, [address]
     while pending:
         site = pending.pop()
         instruction = instructions[site]
         tainted = states[site]
         read, written = instruction.regs_access()
         if instruction.mnemonic == 'bl':
+            target = instruction.operands[0].imm
+            arguments = [register for register in results if register in tainted]
             register = sites.get(site)
             if register is not None and registers[register] in tainted:
                 raise ValueError(f'owner switch thunk register may hold a code address of the owner at '
                                  f'0x{site:08X} (r{register})')
+            local = address <= target < address + len(data)
+            if register is not None and arguments:
+                raise ValueError(f'owner switch thunk call hands a code-derived {named(tainted, arguments)} to its '
+                                 f'target at 0x{site:08X}')
+            if not local and arguments and site in inspected:
+                raise ValueError(f'owner switch thunk proof refuses a code-derived {named(tainted, arguments)} at '
+                                 f'the inspected call at 0x{site:08X}')
+            runtime = target in runtimes
+            if not local and arguments and not runtime:
+                previous = relying.setdefault(site, (target, {}))[1]
+                for argument in arguments:
+                    previous[argument] = previous.get(argument, frozenset()) | tainted[argument]
             # A same-owner BL is a jump that loses LR; any other BL returns unknown results.
-            if address <= instruction.operands[0].imm < address + len(data):
-                outgoing = tainted | {ARM_REG_LR}
-            else:
-                outgoing = (tainted - results) | {ARM_REG_LR}
+            outgoing = dict(tainted) if local else {key: value for key, value in tainted.items()
+                                                    if key not in results}
+            if runtime and arguments:
+                kinds = frozenset().union(*(tainted[argument] for argument in arguments))
+                outgoing.update({result: kinds for result in results})
+            outgoing[ARM_REG_LR] = frozenset((LINK,))
         else:
             literal = instruction.mnemonic == 'ldr' and any(
                 operand.type == ARM_OP_MEM and operand.mem.base == ARM_REG_PC for operand in instruction.operands)
-            if ARM_REG_PC in read and not literal:
+            if ARM_REG_PC in read and not literal or instruction.mnemonic == 'adr':
                 raise ValueError(f'owner switch thunk proof refuses a program-counter read at 0x{site:08X}')
-            hit = tainted & set(read)
+            hit = [register for register in read if register in tainted]
             if hit and (instruction.mnemonic.startswith(('str', 'stm')) or instruction.mnemonic == 'push'):
                 raise ValueError(f'owner switch thunk proof refuses a stored code address at 0x{site:08X}')
-            changed = frozenset(register for register in written if register in tracked)
-            outgoing = (tainted | changed) if hit else (tainted - changed)
+            changed = [register for register in written if register in tracked]
+            outgoing = {key: value for key, value in tainted.items() if key not in changed}
+            if hit:
+                kinds = frozenset().union(*(tainted[register] for register in hit))
+                for register in changed:
+                    outgoing[register] = kinds
         for successor in edges[site]:
-            facts = outgoing | seeds if site == transfer else outgoing
+            facts = join(outgoing, seeds) if site == transfer else outgoing
             previous = states.get(successor)
-            merged = facts if previous is None else previous | facts
+            merged = facts if previous is None else join(previous, facts)
             if merged != previous:
                 states[successor] = merged
                 pending.append(successor)
     if set(states) != set(instructions):
         raise ValueError('owner switch thunk proof does not cover the owner graph')
-    return dict(schema=SCHEMA, sites=[[site, register] for site, register in sorted(sites.items())])
+    return dict(schema=SCHEMA, sites=[[site, register] for site, register in sorted(sites.items())],
+                relying=[[site, target, [[argument - ARM_REG_R0, sorted(kinds)]
+                                         for argument, kinds in sorted(arguments.items())]]
+                         for site, (target, arguments) in sorted(relying.items())])
+
+
+def close(record, proof):
+    """Split record's relying calls into dead-proved sites and per-site premises.
+
+    Each callee is read from proof's mapped span; dead_register.prove from its entry, then
+    dead_register.through_calls, must show every path writes each received register before
+    reading it.  Any refusal of both leaves the site to its stated premise.
+    """
+    import dead_register
+    from capstone.arm import ARM_REG_R0
+    closed, premises = [], []
+    for site, target, arguments in record['relying']:
+        registers = frozenset(ARM_REG_R0 + register for register, _ in arguments)
+        method = None
+        try:
+            data = proof.span(target)
+            dead_register.prove(target, registers, dead_register.thumb_step(target, data),
+                                end='ends live', cycle='cycle', budget='budget')
+            method = 'entry'
+        except ValueError:
+            try:
+                dead_register.through_calls(proof, target, registers)
+                method = 'through calls'
+            except ValueError:
+                method = None
+        if method is None:
+            premises.append([site, target, arguments])
+        else:
+            closed.append([site, target, [register for register, _ in arguments], method])
+    return dict(schema=record['schema'], sites=record['sites'], closed=closed, premises=premises)
 
 
 def lines(record):
-    """The report line of a recorded proof."""
+    """The report lines of a recorded proof: the rule, then one premise line per relying site."""
     sites = ', '.join(f'0x{site:08X} (r{register})' for site, register in record['sites'])
-    return [f'{LINE}: `{record["schema"]}` call-via at {sites}: {RULE}']
+    closed = (f'; {CLOSED} at ' + ', '.join(
+        f'0x{site:08X} (0x{target:08X} {"/".join(f"r{register}" for register in registers)}, {method})'
+        for site, target, registers, method in record['closed'])) if record['closed'] else ''
+    out = [f'{LINE}: `{record["schema"]}` call-via at {sites}: {RULE}{closed}']
+    for site, target, arguments in record['premises']:
+        received = ', '.join(f'r{register} ({", ".join(kinds)})' for register, kinds in arguments)
+        out.append(f'{PREMISE_LINE}: call at 0x{site:08X} to 0x{target:08X} receives {received}: {PREMISE}')
+    return out
