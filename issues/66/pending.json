@@ -2,66 +2,6 @@
   "generations": [
     {
       "claim": {
-        "acceptance_body_sha256": "86aa327d6922411a0e5e15fb880c27a58ae85127484e38c21242a43504a23ede",
-        "acknowledged_cursor": 7210538076,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "86aa327d6922411a0e5e15fb880c27a58ae85127484e38c21242a43504a23ede",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08023FD0\",\"who\":\"claude-ffta2\",\"note\":\"hand match: regalloc near miss (scout-W13 FRESH)\"}",
-          "created_at": "2026-11-27T05:18:54Z",
-          "id": 7210530755,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-27T05:18:54Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "9324e0c70a3b435389f9f944409fb70111733a62bf06122b1ac689221a85ef1f",
-        "result": {
-          "address": "0x08023FD0",
-          "claim_id": 7210530755,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 7210530755,
-          "status": "accepted",
-          "who": "claude-ffta2"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "48763e8c4f1a83d8d22ec040f70523e018298d72c60dc204f220080eca89bf68",
-        "acknowledged_cursor": 7240875844,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "48763e8c4f1a83d8d22ec040f70523e018298d72c60dc204f220080eca89bf68",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08023FD0\",\"who\":\"claude-ffta2\",\"claim_id\":7210530755,\"reason\":\"matched; merged in shubshub/fftadecomp#388\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-28T14:42:52Z",
-          "id": 7240875844,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-28T14:42:52Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "3afa948829fa96d78f3ef78856ff0ca9c0f721dfff1145de9c03a514ea645c32",
-        "result": {
-          "address": "0x08023FD0",
-          "claim_id": 7210530755,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 7240875844,
-          "status": "accepted",
-          "who": "claude-ffta2"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "0937e82380721cb9670f09e30fb9dc34569046e1a09f5d031eb300d51e4ae9fa",
         "acknowledged_cursor": 7210538076,
         "body_provenance": "acceptance-time",
