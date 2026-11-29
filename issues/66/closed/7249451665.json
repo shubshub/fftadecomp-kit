@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "afb93b9c178ede5876e7e3e386e620e01881acad6e120ee158779ac24f679e34",
+    "acknowledged_cursor": 7249451773,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "afb93b9c178ede5876e7e3e386e620e01881acad6e120ee158779ac24f679e34",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080570D8\",\"who\":\"hitsmaxft-pilot-570d8\",\"note\":\"User-selected pilot: verify complete MATCH and plausible from provided local reference\"}",
+      "created_at": "2026-11-29T02:28:40Z",
+      "id": 7249451665,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:28:40Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "6d0a2536077a0e9bb3054c84deb72c3e5d406ae569690bf4a092eaf45c871b5c",
+    "result": {
+      "address": "0x080570D8",
+      "claim_id": 7249451665,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 352727,
+      "request_id": 7249451665,
+      "status": "accepted",
+      "who": "hitsmaxft-pilot-570d8"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "8f12c2c8933dec96dd10510c310fbb7b64578e73a126a919251a7e9ba4403011",
+    "acknowledged_cursor": 7249474941,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "8f12c2c8933dec96dd10510c310fbb7b64578e73a126a919251a7e9ba4403011",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080570D8\",\"who\":\"hitsmaxft-pilot-570d8\",\"claim_id\":7249451665,\"reason\":\"User withdrew pilot; exact bytes but IMPLAUSIBLE due inline asm. Preserved Parked and saved full evidence\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-11-29T02:30:52Z",
+      "id": 7249474793,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:30:52Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "6b3eef125f726989b87d66fa92c7ce215619762e3299311e008dafa2401aeaad",
+    "result": {
+      "address": "0x080570D8",
+      "claim_id": 7249451665,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 352727,
+      "request_id": 7249474793,
+      "status": "accepted",
+      "who": "hitsmaxft-pilot-570d8"
+    }
+  }
+}
