@@ -1595,6 +1595,102 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "769aa4220f7e70df579b3e7a64fb62c4f5f6cfd08561b5d8923b61e11d095705",
+        "acknowledged_cursor": 7249410102,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "769aa4220f7e70df579b3e7a64fb62c4f5f6cfd08561b5d8923b61e11d095705",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080D4DA0\",\"who\":\"hitsmaxft-pilot-d4da0\",\"note\":\"Three-function contribution pilot: rebuild plausible C from local exact evidence\"}",
+          "created_at": "2026-11-29T02:24:18Z",
+          "id": 7249406617,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:24:18Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0cafc9adc0890fe0b333e3b725720489af6a22d8c3a51632a0227541dc07e932",
+        "result": {
+          "address": "0x080D4DA0",
+          "claim_id": 7249406617,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249406617,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-d4da0"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "ca4269d53a1dd7ad85201e542ed98dfb0ec4697d82d4c39109e739d324f3b919",
+        "acknowledged_cursor": 7249410102,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "ca4269d53a1dd7ad85201e542ed98dfb0ec4697d82d4c39109e739d324f3b919",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0806EC60\",\"who\":\"hitsmaxft-pilot-6ec60\",\"note\":\"Three-function contribution pilot: rebuild plausible C from local exact evidence\"}",
+          "created_at": "2026-11-29T02:24:33Z",
+          "id": 7249409137,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:24:33Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0cafc9adc0890fe0b333e3b725720489af6a22d8c3a51632a0227541dc07e932",
+        "result": {
+          "address": "0x0806EC60",
+          "claim_id": 7249409137,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249409137,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-6ec60"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "21e8e711a4d483203feaf7200d388cd556b18524a7cc1f4a51a44feaa9ffeac1",
+        "acknowledged_cursor": 7249410102,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "21e8e711a4d483203feaf7200d388cd556b18524a7cc1f4a51a44feaa9ffeac1",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08123398\",\"who\":\"hitsmaxft-pilot-123398\",\"note\":\"Three-function contribution pilot: rebuild plausible C from local exact evidence\"}",
+          "created_at": "2026-11-29T02:24:38Z",
+          "id": 7249410102,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:24:38Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0cafc9adc0890fe0b333e3b725720489af6a22d8c3a51632a0227541dc07e932",
+        "result": {
+          "address": "0x08123398",
+          "claim_id": 7249410102,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249410102,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-123398"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
