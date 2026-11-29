@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "bf8fbedf9e4908970f7cc24925bdfa8640bfd6f659df74470f9f949ba337a940",
+    "acknowledged_cursor": 7249655312,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "bf8fbedf9e4908970f7cc24925bdfa8640bfd6f659df74470f9f949ba337a940",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-natural-fdee8\",\"note\":\"Evidence-selected fallback: current nested BIOS sqrt and split-join proofs may cover original ordinary C; no verifier changes\"}",
+      "created_at": "2026-11-29T02:47:45Z",
+      "id": 7249652002,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:47:45Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "0dbcb3971762f968172661680f2bed1b6217aded6d5db0776c01ed168e05ddd0",
+    "result": {
+      "address": "0x080FDEE8",
+      "claim_id": 7249652002,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 352727,
+      "request_id": 7249652002,
+      "status": "accepted",
+      "who": "hitsmaxft-natural-fdee8"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "63c911ff6a8f567bfca225da4d1538ff38f73320109126ec427b0d9b468f0783",
+    "acknowledged_cursor": 7249680098,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "63c911ff6a8f567bfca225da4d1538ff38f73320109126ec427b0d9b468f0783",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-natural-fdee8\",\"claim_id\":7249652002,\"reason\":\"Fresh ordinary C diagnostic equals168/168 ROM bytes; official verifier rejects080D8C58 forwarded output slot combined with materialized SP. Retained Parked with evidence, no bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-11-29T02:50:28Z",
+      "id": 7249680098,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:50:28Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "9bc42f635a64f21b6910deb18fd9fba43737ad93954804eecff04dc36b56a546",
+    "result": {
+      "address": "0x080FDEE8",
+      "claim_id": 7249652002,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 352727,
+      "request_id": 7249680098,
+      "status": "accepted",
+      "who": "hitsmaxft-natural-fdee8"
+    }
+  }
+}
