@@ -1659,6 +1659,38 @@
           "who": "hitsmaxft-natural-1465e8"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "6414059ca82369c72b7293e21408f43e906940f60f23ab8c2b81a651c0c5ff52",
+        "acknowledged_cursor": 7249616264,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "6414059ca82369c72b7293e21408f43e906940f60f23ab8c2b81a651c0c5ff52",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08024A24\",\"who\":\"hitsmaxft-natural-24a24\",\"note\":\"Evidence-selected pilot: current nested scalar BIOS summaries may close old Sqrt callback proof; ordinary upstream C only\"}",
+          "created_at": "2026-11-29T02:44:21Z",
+          "id": 7249616264,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:44:21Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "55ac1a02c4c15e643890ac5f6aa7c41c974619a16a4cb1c811dc1bda4f72732b",
+        "result": {
+          "address": "0x08024A24",
+          "claim_id": 7249616264,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249616264,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-24a24"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
