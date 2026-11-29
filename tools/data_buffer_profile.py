@@ -34,6 +34,13 @@ hardware window are numbers, classified by the owner rule's
 ``reached-numeric-hardware-literals-v1`` class. A typed data literal is an
 absolute address, never SP-derived, so the alias walk never tracks it; that
 named objects do not overlap a live stack is a premise, not a check.
+
+An owner switch with no typed object at all (``owner_switch_buffer_profile.
+OWNER_SWITCH_UNTYPED``) takes the plain, frame or frame-thunks schema too: the
+coverage rule above is unchanged, so its every reached RAM or ROM address word
+must be the switch's own table pointer or a bound read-only initialiser word.
+Its data field states that claim (``UNTYPED_SUMMARIES``) and prints no
+named-object premise, which has no subject without objects.
 """
 import argparse
 from contextvars import ContextVar
@@ -74,6 +81,29 @@ SUMMARIES = {
                                       "provenance proof; every reached RAM/ROM address word typed; " + PREMISE,
 }
 MARKER = "* data buffer"
+# An owner switch without typed objects (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED): the same schemas, a
+# summary stating that there is no object literal and what every reached address word is instead, and no
+# named-object premise, which has no subject without objects.
+UNTYPED_WORDS = ("every reached RAM/ROM address word is the owner switch's own table pointer or a bound read-only "
+                 "initialiser word, and every other reached word a number (numeric hardware words included)")
+UNTYPED_SUMMARIES = {
+    SCHEMA: "no object literals beside the ROM-checked version-2 buffer proof; " + UNTYPED_WORDS,
+    OWNER_SWITCH_FRAME_SCHEMA: "no object literals beside the version-2 walk of the owner's authenticated guarded "
+                               "switch, with no buffer call, call-via thunk or function literal; " + UNTYPED_WORDS,
+    OWNER_SWITCH_FRAME_THUNKS_SCHEMA: "no object literals beside the version-2 walk of the owner's authenticated "
+                                      "guarded switch, with no buffer call or function literal and its canonical "
+                                      "call-via thunk calls under the owner switch's recorded call-via provenance "
+                                      "proof; " + UNTYPED_WORDS,
+}
+
+
+def summary(schema, manifest):
+    """The data field's text for a proved schema and manifest: an empty object list states its own claim."""
+    if schema in UNTYPED_SUMMARIES and manifest["data"] == []:
+        return UNTYPED_SUMMARIES[schema]
+    return SUMMARIES[schema]
+
+
 CALLS_FIELD = "* data buffer calls: "
 # The owner switch frame schema's own field in place of CALLS_FIELD: it has no buffer call.
 FRAME_FIELD = "* data owner switch frame: "
@@ -174,7 +204,7 @@ def fingerprint(schema, address, data, manifest, source_digest, mapping, objects
 
 
 def report_lines(schema, address, data, manifest, source_digest, mapping, objects, buffer_digest):
-    return [calls_field(schema) + SUMMARIES[schema],
+    return [calls_field(schema) + summary(schema, manifest),
             f"{MANIFEST_FIELD}`{manifest_text(manifest)}`"] + \
         ([readonly.report_line(manifest[readonly.MANIFEST_KEY])] if readonly.MANIFEST_KEY in manifest else []) + \
         [f"{PROOF_FIELD}`{fingerprint(schema, address, data, manifest, source_digest, mapping, objects, buffer_digest)}`"]
@@ -265,7 +295,12 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     function_relocations = function_relocations or {}
     schema = FUNCTION_SCHEMA if function_relocations else SCHEMA
     if not data_relocations:
-        raise ValueError("data-buffer evidence requires typed named object relocations")
+        # Only the owner's own guarded table on the plain path goes on without a typed object
+        # (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED); the coverage check below still types every
+        # reached RAM/ROM address word.
+        from owner_switch_buffer_profile import OWNER_SWITCH_UNTYPED
+        if OWNER_SWITCH_UNTYPED.enabled is not True or not switch_relocations or function_relocations:
+            raise ValueError("data-buffer evidence requires typed named object relocations")
     symbols = match.parse_data_symbols(objects)
     if any(name not in symbols for name, _ in data_relocations.values()):
         raise ValueError("data-buffer object relocation is not in the data symbol map")
@@ -605,7 +640,6 @@ def report_matches(report, root, address):
                 single("* control flow: ") not in (CALL_SUMMARY, "closed leaf CFG") or \
                 single("* buffer calls: ") != (NO_BUFFER_CALLS if schema in FRAME_SCHEMAS
                                                else STACK_BUFFER_SUMMARY) or \
-                single(calls_field(schema)) != SUMMARIES[schema] or \
                 quoted("* compiler: ") != f"{DEFAULT_CC} {DEFAULT_FLAGS}" or \
                 single("* verified extent: ") != "complete ELF function symbol, including literal pools" or \
                 single("* relocations: ") != "none" or single("* source plausibility: ") != "plausible" or \
@@ -620,7 +654,8 @@ def report_matches(report, root, address):
             return False
         encoded_manifest = quoted(MANIFEST_FIELD)
         manifest = json.loads(encoded_manifest, object_pairs_hook=unique)
-        if manifest_text(manifest) != encoded_manifest:
+        if manifest_text(manifest) != encoded_manifest or not isinstance(manifest, dict) or \
+                not isinstance(manifest.get("data"), list) or single(calls_field(schema)) != summary(schema, manifest):
             return False
         selected_rom = report_rom_path(root)
         rom = Path(selected_rom).read_bytes()

@@ -8305,7 +8305,9 @@ def main():
         sys.exit(f"compiled symbol is shorter than the indexed span: {len(got)} < {span}")
     span = len(got)
     framed_profile = thumb and uses_stack_frame(verified_instructions)
-    data_profile = bool(data_relocations)
+    # A data-buffer report binds the data symbol map even for an owner switch with no typed object
+    # (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED): the map decides which words could be typed.
+    data_profile = bool(data_relocations) or data_buffer_evidence is not None
     schema = LINKED_SCHEMA if linked_profile else SCHEMA
     if data_profile:
         schema = FRAMED_DATA_SCHEMA if framed_profile else DATA_SCHEMA

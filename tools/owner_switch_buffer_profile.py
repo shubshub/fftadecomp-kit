@@ -2,7 +2,9 @@
 
 An owner with typed object literals that passes a local buffer to a callee is
 proved on the default path by `data_buffer_profile.prove`, which runs the plain
-stack-argument `BufferCallProof`.  When the owner itself dispatched through an
+stack-argument `BufferCallProof`; an owner switch with no typed object is taken
+the same way under `OWNER_SWITCH_UNTYPED`, where the proof's coverage check
+still types every reached RAM or ROM address word.  When the owner itself dispatched through an
 agbcc jump table, that proof never ran: the link had switch relocations, so
 `match.py` sent the owner to the switch profiles, whose walk carries no buffer
 proof and refuses at the first stack alias that reaches a call (`stack aliases
@@ -119,7 +121,17 @@ class OwnerExitScratch:
 
 
 OWNER_EXIT_SCRATCH = OwnerExitScratch()
-# The plain switch-data manifests (one or several typed objects); every other switch
+
+
+class OwnerSwitchUntyped:
+    """An owner switch with no typed object: its retry and data-buffer proof (data_buffer_profile.UNTYPED_SUMMARIES).
+    False restores `data-buffer evidence requires typed named object relocations` and the buffer-free walk's
+    refusal for such an owner."""
+    enabled = True
+
+
+OWNER_SWITCH_UNTYPED = OwnerSwitchUntyped()
+# The plain switch-data manifests (typed objects, or none under OWNER_SWITCH_UNTYPED); every other switch
 # policy keeps its own walk and refusal.
 PLAIN_FIELDS = frozenset(('calls', 'switch', 'data', 'data_policy'))
 
@@ -478,11 +490,15 @@ def exit_scratch_aliases(proof, data, address, site, aliases):
 def retries(manifest, args, calls, data_relocations, function_relocations, thumb, matches_rom):
     """Whether match.py's default switch path retries a refused owner under the typed-data buffer proof.
 
+    An owner with no typed object is retried too, under OWNER_SWITCH_UNTYPED; the proof then still types
+    every reached RAM/ROM address word.
+
     Structural only: which refusal the buffer-free switch walk raises first depends on its
     walk order, and the data-buffer replay runs the proof whenever the link has a table.
     matches_rom: the linked bytes equal the ROM span; a mismatch keeps its own refusal alone.
     """
-    return matches_rom is True and thumb is True and bool(calls) and bool(data_relocations) and \
+    return matches_rom is True and thumb is True and bool(calls) and \
+        (bool(data_relocations) or OWNER_SWITCH_UNTYPED.enabled is True) and \
         not function_relocations and args.switch_data_profile is None and isinstance(manifest, dict) and \
         set(manifest) <= PLAIN_FIELDS and 'preload' not in manifest['switch']
 

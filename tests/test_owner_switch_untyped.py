@@ -1,0 +1,218 @@
+"""An owner switch without typed objects (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED).
+
+The default path's owner-switch retry and its data-buffer proof took only an owner with typed object literals: an
+owner whose words are all numbers kept the buffer-free switch walk's refusal, although nothing the proof shows
+depends on there being an object.  With no object every reached RAM or ROM address word must still be the owner
+switch's own table pointer or a bound read-only initialiser word, so an untyped address keeps its refusal.  Such an
+owner is admitted under the same schemas, with a data field whose summary states that there are no object literals
+(data_buffer_profile.UNTYPED_SUMMARIES) and no named-object premise, which has no subject without objects.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import match
+import match_evidence as evidence
+import data_buffer_profile as data_buffer
+import owner_switch_buffer_profile as owner_switch
+# Modules, not their classes: importing a TestCase class would make it run here again.
+import test_data_buffer_calls as data_calls
+import test_owner_switch_buffers as switch_tests
+
+A = switch_tests.A
+GATE = 'data-buffer evidence requires typed named object relocations'
+NO_OBJECTS = b'{}'
+# A frame owner without typed objects: a fifth (stack) argument gives the fixed frame, no call takes a local buffer.
+UNTYPED_HEADER = 'typedef unsigned short u16;\ntypedef unsigned int u32;\n'
+UNTYPED_FRAME = UNTYPED_HEADER + """extern void func_08000400(u32 a, u32 b, u32 c, u32 d, u32 e);
+u32 func_08000200(u32 phase, u32 value)
+{
+    switch (phase) {
+    case 0:
+        func_08000400(1, 2, 3, 4, 5);
+        return 1;
+    case 1:
+        return value + 5;
+    case 2:
+        func_08000400(phase, 2, 3, 4, value);
+        return 3;
+    case 3:
+        return 7;
+    case 4:
+        return value - 3;
+    }
+    return 0;
+}
+"""
+
+
+class Rule(unittest.TestCase):
+    """The retry's gate, the proof's gate and the summary on assembled owners."""
+
+    setUp = switch_tests.OwnerSwitchTests.setUp
+    fixture = switch_tests.OwnerSwitchTests.fixture
+    plain = switch_tests.OwnerSwitchTests.plain
+    refinement = switch_tests.OwnerSwitchTests.refinement
+    linked = switch_tests.OwnerSwitchTests.linked
+
+    def proved(self, f, objects=NO_OBJECTS, literals=None, **options):
+        calls, words = self.linked(f)
+        return data_buffer.prove(f['data'], A, f['rom'], f['mapping'], objects, calls, literals or {},
+                                 index=f['index'], **dict(dict(switch_relocations=words), **options))
+
+    def test_the_retry_takes_an_untyped_owner_only_under_the_policy(self):
+        manifest = dict(calls=[], data=[], switch=dict(literal=0))
+        retries = lambda **change: owner_switch.retries(**dict(
+            dict(manifest=manifest, args=argparse.Namespace(switch_data_profile=None), calls={A: A + 0x100},
+                 data_relocations={}, function_relocations={}, thumb=True, matches_rom=True), **change))
+        self.assertTrue(retries())
+        for name, change in (('function literals', dict(function_relocations={0: ('func_08010101', 0x08010101)})),
+                             ('switch-data selector', dict(args=argparse.Namespace(switch_data_profile='x'))),
+                             ('no calls', dict(calls={})), ('bytes differ', dict(matches_rom=False))):
+            with self.subTest(name=name):
+                self.assertFalse(retries(**change))
+        with patch.object(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False):
+            self.assertFalse(retries())
+            # A typed owner is retried whatever this policy says.
+            self.assertTrue(retries(data_relocations={0: ('data_02000000', 0x02000000)}))
+
+    def test_the_proof_takes_an_untyped_owner_switch(self):
+        f = self.fixture()
+        instructions, proof, schema, manifest = self.proved(f)
+        self.assertEqual((schema, manifest['data']), (data_buffer.SCHEMA, []))
+        self.assertTrue(proof.buffer_evidence())
+        self.assertIsNotNone(proof.owner_switch)
+        self.assertEqual(data_buffer.summary(schema, manifest), data_buffer.UNTYPED_SUMMARIES[data_buffer.SCHEMA])
+
+    def test_the_gate_stands_without_the_switch_with_a_function_literal_or_without_the_policy(self):
+        f = self.fixture()
+        calls, words = self.linked(f)
+        for name, options in (('no switch', dict(switch_relocations=None)),
+                              ('an empty switch', dict(switch_relocations={}))):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, GATE):
+                self.proved(f, **options)
+        with self.assertRaisesRegex(ValueError, GATE):
+            data_buffer.prove(f['data'], A, f['rom'], f['mapping'], NO_OBJECTS, calls, {},
+                              {0: ('func_08010101', 0x08010101)}, index=f['index'], switch_relocations=words)
+        with patch.object(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False), \
+                self.assertRaisesRegex(ValueError, GATE):
+            self.proved(f)
+
+    def test_an_untyped_address_word_still_refuses(self):
+        # case1 loads a RAM address word that no object types: the coverage check refuses it, objects or not.
+        for word in ('0x02000000', '0x03001000', '0x08123456'):
+            with self.subTest(word=word):
+                f = self.fixture(case1='movs r0, #1\nldr r2, object\nstrh r0, [r2]',
+                                 extra=f'.balign 4, 0\nobject: .word {word}\n')
+                with self.assertRaisesRegex(ValueError, f'untyped word 0x[0-9A-F]{{8}} = 0x{int(word, 16):08X}'):
+                    self.proved(f)
+
+    def test_the_summary_follows_the_data_list(self):
+        typed = {'data': [[8, 'data_02000000', 0]]}
+        for schema in (data_buffer.SCHEMA, data_buffer.OWNER_SWITCH_FRAME_SCHEMA,
+                       data_buffer.OWNER_SWITCH_FRAME_THUNKS_SCHEMA):
+            with self.subTest(schema=schema):
+                untyped = data_buffer.summary(schema, {'data': []})
+                self.assertEqual(untyped, data_buffer.UNTYPED_SUMMARIES[schema])
+                self.assertEqual(data_buffer.summary(schema, typed), data_buffer.SUMMARIES[schema])
+                self.assertNotEqual(untyped, data_buffer.SUMMARIES[schema])
+                self.assertTrue(untyped.startswith('no object literals beside the '))
+                self.assertNotIn(data_buffer.PREMISE, untyped)
+                self.assertIn(data_buffer.PREMISE, data_buffer.SUMMARIES[schema])
+        # The function-literal and menu-list schemas have no untyped form.
+        for schema in (data_buffer.FUNCTION_SCHEMA, data_buffer.MENU_LIST_SCHEMA):
+            with self.subTest(schema=schema):
+                self.assertEqual(data_buffer.summary(schema, {'data': []}), data_buffer.SUMMARIES[schema])
+
+
+@unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
+class Native(unittest.TestCase):
+    """match.py's default path on compiled owners: issuance, replay, forgeries and the policy off."""
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = Path(os.environ.get('FFTA_TEST_SCRATCH', ROOT / 'build'))
+        scratch.mkdir(parents=True, exist_ok=True)
+        cls.temporary = tempfile.TemporaryDirectory(prefix='owner_switch_untyped_', dir=scratch)
+        cls.runs = {}
+        for name, source, callee in (('buffer', switch_tests.PLAIN_SWITCH, data_calls.STORES),
+                                     ('frame', UNTYPED_FRAME, 'bx lr'),
+                                     ('typed', switch_tests.DATA_SWITCH, data_calls.STORES)):
+            if name != 'typed' and 'data_0' in source:
+                raise AssertionError(f'{name}: the fixture names an object')
+            root = switch_tests.build_switch(Path(cls.temporary.name) / name, source, callee)
+            cls.runs[name] = (root, *data_calls.run(root))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def replays(self, name, report):
+        root = self.runs[name][0]
+        with patch.dict(os.environ, FFTA_ROM=str(root / 'baserom.bin')):
+            return evidence.report_matches(report, root, data_calls.A)
+
+    def admitted(self, name, schema):
+        _, code, output, report = self.runs[name]
+        self.assertEqual(code, 0, output)
+        self.assertIn('verdict MATCH - byte identical', output)
+        self.assertEqual(data_calls.verification(report), schema)
+        lines = report.splitlines()
+        manifest = json.loads(next(line for line in lines if line.startswith(data_buffer.MANIFEST_FIELD))
+                              [len(data_buffer.MANIFEST_FIELD) + 1:-1])
+        self.assertEqual(manifest['data'], [])
+        self.assertIn(data_buffer.calls_field(schema) + data_buffer.UNTYPED_SUMMARIES[schema], lines)
+        self.assertNotIn(data_buffer.PREMISE, report)
+        self.assertTrue(any(line.startswith(owner_switch.LINE + ':') for line in lines))
+        self.assertTrue(self.replays(name, report))
+        return report
+
+    def test_an_untyped_buffer_owner_matches_and_replays(self):
+        self.admitted('buffer', data_buffer.SCHEMA)
+
+    def test_an_untyped_frame_owner_matches_and_replays(self):
+        self.admitted('frame', data_buffer.OWNER_SWITCH_FRAME_SCHEMA)
+
+    def test_a_typed_owner_keeps_its_report(self):
+        _, code, output, report = self.runs['typed']
+        self.assertEqual(code, 0, output)
+        self.assertIn(data_buffer.CALLS_FIELD + data_buffer.SUMMARIES[data_buffer.SCHEMA], report.splitlines())
+        self.assertTrue(self.replays('typed', report))
+
+    def test_forged_summaries_and_objects_fail(self):
+        untyped = self.admitted('buffer', data_buffer.SCHEMA)
+        _, _, _, typed = self.runs['typed']
+        field = data_buffer.CALLS_FIELD
+        no_objects, objects = data_buffer.UNTYPED_SUMMARIES[data_buffer.SCHEMA], data_buffer.SUMMARIES[data_buffer.SCHEMA]
+        manifest_line = next(line for line in untyped.splitlines() if line.startswith(data_buffer.MANIFEST_FIELD))
+        for name, run, forged in (
+                ('the typed summary on an untyped report', 'buffer', untyped.replace(field + no_objects, field + objects)),
+                ('the untyped summary on a typed report', 'typed', typed.replace(field + objects, field + no_objects)),
+                ('an object added to the untyped manifest', 'buffer', untyped.replace(
+                    manifest_line, manifest_line.replace('"data":[]', '"data":[[0,"data_02000000",0]]')))):
+            with self.subTest(forgery=name):
+                report = self.runs[run][3]
+                self.assertNotEqual(forged, report)
+                self.assertFalse(self.replays(run, forged))
+
+    def test_without_the_policy_the_owner_and_its_report_refuse(self):
+        report = self.runs['buffer'][3]
+        with patch.object(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False):
+            self.assertFalse(self.replays('buffer', report))
+        code, refused = switch_tests.forced_main(self.runs['buffer'][0],
+                                                 [(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False)])
+        self.assertIsNone(refused)
+        self.assertIn('stack aliases cannot cross calls in caller-clobbered registers', str(code))
+        self.assertNotIn('owner-switch data-buffer proof', str(code))
+
+
+if __name__ == '__main__':
+    unittest.main()
