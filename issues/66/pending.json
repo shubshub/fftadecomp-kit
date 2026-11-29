@@ -1595,6 +1595,38 @@
           "who": "hitsmaxft-onepr-458a4"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "3189c8b351250ae8b311b2c130a88a548570a095bd543466863fabc0cb413b71",
+        "acknowledged_cursor": 7250686721,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "3189c8b351250ae8b311b2c130a88a548570a095bd543466863fabc0cb413b71",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08113918\",\"who\":\"hitsmaxft-onepr-113918\",\"note\":\"NextremainingrealdataA848B; stricttypedresources/event/palette declarations andROM-backedmappings, singlefunctionPRtrial\"}",
+          "created_at": "2026-11-29T04:29:49Z",
+          "id": 7250686721,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T04:29:49Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "ea94b649867381e00c4d7ddc8ccd86bc05b112968e4111f516facc16541cea37",
+        "result": {
+          "address": "0x08113918",
+          "claim_id": 7250686721,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7250686721,
+          "status": "accepted",
+          "who": "hitsmaxft-onepr-113918"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
