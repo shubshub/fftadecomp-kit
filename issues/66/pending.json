@@ -1595,6 +1595,70 @@
           "who": "hitsmaxft-rebuild-83fb0"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "eeeccaf222220c008fbd1def87cae4d3dff8bf3ca0b713d3dc9d00dc9c4f63e3",
+        "acknowledged_cursor": 7249588881,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "eeeccaf222220c008fbd1def87cae4d3dff8bf3ca0b713d3dc9d00dc9c4f63e3",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080E1EE0\",\"who\":\"hitsmaxft-natural-e1ee0\",\"note\":\"Natural C reconstruction of one-byte near miss; current reference proves supported byte verifier, no inline asm allowed\"}",
+          "created_at": "2026-11-29T02:41:41Z",
+          "id": 7249588450,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:41:41Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "27a241a0af75fa592e905a0ea8e01ae95f27f199fb3e3099f201ad475f6bc121",
+        "result": {
+          "address": "0x080E1EE0",
+          "claim_id": 7249588450,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249588450,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-e1ee0"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "3c931136a78448289910358a251633c1571ca6862c30e939e342917e175a05c9",
+        "acknowledged_cursor": 7249588881,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "3c931136a78448289910358a251633c1571ca6862c30e939e342917e175a05c9",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080570D8\",\"who\":\"hitsmaxft-natural-570d8\",\"note\":\"Natural C reconstruction of register-allocation near miss; current reference proves supported byte verifier, no inline asm allowed\"}",
+          "created_at": "2026-11-29T02:41:44Z",
+          "id": 7249588881,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:41:44Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "27a241a0af75fa592e905a0ea8e01ae95f27f199fb3e3099f201ad475f6bc121",
+        "result": {
+          "address": "0x080570D8",
+          "claim_id": 7249588881,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249588881,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-570d8"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
