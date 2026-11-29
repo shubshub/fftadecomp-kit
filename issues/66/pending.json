@@ -1599,6 +1599,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "da693c204aee84643c6cbfb1aca859fc36bb6bbcdec7bf0747f0ef6d8aaad2f1",
+        "acknowledged_cursor": 7254391460,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "da693c204aee84643c6cbfb1aca859fc36bb6bbcdec7bf0747f0ef6d8aaad2f1",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080AA29C\",\"who\":\"claude-ffta2\",\"note\":\"window 9 rider (byte-identical; ships with the W9 kit window)\"}",
+          "created_at": "2026-11-29T10:22:28Z",
+          "id": 7254391460,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T10:22:28Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "c4f6d7233b31edc3a4ade4f7528cf5e7f0016ab7b51bf57e6fb4d21111f95b53",
+        "result": {
+          "address": "0x080AA29C",
+          "claim_id": 7254391460,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 7254391460,
+          "status": "accepted",
+          "who": "claude-ffta2"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
