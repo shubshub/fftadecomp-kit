@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-onepr-df14c"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "e0c2e3fe111a00d7f147796597390be1b88a40bf61d384874a255d89f4a2f367",
+        "acknowledged_cursor": 7250496177,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "e0c2e3fe111a00d7f147796597390be1b88a40bf61d384874a255d89f4a2f367",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080DF14C\",\"who\":\"hitsmaxft-onepr-df14c\",\"claim_id\":7250455635,\"reason\":\"ThreeROM-backedtypedexterns repairedA, standaloneplausible/addressauditrecorded; officialmatch now rejects nested0809D6BC runtimequotient proof. RetainedParked, no boundpremise or gatebypass\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T04:10:47Z",
+          "id": 7250496177,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T04:10:47Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "5f71dd0613918c51d534c448446364acb5239ec3f170564b1a5a601668d6a0b6",
+        "result": {
+          "address": "0x080DF14C",
+          "claim_id": 7250455635,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7250496177,
+          "status": "accepted",
+          "who": "hitsmaxft-onepr-df14c"
+        }
+      }
     }
   ],
   "issue": 66,
