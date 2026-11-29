@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "d5b105e5ed7f88d77663369a58cfa3ad1ec68b77e2dc5d11c6b90d4b3d645e18",
-        "acknowledged_cursor": 7249435721,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "d5b105e5ed7f88d77663369a58cfa3ad1ec68b77e2dc5d11c6b90d4b3d645e18",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08031348\",\"who\":\"hitsmaxft-pilot-31348\",\"note\":\"Replacement pilot: canonical C with existing BIOS profiles, no verifier changes\"}",
-          "created_at": "2026-11-29T02:27:01Z",
-          "id": 7249434896,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:27:01Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "1f8a5059f3c1669d423d4edfb235068262c4fa1e52bd3247ebe0ae2b858e1272",
-        "result": {
-          "address": "0x08031348",
-          "claim_id": 7249434896,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249434896,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-31348"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "bb28463621f7b2213c64c162a2f18ed53ee248b413b693fb67d2720f27de0f40",
-        "acknowledged_cursor": 7249449317,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "bb28463621f7b2213c64c162a2f18ed53ee248b413b693fb67d2720f27de0f40",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08031348\",\"who\":\"hitsmaxft-pilot-31348\",\"claim_id\":7249434896,\"reason\":\"User fixed pilot set to E1EE0,570D8,D324; stopped replacement candidate without promotion\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:28:15Z",
-          "id": 7249447552,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:28:15Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "fc79d0cc273d5c0444a7dc0b9ec92544e63e1e3d7ae1b2cc14f4c56e64aaaf8a",
-        "result": {
-          "address": "0x08031348",
-          "claim_id": 7249434896,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249447552,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-31348"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "17fc2641adb00aef5a67bf56bad8962d6f93229bd78640bfef75c233bf225bd8",
         "acknowledged_cursor": 7249435721,
         "body_provenance": "acceptance-time",
@@ -1653,66 +1593,6 @@
           "request_id": 7249449317,
           "status": "accepted",
           "who": "hitsmaxft-pilot-137cc4"
-        }
-      }
-    },
-    {
-      "claim": {
-        "acceptance_body_sha256": "b2a07272269ca9c1aa8a048ad726b6138658d5e51c2e73e5a3406b338ed6e86b",
-        "acknowledged_cursor": 7249435721,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "b2a07272269ca9c1aa8a048ad726b6138658d5e51c2e73e5a3406b338ed6e86b",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-pilot-fdee8\",\"note\":\"Replacement pilot: canonical C with existing supported profiles, no verifier changes\"}",
-          "created_at": "2026-11-29T02:27:06Z",
-          "id": 7249435721,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:27:06Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "1f8a5059f3c1669d423d4edfb235068262c4fa1e52bd3247ebe0ae2b858e1272",
-        "result": {
-          "address": "0x080FDEE8",
-          "claim_id": 7249435721,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249435721,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-fdee8"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "d36566ff502aac41d8db00030a9f2c82e56965812ec4ecbb5b5428dc9e54d5df",
-        "acknowledged_cursor": 7249449317,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "d36566ff502aac41d8db00030a9f2c82e56965812ec4ecbb5b5428dc9e54d5df",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-pilot-fdee8\",\"claim_id\":7249435721,\"reason\":\"User fixed pilot set to E1EE0,570D8,D324; replacement not started\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:28:16Z",
-          "id": 7249447636,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:28:16Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "fc79d0cc273d5c0444a7dc0b9ec92544e63e1e3d7ae1b2cc14f4c56e64aaaf8a",
-        "result": {
-          "address": "0x080FDEE8",
-          "claim_id": 7249435721,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249447636,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-fdee8"
         }
       }
     }
