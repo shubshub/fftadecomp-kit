@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "291f64718b869b1a2a9fb6d0ae7f05feb2dc4c28bdda199366d3f224107e3ab8",
-        "acknowledged_cursor": 7249705956,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "291f64718b869b1a2a9fb6d0ae7f05feb2dc4c28bdda199366d3f224107e3ab8",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08130454\",\"who\":\"hitsmaxft-natural-130454\",\"note\":\"Evidence-selected natural C predicate narrowing and signed quotient pilot; test existing supported profile without verifier changes\"}",
-          "created_at": "2026-11-29T02:53:02Z",
-          "id": 7249705956,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:53:02Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "b1c0e46abbc0c1c12312caf1d8df05143d6fac5b8a2ce7b94665f0039418fe2e",
-        "result": {
-          "address": "0x08130454",
-          "claim_id": 7249705956,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249705956,
-          "status": "accepted",
-          "who": "hitsmaxft-natural-130454"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "15c1a16c69129a4e2a1b45df866b45d5b6c26527cb3043a43dcb5b2737a34f07",
-        "acknowledged_cursor": 7249751859,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "15c1a16c69129a4e2a1b45df866b45d5b6c26527cb3043a43dcb5b2737a34f07",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08130454\",\"who\":\"hitsmaxft-natural-130454\",\"claim_id\":7249705956,\"reason\":\"21 natural C trials, closest130/140; callee fullR0 boolean return verified, predicate-zero reuse stilldiffers; quotient exact-byte precondition refuses. Preserved closest evidence; no barriers or gate changes\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:57:10Z",
-          "id": 7249747977,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:57:10Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "dceb6f4798c83c0e602b01f2df8fd346add51b26ca63601535d68d00a9aa1f84",
-        "result": {
-          "address": "0x08130454",
-          "claim_id": 7249705956,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249747977,
-          "status": "accepted",
-          "who": "hitsmaxft-natural-130454"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "35759333157415df9fd24c431e98af067c8ca662c02c41c678d6f8e8dc0efd9d",
         "acknowledged_cursor": 7249721126,
         "body_provenance": "acceptance-time",
