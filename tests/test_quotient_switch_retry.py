@@ -29,8 +29,12 @@ HEADER = base.HEADER
 # walk refusal under it for a framed owner.
 PREFIX = "signed quotient beside a jump table requires a frameless caller and its fixed table layout: "
 FRAME = "switch evidence excludes fixed frames and runtime call thunks"
-# The branch walk's own refusal of FRAMED (kit main): the local handed to the callee crosses its call.
+# The branch walk's own refusal of FRAMED and NO_TABLE (kit main 8b757471e gives exactly this text for both, and
+# for FRAMED under the framed selector): the local handed to the callee crosses its call.
 BRANCH = "stack aliases cannot cross calls in caller-clobbered registers"
+# Where the retry stops for FRAMED: its default switch walk binds each summarised __divsi3 site to the pinned entry,
+# which function-address evidence refuses, and the owner-switch retry needs typed data, which FRAMED has none of.
+RETRY_REASON = "division runtime requires its canonical versioned proof"
 # A framed table owner: a local handed to a callee, quotients by constants, no typed data, literal or thunk.
 FRAMED = HEADER + """extern void func_08000400(u16 value, u16 *out);
 u32 func_08000200(u32 phase, int value)
@@ -113,12 +117,14 @@ class QuotientSwitchRetryTests(unittest.TestCase):
         self.assertEqual(leaf.QUOTIENT_SWITCH_EXCLUSION + ": ", PREFIX)
 
     def test_a_framed_table_owner_refused_by_the_branch_is_retried(self):
-        # The branch's walk refuses the owner; the retry runs (its suffix), and stops where the default
-        # path needs the owner switch, which takes no owner without typed objects.
+        # The branch's walk refuses the owner; the retry runs (its suffix), and stops in its default switch
+        # walk, at the summarised __divsi3 call binding; without typed data the owner switch is not tried.
         code, output, report = base.run(self.framed)
         self.assertNotEqual(code, 0, output)
         self.assertIsNone(report)
-        self.assertIn(f"compile failed:\n{PREFIX}{BRANCH}{leaf.DIVISION_RETRY}", output)
+        self.assertIn(f"compile failed:\n{PREFIX}{BRANCH}{leaf.DIVISION_RETRY}{RETRY_REASON}\n", output)
+        code, output = base.cli(self.framed)
+        self.assertEqual(code, f"compile failed:\n{PREFIX}{BRANCH}{leaf.DIVISION_RETRY}{RETRY_REASON}")
 
     def test_the_branch_alone_keeps_its_plain_refusal_when_the_policies_are_off(self):
         for policy in (leaf.POLICY, leaf.DIVISION):
@@ -128,18 +134,16 @@ class QuotientSwitchRetryTests(unittest.TestCase):
                 self.assertEqual(code, f"compile failed:\n{BRANCH}")
 
     def test_a_selector_run_is_neither_prefixed_nor_retried(self):
+        # Exactly kit main's refusal text for this run.
         with patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):
             code, output = base.cli(self.framed, "--signed-quotient-profile", divsi3.FRAMED_SELECTOR)
-        self.assertNotIn(PREFIX, str(code) + output)
-        self.assertNotIn(leaf.DIVISION_RETRY, str(code) + output)
+        self.assertEqual(code, f"compile failed:\n{BRANCH}")
 
     def test_an_owner_without_a_table_is_neither_prefixed_nor_retried(self):
+        # The branch walk is reached and refuses with its own text, exactly kit main's.
         with patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):
             code, output = base.cli(self.no_table)
-        self.assertIsInstance(code, str, output)
-        self.assertTrue(code.startswith("compile failed:\n"), code)
-        self.assertNotIn(PREFIX, code)
-        self.assertNotIn(leaf.DIVISION_RETRY, code)
+        self.assertEqual(code, f"compile failed:\n{BRANCH}")
 
     def test_an_addressed_spelling_is_not_retried(self):
         # The link refuses the addressed quotient before the branch (its own refusal, unchanged); the
