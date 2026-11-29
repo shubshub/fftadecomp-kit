@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "769aa4220f7e70df579b3e7a64fb62c4f5f6cfd08561b5d8923b61e11d095705",
+    "acknowledged_cursor": 7249410102,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "769aa4220f7e70df579b3e7a64fb62c4f5f6cfd08561b5d8923b61e11d095705",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080D4DA0\",\"who\":\"hitsmaxft-pilot-d4da0\",\"note\":\"Three-function contribution pilot: rebuild plausible C from local exact evidence\"}",
+      "created_at": "2026-11-29T02:24:18Z",
+      "id": 7249406617,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:24:18Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "0cafc9adc0890fe0b333e3b725720489af6a22d8c3a51632a0227541dc07e932",
+    "result": {
+      "address": "0x080D4DA0",
+      "claim_id": 7249406617,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 352727,
+      "request_id": 7249406617,
+      "status": "accepted",
+      "who": "hitsmaxft-pilot-d4da0"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "372bd5300f02e99ae45d8a286fea2a755a8cdb4be0a1ba098842e980b200956e",
+    "acknowledged_cursor": 7249422051,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "372bd5300f02e99ae45d8a286fea2a755a8cdb4be0a1ba098842e980b200956e",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080D4DA0\",\"who\":\"hitsmaxft-pilot-d4da0\",\"claim_id\":7249406617,\"reason\":\"Plain C equals all 76 ROM bytes; current documented volatile semantic checker refuses repeated mosaic stores, so retained Parked, no promotion or bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-11-29T02:25:47Z",
+      "id": 7249422051,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:25:47Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "d01cdddb44264a08d11105c7c578b58d630565bafd40d99da0bede3210cb73d6",
+    "result": {
+      "address": "0x080D4DA0",
+      "claim_id": 7249406617,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 352727,
+      "request_id": 7249422051,
+      "status": "accepted",
+      "who": "hitsmaxft-pilot-d4da0"
+    }
+  }
+}
