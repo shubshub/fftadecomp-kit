@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "3189c8b351250ae8b311b2c130a88a548570a095bd543466863fabc0cb413b71",
-        "acknowledged_cursor": 7250686721,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "3189c8b351250ae8b311b2c130a88a548570a095bd543466863fabc0cb413b71",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08113918\",\"who\":\"hitsmaxft-onepr-113918\",\"note\":\"NextremainingrealdataA848B; stricttypedresources/event/palette declarations andROM-backedmappings, singlefunctionPRtrial\"}",
-          "created_at": "2026-11-29T04:29:49Z",
-          "id": 7250686721,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T04:29:49Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "ea94b649867381e00c4d7ddc8ccd86bc05b112968e4111f516facc16541cea37",
-        "result": {
-          "address": "0x08113918",
-          "claim_id": 7250686721,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7250686721,
-          "status": "accepted",
-          "who": "hitsmaxft-onepr-113918"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "06f4d6dfdf78ae465000c6351ac50355919e71259406801bf572dfaf6c6f3c14",
-        "acknowledged_cursor": 7250764851,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "06f4d6dfdf78ae465000c6351ac50355919e71259406801bf572dfaf6c6f3c14",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08113918\",\"who\":\"hitsmaxft-onepr-113918\",\"claim_id\":7250686721,\"reason\":\"Typedresource/event objects repairedA; official848/848bytes/370instructions identical, but compiledvolatile semanticgate pathbound/layouttest rejects. Noasm/newvolatile, noMATCH; preservedParked andfullreport\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T04:37:34Z",
-          "id": 7250764851,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T04:37:34Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "f33c0f83a4c2dbb1e204c732c071d58aac410414f8476b2796f2d1f10092e93e",
-        "result": {
-          "address": "0x08113918",
-          "claim_id": 7250686721,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7250764851,
-          "status": "accepted",
-          "who": "hitsmaxft-onepr-113918"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "5fe2f5cd6c1c37567032f31ef0eee23a8f8596e6713e2260eae1ac096ab8dc49",
         "acknowledged_cursor": 7250781652,
         "body_provenance": "acceptance-time",
