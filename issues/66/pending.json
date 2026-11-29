@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-onepr-f6c48"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "959f1bb142b81a74bd206479e8681d2cde099436559e89d9a1a83e145d7acf00",
+        "acknowledged_cursor": 7250608663,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "959f1bb142b81a74bd206479e8681d2cde099436559e89d9a1a83e145d7acf00",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080F6C48\",\"who\":\"hitsmaxft-onepr-f6c48\",\"claim_id\":7250564429,\"reason\":\"SixrealROMtypedmappings repairedA; standaloneplausible/addressauditrecorded, defaultandstack-index-v2rejectalias-base localpointerstores. OriginalParkedkept, no fakebound/gatebypass\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T04:21:57Z",
+          "id": 7250608663,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T04:21:57Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "b6d61515765ded37e526cdbaf33fdfde9cf46d29c607b049eb5e7d0f4dc9ea64",
+        "result": {
+          "address": "0x080F6C48",
+          "claim_id": 7250564429,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7250608663,
+          "status": "accepted",
+          "who": "hitsmaxft-onepr-f6c48"
+        }
+      }
     }
   ],
   "issue": 66,
