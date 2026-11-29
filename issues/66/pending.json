@@ -1626,7 +1626,35 @@
           "who": "hitsmaxft-native-31348"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "9cf4d6ba455ae79423e45a98fa59ec5896ba536c5891bec1ad435eb56b7a7bdd",
+        "acknowledged_cursor": 7249762120,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "9cf4d6ba455ae79423e45a98fa59ec5896ba536c5891bec1ad435eb56b7a7bdd",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08031348\",\"who\":\"hitsmaxft-native-31348\",\"claim_id\":7249728281,\"reason\":\"Fresh naturalC equals384/384bytes; default rejects scalar05000080, zeroextended selector lacks savedscalar coverage, savedscalar selector lacks LDRB*MULS source-width fact. No existing composition; preserved Parked and evidence\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:58:34Z",
+          "id": 7249762120,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:58:34Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "fccab84353b413231be7413faac0dfe8f18428ffe16f943d549cc2245361abaf",
+        "result": {
+          "address": "0x08031348",
+          "claim_id": 7249728281,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249762120,
+          "status": "accepted",
+          "who": "hitsmaxft-native-31348"
+        }
+      }
     }
   ],
   "issue": 66,
