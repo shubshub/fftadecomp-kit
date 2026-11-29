@@ -7955,10 +7955,19 @@ def main():
                         (DEFAULT_CC, DEFAULT_CPP, DEFAULT_AS, DEFAULT_OBJCOPY, DEFAULT_LD, DEFAULT_FLAGS):
                     raise ValueError("signed quotient requires the fixed approved toolchain configuration")
                 divisors = {}
-                verify_leaf_instructions(got, addr, True, calls,
-                                         divsi3_context=(rom, mapping, divsi3_bindings, divisors),
-                                         signed_quotient_profile=args.signed_quotient_profile,
-                                         switch_relocations=switch_relocations or None)
+                try:
+                    verify_leaf_instructions(got, addr, True, calls,
+                                             divsi3_context=(rom, mapping, divsi3_bindings, divisors),
+                                             signed_quotient_profile=args.signed_quotient_profile,
+                                             switch_relocations=switch_relocations or None)
+                except ValueError as error:
+                    # kit #383 admits __divsi3 beside the owner's own table at link time, and this branch proves
+                    # only a frameless caller and the fixed table layout. On a plain run its refusal of a table
+                    # owner is the division leaf retry's (signed_remainder_leaf_profile.QUOTIENT_SWITCH_EXCLUSION).
+                    if not switch_relocations or args.signed_quotient_profile is not None or \
+                            not (remainder_leaf.POLICY.enabled and remainder_leaf.DIVISION.enabled):
+                        raise
+                    raise ValueError(f"{remainder_leaf.QUOTIENT_SWITCH_EXCLUSION}: {error}") from None
                 quotient_evidence = {
                     "runtime": divsi3.RUNTIME,
                     "calls": [[site - addr, divsi3_bindings.get(site, f"func_{target:08X}")]
