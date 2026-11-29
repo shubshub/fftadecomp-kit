@@ -1626,7 +1626,35 @@
           "who": "hitsmaxft-natural-570d8"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "2ccef137b0b32842b130f79c5dbef5f10016f2b6d39a6eeac499fec6ccc01efa",
+        "acknowledged_cursor": 7249655312,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "2ccef137b0b32842b130f79c5dbef5f10016f2b6d39a6eeac499fec6ccc01efa",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080570D8\",\"who\":\"hitsmaxft-natural-570d8\",\"claim_id\":7249588881,\"reason\":\"36 meaningful natural C trials, closest403/408 bytes; wider incoming type fixesallocation but narrows in wrongorder; no barriers/forcedregs allowed, kept Parked and trial receipts\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:48:03Z",
+          "id": 7249655312,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:48:03Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0dbcb3971762f968172661680f2bed1b6217aded6d5db0776c01ed168e05ddd0",
+        "result": {
+          "address": "0x080570D8",
+          "claim_id": 7249588881,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249655312,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-570d8"
+        }
+      }
     },
     {
       "claim": {
@@ -1656,6 +1684,38 @@
           "request_id": 7249642031,
           "status": "accepted",
           "who": "hitsmaxft-natural-22dd0"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "bf8fbedf9e4908970f7cc24925bdfa8640bfd6f659df74470f9f949ba337a940",
+        "acknowledged_cursor": 7249655312,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "bf8fbedf9e4908970f7cc24925bdfa8640bfd6f659df74470f9f949ba337a940",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-natural-fdee8\",\"note\":\"Evidence-selected fallback: current nested BIOS sqrt and split-join proofs may cover original ordinary C; no verifier changes\"}",
+          "created_at": "2026-11-29T02:47:45Z",
+          "id": 7249652002,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:47:45Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0dbcb3971762f968172661680f2bed1b6217aded6d5db0776c01ed168e05ddd0",
+        "result": {
+          "address": "0x080FDEE8",
+          "claim_id": 7249652002,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249652002,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-fdee8"
         }
       },
       "release": null
