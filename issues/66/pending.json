@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "35759333157415df9fd24c431e98af067c8ca662c02c41c678d6f8e8dc0efd9d",
-        "acknowledged_cursor": 7249721126,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "35759333157415df9fd24c431e98af067c8ca662c02c41c678d6f8e8dc0efd9d",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0811E618\",\"who\":\"hitsmaxft-natural-11e618\",\"note\":\"Evidence-selected fallback: existing disjunctive alias replay may handle bounded 3-element copy/output joins; no verifier changes\"}",
-          "created_at": "2026-11-29T02:54:32Z",
-          "id": 7249721126,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:54:32Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "04e6545890e63efd225bbaed1be0a7e35f57a1f49f6ee463e0ef00a546b0894d",
-        "result": {
-          "address": "0x0811E618",
-          "claim_id": 7249721126,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249721126,
-          "status": "accepted",
-          "who": "hitsmaxft-natural-11e618"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "585d43df90d942265869bec494d42fc3947984ddbfa8b1b3007ec5a0e81f57f2",
-        "acknowledged_cursor": 7249751859,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "585d43df90d942265869bec494d42fc3947984ddbfa8b1b3007ec5a0e81f57f2",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0811E618\",\"who\":\"hitsmaxft-natural-11e618\",\"claim_id\":7249721126,\"reason\":\"Current default progresses past oldcopies but rejects callee08021004 frame provenance at0802100E; disjunctiveprofile doesnotcompose copy summary. Naturalsource retainedParked, no verifier bypass\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:57:33Z",
-          "id": 7249751859,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:57:33Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "dceb6f4798c83c0e602b01f2df8fd346add51b26ca63601535d68d00a9aa1f84",
-        "result": {
-          "address": "0x0811E618",
-          "claim_id": 7249721126,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249751859,
-          "status": "accepted",
-          "who": "hitsmaxft-natural-11e618"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "32471f37227bb8020bda0f561c4c950c3a86441db7481d8215aa5424120f7be3",
         "acknowledged_cursor": 7249728281,
         "body_provenance": "acceptance-time",
