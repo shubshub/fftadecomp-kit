@@ -1599,6 +1599,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "32471f37227bb8020bda0f561c4c950c3a86441db7481d8215aa5424120f7be3",
+        "acknowledged_cursor": 7249728281,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "32471f37227bb8020bda0f561c4c950c3a86441db7481d8215aa5424120f7be3",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08031348\",\"who\":\"hitsmaxft-native-31348\",\"note\":\"Evidence-selected pilot: existing zero-extended BIOS-control proof directly targets old LDRB*MULS halfword-source refusal; typed literals only\"}",
+          "created_at": "2026-11-29T02:55:15Z",
+          "id": 7249728281,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:55:15Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "df4213a7b51ae3f27b61d202606958db204318f9c401ee71fa300b73f703fab4",
+        "result": {
+          "address": "0x08031348",
+          "claim_id": 7249728281,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249728281,
+          "status": "accepted",
+          "who": "hitsmaxft-native-31348"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
