@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "5fe2f5cd6c1c37567032f31ef0eee23a8f8596e6713e2260eae1ac096ab8dc49",
+    "acknowledged_cursor": 7250781652,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "5fe2f5cd6c1c37567032f31ef0eee23a8f8596e6713e2260eae1ac096ab8dc49",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08128FC4\",\"who\":\"hitsmaxft-onepr-128fc4\",\"note\":\"LastremaininggenuinedataA1240B; precise tier/item-tableexterns+actualROMmappings, singlefunctionPRtrial; no fabricateddata/control aliases\"}",
+      "created_at": "2026-11-29T04:39:17Z",
+      "id": 7250781652,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T04:39:17Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "8e5013ed802faa4b807fa4fdea959ab2c669a09b1e4bb2981c0fa08a20e4835f",
+    "result": {
+      "address": "0x08128FC4",
+      "claim_id": 7250781652,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 352727,
+      "request_id": 7250781652,
+      "status": "accepted",
+      "who": "hitsmaxft-onepr-128fc4"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "dc87dcedbff098adc6a7fecb910ad81ee76d121d10a8a039aa79118635e08c92",
+    "acknowledged_cursor": 7250888989,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "dc87dcedbff098adc6a7fecb910ad81ee76d121d10a8a039aa79118635e08c92",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08128FC4\",\"who\":\"hitsmaxft-onepr-128fc4\",\"claim_id\":7250781652,\"reason\":\"Typed tables resolved; current official profiles reject local switch ABS32 combined with signed runtime thunks; independent fixed-toolchain output is 1240/1240 identical, no official MATCH. Source archived outside src.\",\"unmatchable\":true,\"tried\":\"-mthumb-interwork -O2; default and compiler-signed-runtime-thunks-data-v1\"}",
+      "created_at": "2026-11-29T04:50:03Z",
+      "id": 7250888989,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T04:50:03Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "4136bbedd94d8a7d42d976a58570ea20ef2dd8cdb51e094ae7c145f4732223be",
+    "result": {
+      "address": "0x08128FC4",
+      "claim_id": 7250781652,
+      "code": 0,
+      "message": "release accepted; unmatchable evidence requires maintainer review",
+      "operation": "release",
+      "owner_id": 352727,
+      "request_id": 7250888989,
+      "status": "accepted",
+      "who": "hitsmaxft-onepr-128fc4"
+    }
+  }
+}
