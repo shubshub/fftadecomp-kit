@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "ba2e72a4695e397429c34e9b5454b959bdd07c1fe87b0214ccdf38ef7a774691",
-        "acknowledged_cursor": 7250505555,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "ba2e72a4695e397429c34e9b5454b959bdd07c1fe87b0214ccdf38ef7a774691",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08137CC4\",\"who\":\"hitsmaxft-onepr-137cc4\",\"note\":\"Nextsmallest remainingtypeddataA512B; precise RAM/VRAMexterns and realmappings only, one-function PR gate trial\"}",
-          "created_at": "2026-11-29T04:11:41Z",
-          "id": 7250505555,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T04:11:41Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "cdf1ab38d2679a6a26625ed7a6dbae3250a1cda32449b6f500ad2d4606e52f5a",
-        "result": {
-          "address": "0x08137CC4",
-          "claim_id": 7250505555,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7250505555,
-          "status": "accepted",
-          "who": "hitsmaxft-onepr-137cc4"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "421595001a9898358225e8a20d1007aeaf4198c6c74aab903e8a02152139e6df",
-        "acknowledged_cursor": 7250549382,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "421595001a9898358225e8a20d1007aeaf4198c6c74aab903e8a02152139e6df",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08137CC4\",\"who\":\"hitsmaxft-onepr-137cc4\",\"claim_id\":7250505555,\"reason\":\"TypedVRAMu16mapping repairedA, official512/512bytes/219instructions identical; remainingcompiledvolatile semanticwindow rejectsSPloadbetweenread/store. Noasm/newvolatile; reportIMPLAUSIBLE notMATCH, retainedParked\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T04:16:01Z",
-          "id": 7250549382,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T04:16:01Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "60a2ed7c89e30e69ff04cb99f5191b0c21f346f38eb219783e7c1426ea0fbe70",
-        "result": {
-          "address": "0x08137CC4",
-          "claim_id": 7250505555,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7250549382,
-          "status": "accepted",
-          "who": "hitsmaxft-onepr-137cc4"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "4954bdd01d31d0fa719834a0b524aafb9a42280e1471fec487a3757d16edcd66",
         "acknowledged_cursor": 7250564429,
         "body_provenance": "acceptance-time",
