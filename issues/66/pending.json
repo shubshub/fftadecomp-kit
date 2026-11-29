@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-pilot-e1ee0"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "80481235f676fdea3286376e64696828b5ab59bf618d77aac620e24ba918145f",
+        "acknowledged_cursor": 7249467512,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "80481235f676fdea3286376e64696828b5ab59bf618d77aac620e24ba918145f",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080E1EE0\",\"who\":\"hitsmaxft-pilot-e1ee0\",\"claim_id\":7249451627,\"reason\":\"Reproduced 732/732 bytes and 298/298 instructions but final verdict IMPLAUSIBLE / HAND-ASM REQUIRED BUT NOT ALLOWED due inline asm; retained Parked, no PR\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:30:11Z",
+          "id": 7249467512,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:30:11Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "ffe2ffca7226715e6e8db4d962afc25537ae12d0ccc7b7897c06059df5358fb9",
+        "result": {
+          "address": "0x080E1EE0",
+          "claim_id": 7249451627,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249467512,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-e1ee0"
+        }
+      }
     },
     {
       "claim": {
