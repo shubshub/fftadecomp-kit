@@ -1599,6 +1599,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "e2fec7411eddccca3e9b4462dc23d239c46a334ff3aad975115b6dadb845d65f",
+        "acknowledged_cursor": 7249594588,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "e2fec7411eddccca3e9b4462dc23d239c46a334ff3aad975115b6dadb845d65f",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x081465E8\",\"who\":\"hitsmaxft-natural-1465e8\",\"note\":\"Evidence-selected natural C pilot; test existing disjunctive-alias profile for same-byte alias joins, no verifier changes\"}",
+          "created_at": "2026-11-29T02:42:17Z",
+          "id": 7249594588,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:42:17Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "640f14f91fa0a1626947503dfa9cd3d30cb604988bd7985e7a8394906b55c99f",
+        "result": {
+          "address": "0x081465E8",
+          "claim_id": 7249594588,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249594588,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-1465e8"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
