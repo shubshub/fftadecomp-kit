@@ -1760,6 +1760,12 @@ def build(root,address,args=None,expected=None, *, selector=SELECTOR):
     import match
     from match_evidence import source_paths,source_fingerprint,mapping_snapshot,data_snapshot,report_rom_path
     root=Path(root)
+    if selector == named_buffer.ITEM_LIST_SELECTOR:
+        # One owner: its source check reads the owner's own source from the capture, which holds
+        # only the addressed function's files, so any other address is refused before anything is read.
+        import inventory_item_list as item_list
+        if address != item_list.OWNER:
+            raise match.Refusal(f'{selector} has the single owner 0x{item_list.OWNER:08X}')
     args=args or argparse.Namespace(cc=match.DEFAULT_CC,cpp=match.DEFAULT_CPP,assembler=match.DEFAULT_AS,
         objcopy=match.DEFAULT_OBJCOPY,linker=match.DEFAULT_LD,flags=match.DEFAULT_FLAGS)
     fixed_configuration(args)
