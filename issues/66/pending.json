@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-natural-130454"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "15c1a16c69129a4e2a1b45df866b45d5b6c26527cb3043a43dcb5b2737a34f07",
+        "acknowledged_cursor": 7249751859,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "15c1a16c69129a4e2a1b45df866b45d5b6c26527cb3043a43dcb5b2737a34f07",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08130454\",\"who\":\"hitsmaxft-natural-130454\",\"claim_id\":7249705956,\"reason\":\"21 natural C trials, closest130/140; callee fullR0 boolean return verified, predicate-zero reuse stilldiffers; quotient exact-byte precondition refuses. Preserved closest evidence; no barriers or gate changes\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:57:10Z",
+          "id": 7249747977,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:57:10Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "dceb6f4798c83c0e602b01f2df8fd346add51b26ca63601535d68d00a9aa1f84",
+        "result": {
+          "address": "0x08130454",
+          "claim_id": 7249705956,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249747977,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-130454"
+        }
+      }
     },
     {
       "claim": {
@@ -1598,7 +1626,35 @@
           "who": "hitsmaxft-natural-11e618"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "585d43df90d942265869bec494d42fc3947984ddbfa8b1b3007ec5a0e81f57f2",
+        "acknowledged_cursor": 7249751859,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "585d43df90d942265869bec494d42fc3947984ddbfa8b1b3007ec5a0e81f57f2",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0811E618\",\"who\":\"hitsmaxft-natural-11e618\",\"claim_id\":7249721126,\"reason\":\"Current default progresses past oldcopies but rejects callee08021004 frame provenance at0802100E; disjunctiveprofile doesnotcompose copy summary. Naturalsource retainedParked, no verifier bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:57:33Z",
+          "id": 7249751859,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:57:33Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "dceb6f4798c83c0e602b01f2df8fd346add51b26ca63601535d68d00a9aa1f84",
+        "result": {
+          "address": "0x0811E618",
+          "claim_id": 7249721126,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249751859,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-11e618"
+        }
+      }
     },
     {
       "claim": {
