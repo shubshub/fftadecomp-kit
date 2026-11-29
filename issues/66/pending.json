@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "a57a4f23e689b68b405dd06d18f76bfd8d4b60be18f530a8394abdc822501912",
-        "acknowledged_cursor": 7249535853,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "a57a4f23e689b68b405dd06d18f76bfd8d4b60be18f530a8394abdc822501912",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08083FB0\",\"who\":\"hitsmaxft-rebuild-83fb0\",\"note\":\"Upstream-style pilot reconstruction with current supported profiles; no verifier changes\"}",
-          "created_at": "2026-11-29T02:36:37Z",
-          "id": 7249535576,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:36:37Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "c6b5f48ea0e418e979f6d6e8f35c5852f0e7af45245ddc4101c9cad49cc65dfd",
-        "result": {
-          "address": "0x08083FB0",
-          "claim_id": 7249535576,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249535576,
-          "status": "accepted",
-          "who": "hitsmaxft-rebuild-83fb0"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "6dfbc1c389f00e57f4e0111f4314a4d987610a760568f75be3918c1603867184",
-        "acknowledged_cursor": 7249572837,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "6dfbc1c389f00e57f4e0111f4314a4d987610a760568f75be3918c1603867184",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08083FB0\",\"who\":\"hitsmaxft-rebuild-83fb0\",\"claim_id\":7249535576,\"reason\":\"Fresh natural C diagnostic link equals1540/1540 ROM bytes, current matcher rejects callee08083A00 frame provenance at08083B5A; no owner-source change can repair same-byte proof, retained Parked\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:40:11Z",
-          "id": 7249572837,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:40:11Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "26d10f7cc651ac7418171ab91ac63bcdcb45a77e890edbe786e435a328dd0c79",
-        "result": {
-          "address": "0x08083FB0",
-          "claim_id": 7249535576,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249572837,
-          "status": "accepted",
-          "who": "hitsmaxft-rebuild-83fb0"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "eeeccaf222220c008fbd1def87cae4d3dff8bf3ca0b713d3dc9d00dc9c4f63e3",
         "acknowledged_cursor": 7249588881,
         "body_provenance": "acceptance-time",
