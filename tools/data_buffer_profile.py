@@ -99,7 +99,7 @@ UNTYPED_SUMMARIES = {
 
 def summary(schema, manifest):
     """The data field's text for a proved schema and manifest: an empty object list states its own claim."""
-    if schema in UNTYPED_SUMMARIES and manifest["data"] == []:
+    if schema in UNTYPED_SUMMARIES and manifest.get("data") == []:
         return UNTYPED_SUMMARIES[schema]
     return SUMMARIES[schema]
 
@@ -655,7 +655,7 @@ def report_matches(report, root, address):
         encoded_manifest = quoted(MANIFEST_FIELD)
         manifest = json.loads(encoded_manifest, object_pairs_hook=unique)
         if manifest_text(manifest) != encoded_manifest or not isinstance(manifest, dict) or \
-                not isinstance(manifest.get("data"), list) or single(calls_field(schema)) != summary(schema, manifest):
+                single(calls_field(schema)) != summary(schema, manifest):
             return False
         selected_rom = report_rom_path(root)
         rom = Path(selected_rom).read_bytes()
