@@ -1595,6 +1595,38 @@
           "who": "hitsmaxft-natural-fdee8"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "291f64718b869b1a2a9fb6d0ae7f05feb2dc4c28bdda199366d3f224107e3ab8",
+        "acknowledged_cursor": 7249705956,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "291f64718b869b1a2a9fb6d0ae7f05feb2dc4c28bdda199366d3f224107e3ab8",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08130454\",\"who\":\"hitsmaxft-natural-130454\",\"note\":\"Evidence-selected natural C predicate narrowing and signed quotient pilot; test existing supported profile without verifier changes\"}",
+          "created_at": "2026-11-29T02:53:02Z",
+          "id": 7249705956,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:53:02Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "b1c0e46abbc0c1c12312caf1d8df05143d6fac5b8a2ce7b94665f0039418fe2e",
+        "result": {
+          "address": "0x08130454",
+          "claim_id": 7249705956,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249705956,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-130454"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
