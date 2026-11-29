@@ -1595,6 +1595,102 @@
           "who": "hitsmaxft-pilot-123398"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "d5b105e5ed7f88d77663369a58cfa3ad1ec68b77e2dc5d11c6b90d4b3d645e18",
+        "acknowledged_cursor": 7249435721,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "d5b105e5ed7f88d77663369a58cfa3ad1ec68b77e2dc5d11c6b90d4b3d645e18",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08031348\",\"who\":\"hitsmaxft-pilot-31348\",\"note\":\"Replacement pilot: canonical C with existing BIOS profiles, no verifier changes\"}",
+          "created_at": "2026-11-29T02:27:01Z",
+          "id": 7249434896,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:27:01Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1f8a5059f3c1669d423d4edfb235068262c4fa1e52bd3247ebe0ae2b858e1272",
+        "result": {
+          "address": "0x08031348",
+          "claim_id": 7249434896,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249434896,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-31348"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "17fc2641adb00aef5a67bf56bad8962d6f93229bd78640bfef75c233bf225bd8",
+        "acknowledged_cursor": 7249435721,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "17fc2641adb00aef5a67bf56bad8962d6f93229bd78640bfef75c233bf225bd8",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08137CC4\",\"who\":\"hitsmaxft-pilot-137cc4\",\"note\":\"Replacement pilot: canonical C with existing BIOS profiles, no verifier changes\"}",
+          "created_at": "2026-11-29T02:27:04Z",
+          "id": 7249435403,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:27:04Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1f8a5059f3c1669d423d4edfb235068262c4fa1e52bd3247ebe0ae2b858e1272",
+        "result": {
+          "address": "0x08137CC4",
+          "claim_id": 7249435403,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249435403,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-137cc4"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "b2a07272269ca9c1aa8a048ad726b6138658d5e51c2e73e5a3406b338ed6e86b",
+        "acknowledged_cursor": 7249435721,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "b2a07272269ca9c1aa8a048ad726b6138658d5e51c2e73e5a3406b338ed6e86b",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080FDEE8\",\"who\":\"hitsmaxft-pilot-fdee8\",\"note\":\"Replacement pilot: canonical C with existing supported profiles, no verifier changes\"}",
+          "created_at": "2026-11-29T02:27:06Z",
+          "id": 7249435721,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:27:06Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1f8a5059f3c1669d423d4edfb235068262c4fa1e52bd3247ebe0ae2b858e1272",
+        "result": {
+          "address": "0x080FDEE8",
+          "claim_id": 7249435721,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249435721,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-fdee8"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
