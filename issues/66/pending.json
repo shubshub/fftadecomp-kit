@@ -1630,7 +1630,35 @@
           "who": "hitsmaxft-natural-1465e8"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "760396649f818fae8c94030aa67a9a2dc71624ae9397d85fcea6b3deebb62bd6",
+        "acknowledged_cursor": 7249611251,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "760396649f818fae8c94030aa67a9a2dc71624ae9397d85fcea6b3deebb62bd6",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x081465E8\",\"who\":\"hitsmaxft-natural-1465e8\",\"claim_id\":7249594588,\"reason\":\"Existing descriptor-disjunctive profile requires inspected calls, but original owner has zeroBL; default exact shape still alias-join rejected. Preserved Parked; no bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:43:52Z",
+          "id": 7249611251,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:43:52Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "3018bcd08b1285792ca6763a5138850a655b4b3861a914cb342e4bc683e3bb4b",
+        "result": {
+          "address": "0x081465E8",
+          "claim_id": 7249594588,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249611251,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-1465e8"
+        }
+      }
     }
   ],
   "issue": 66,
