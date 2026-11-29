@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "085c7552a33d6137e9a34a11f295687a2ea3200932f50e95a4a17b3d6e222a89",
+    "acknowledged_cursor": 7249535853,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "085c7552a33d6137e9a34a11f295687a2ea3200932f50e95a4a17b3d6e222a89",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080461D4\",\"who\":\"hitsmaxft-rebuild-461d4\",\"note\":\"Upstream-style pilot reconstruction; local exact reference is semantic evidence only; no verifier changes\"}",
+      "created_at": "2026-11-29T02:36:39Z",
+      "id": 7249535853,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:36:39Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "c6b5f48ea0e418e979f6d6e8f35c5852f0e7af45245ddc4101c9cad49cc65dfd",
+    "result": {
+      "address": "0x080461D4",
+      "claim_id": 7249535853,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 352727,
+      "request_id": 7249535853,
+      "status": "accepted",
+      "who": "hitsmaxft-rebuild-461d4"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "724b3051555137b1b285aa570838eeb0d19afc0a09261d4450f2327f3bacbead",
+    "acknowledged_cursor": 7249563074,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "724b3051555137b1b285aa570838eeb0d19afc0a09261d4450f2327f3bacbead",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080461D4\",\"who\":\"hitsmaxft-rebuild-461d4\",\"claim_id\":7249535853,\"reason\":\"Ordinary upstream C blocked by formatter signed-remainder proof; runtime-summary path still pointer-offset join; retained Parked with current evidence, no verifier bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-11-29T02:39:16Z",
+      "id": 7249563074,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-29T02:39:16Z",
+      "user": {
+        "id": 352727,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "980e9437952d466c70f130766ce998ec0efa23305d41aac81f20eb58eebb10c0",
+    "result": {
+      "address": "0x080461D4",
+      "claim_id": 7249535853,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 352727,
+      "request_id": 7249563074,
+      "status": "accepted",
+      "who": "hitsmaxft-rebuild-461d4"
+    }
+  }
+}
