@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-natural-e1ee0"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "91892b3b9eb16971d7f15b417625b47465d1ba7f4ef351b57e014a02fd5a79e3",
+        "acknowledged_cursor": 7249646527,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "91892b3b9eb16971d7f15b417625b47465d1ba7f4ef351b57e014a02fd5a79e3",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080E1EE0\",\"who\":\"hitsmaxft-natural-e1ee0\",\"claim_id\":7249588450,\"reason\":\"Natural C reconstruction explored about30 evidence-based fixed-toolchain forms, closest731/732; empty barrier excluded as fake; preserved closest/trials and retained existing Parked\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:47:13Z",
+          "id": 7249646527,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:47:13Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "97fd9d91b7d54ecb16a670aeaec94a7bb4326389e83255c41f0d143b5eb6e2ff",
+        "result": {
+          "address": "0x080E1EE0",
+          "claim_id": 7249588450,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249646527,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-e1ee0"
+        }
+      }
     },
     {
       "claim": {
@@ -1659,6 +1687,38 @@
           "who": "hitsmaxft-natural-24a24"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "5d7a2d51f80f7a5639c2681bfb724d3987dc705351c95e68bf4a50ad57bc9789",
+        "acknowledged_cursor": 7249646527,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "5d7a2d51f80f7a5639c2681bfb724d3987dc705351c95e68bf4a50ad57bc9789",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08022DD0\",\"who\":\"hitsmaxft-natural-22dd0\",\"note\":\"Evidence-selected pilot: current small-copy summary and root callback policy may close historical proof gap; ordinary C and typed ROM table\"}",
+          "created_at": "2026-11-29T02:46:47Z",
+          "id": 7249642031,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:46:47Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "97fd9d91b7d54ecb16a670aeaec94a7bb4326389e83255c41f0d143b5eb6e2ff",
+        "result": {
+          "address": "0x08022DD0",
+          "claim_id": 7249642031,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 352727,
+          "request_id": 7249642031,
+          "status": "accepted",
+          "who": "hitsmaxft-natural-22dd0"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
