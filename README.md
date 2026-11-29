@@ -2575,9 +2575,41 @@ owner that needs it, and one that states it for an owner that does not is
 refused. `owner_switch_buffer_profile.OWNER_EXIT_SCRATCH.enabled = False`
 restores the refusal.
 
-An owner without typed objects, the function-literal path, the switch-data
-selectors, and the preloaded and fixed five-word layouts keep their walk and
-message.
+The function-literal path, the switch-data selectors, and the preloaded and
+fixed five-word layouts keep their walk and message.
+
+#### An owner switch without typed objects
+
+An owner whose words are all numbers took neither route. The owner-switch
+retry and the typed-data proof both required a typed object
+(`data-buffer evidence requires typed named object relocations`), so such an
+owner kept the buffer-free walk's refusal. Nothing the proof shows depends on
+there being an object: the walk, the switch's ROM authentication and the owner
+graph are the same, and the closing coverage check still requires every
+reached RAM or ROM address word to be typed. With no object, that leaves only
+the switch's own table pointer (read only by its dispatch) and a bound
+read-only initialiser word, so an untyped address still refuses (`untyped word
+0x... = 0x...`).
+
+On the default path's switch route, when the owner has its own guarded table
+and no function literal, the retry and the proof now take an owner with no
+typed object (`owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED`). Every other
+caller of the proof keeps the refusal. The report keeps its schema, the plain,
+frame or frame-thunks data-buffer schema, with an empty `data` list in its
+manifest and a data field that states the claim rather than describing an
+empty set of objects:
+
+```
+* data buffer calls: no object literals beside the ROM-checked version-2 buffer proof; every reached RAM/ROM address word is the owner switch's own table pointer or a bound read-only initialiser word, and every other reached word a number (numeric hardware words included)
+```
+
+The named-object premise is not printed for such an owner: it is a premise
+about the typed objects the proof binds, and there is none. The report binds
+the data symbol map, as a typed report does. Replay recomputes the field from
+the proved manifest, so the typed summary on an untyped report, the untyped
+summary on a typed report, or an object added to the manifest is refused.
+`OWNER_SWITCH_UNTYPED.enabled = False` restores the gate and the buffer-free
+walk's refusal. Every typed owner's report is unchanged.
 
 An owner switch beside an untyped literal in the hardware window is classified
 by the numeric hardware class, as an owner without a table is. The class runs

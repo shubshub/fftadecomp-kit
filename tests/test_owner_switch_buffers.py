@@ -309,10 +309,14 @@ class OwnerSwitchTests(unittest.TestCase):
             **change))
         self.assertTrue(retries())
         self.assertTrue(retries(manifest=dict(manifest, data_policy='x')))
+        # An owner without typed data is retried under owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED
+        # (test_owner_switch_untyped); with that policy off it keeps the buffer-free walk's refusal.
+        self.assertTrue(retries(data_relocations={}))
+        with patch.object(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False):
+            self.assertFalse(retries(data_relocations={}))
         for name, change in (
                 ('bytes differ from the ROM', dict(matches_rom=False)),
                 ('arm', dict(thumb=False)), ('no calls', dict(calls={})),
-                ('no typed data', dict(data_relocations={})),
                 ('function literals', dict(function_relocations={0: ('func_08010100', B | 1)})),
                 ('switch-data selector', dict(args=argparse.Namespace(switch_data_profile='x'))),
                 ('scalar policy', dict(manifest=dict(manifest, scalar_policy='x'))),
@@ -397,6 +401,34 @@ STACK_CALLEE = 'ldr r1, [sp]\nstrh r0, [r1]\nstrh r0, [r1, #6]\nbx lr'
 SHORT_SWITCH = DATA_SWITCH.replace('u16 buffer[4];', 'u16 buffer[2];').replace('buffer[3]', 'buffer[1]')
 
 
+def forced_main(root, patches):
+    """match.main() in process on root's 0x08000200 with patches applied: (exit code or message, report or None).
+    The saved report, if any, is restored afterwards."""
+    import contextlib
+    import io
+    path = Path(root) / 'docs/match/08000200.md'
+    saved = path.read_text() if path.exists() else None
+    with contextlib.ExitStack() as stack:
+        for target, attribute, value in patches:
+            stack.enter_context(patch.object(target, attribute, value))
+        stack.enter_context(patch.dict(os.environ, FFTA_ROM=str(Path(root) / 'baserom.bin')))
+        stack.enter_context(patch.object(sys, 'argv', ['match.py', '--root', str(root), '0x08000200']))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        if path.exists():
+            path.unlink()
+        try:
+            match.main()
+            code = 0
+        except SystemExit as stop:
+            code = stop.code
+    report = path.read_text() if path.exists() else None
+    if saved is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_text(saved)
+    return code, report
+
+
 def build_switch(root, source, callee=data_calls.STORES):
     """data_calls.build, linking the caller's own switch table as match.py's default path does."""
     real = match.link_calls
@@ -476,11 +508,13 @@ class NativeOwnerSwitchTests(unittest.TestCase):
                              for line in report.splitlines()))
         self.assertTrue(self.replays(name, report))
 
-    def test_an_owner_without_typed_data_keeps_its_refusal(self):
-        _, code, output, report = self.runs['plain']
+    def test_an_owner_without_typed_data_keeps_its_refusal_without_the_untyped_policy(self):
+        # With owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED off, as before that rule; with it on the owner
+        # is retried and admitted (test_owner_switch_untyped).
+        code, report = forced_main(self.runs['plain'][0], [(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False)])
         self.assertNotEqual(code, 0)
-        self.assertIn('stack aliases cannot cross calls in caller-clobbered registers', output)
-        self.assertNotIn('owner-switch data-buffer proof', output)
+        self.assertIn('stack aliases cannot cross calls in caller-clobbered registers', str(code))
+        self.assertNotIn('owner-switch data-buffer proof', str(code))
         self.assertIsNone(report)
 
     def test_tampered_removed_or_duplicated_lines_fail(self):
