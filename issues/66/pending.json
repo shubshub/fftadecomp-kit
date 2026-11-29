@@ -1566,7 +1566,35 @@
           "who": "hitsmaxft-onepr-bab90"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "54ff198c821c9930dfa3fa113857c5274b46541a5e7bcb1c48d4c09f209850fa",
+        "acknowledged_cursor": 7250444072,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "54ff198c821c9930dfa3fa113857c5274b46541a5e7bcb1c48d4c09f209850fa",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080BAB90\",\"who\":\"hitsmaxft-onepr-bab90\",\"claim_id\":7250385048,\"reason\":\"Precise typedconstUnitGroup extern+verifiedROMobject repairedA; standaloneplausible0/no rawaddress, officialmatch exposes pointer-bearing-slot/closure-spill B; knownqueryprofile excludesrootthunk. RetainedParked,evidence\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T04:05:44Z",
+          "id": 7250444072,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T04:05:44Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0441bf14b5d4302ab67849d29b3df646aaece6f4186e0073692dc1657d626890",
+        "result": {
+          "address": "0x080BAB90",
+          "claim_id": 7250385048,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7250444072,
+          "status": "accepted",
+          "who": "hitsmaxft-onepr-bab90"
+        }
+      }
     }
   ],
   "issue": 66,
