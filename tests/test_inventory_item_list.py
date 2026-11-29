@@ -2,17 +2,49 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+KIT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(KIT / 'tools'))
 import inventory_item_list as items
 import owner_admission_profile as admission
 import report_fixtures
 from match_evidence import report_matches
+from refusal import Refusal
 
 SELECTOR = items.named.ITEM_LIST_SELECTOR
+# The profile proves one function; every other address gets this refusal, not an exception.
+REFUSAL = 'conditional-inventory-item-list-v1 has the single owner 0x0808CBDC'
+
+
+class InventoryItemListOwnerGateTests(unittest.TestCase):
+    """The selector is refused for any address but its owner, before any file is read or captured."""
+
+    def test_other_addresses_are_refused_before_the_capture(self):
+        # 0x08000A48 is a merged function, 0x0808D0C4 the function right after the owner (its END),
+        # and the other two are not function entries at all.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for address in (0x08000A48, items.END, items.OWNER - 2, items.OWNER + 1):
+                with self.subTest(address=f'0x{address:08X}'):
+                    with self.assertRaises(Refusal) as caught:
+                        admission.build(root, address, selector=SELECTOR)
+                    self.assertEqual(str(caught.exception), REFUSAL)
+                    self.assertEqual(list(root.iterdir()), [])
+
+    def test_the_gate_belongs_to_this_selector_and_spares_the_owner(self):
+        # An empty root refuses both of these for want of files, but never with the single-owner text.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for address, selector in ((items.OWNER, SELECTOR),
+                                      (0x08000A48, items.named.ABILITY_RANGE_SELECTOR)):
+                with self.subTest(address=f'0x{address:08X}', selector=selector):
+                    with self.assertRaises((ValueError, OSError)) as caught:
+                        admission.build(root, address, selector=selector)
+                    self.assertNotIn('has the single owner', str(caught.exception))
 
 
 @unittest.skipUnless(os.getenv('FFTA_ITEM_LIST_ROOT'), 'requires the USA ROM, item-list source and agbcc')
@@ -157,6 +189,23 @@ class InventoryItemListTests(unittest.TestCase):
         for i,identifier in zip((0,361,363,374),category_ids):
             cpu.mem_write(items.INVENTORY+4*i,struct.pack('<HBB',identifier,3,1))
         self.assertEqual(verify_rows(0),4)
+
+    def match_cli(self, address):
+        """match.py run as from the shell (as __main__), writing no report."""
+        return subprocess.run([sys.executable, str(KIT/'tools/match.py'), '--root', str(self.root), '--no-write',
+                               '--owner-runtime-profile', SELECTOR, f'0x{address:08X}'],
+                              capture_output=True, text=True, timeout=1800,
+                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
+
+    def test_cli_refuses_another_owner_and_still_admits_the_owner(self):
+        # 0x08000A48 is a merged function with its own source: before the gate this was a
+        # FileNotFoundError traceback from the owner-replay capture.
+        refused = self.match_cli(0x08000A48)
+        self.assertEqual((refused.returncode, refused.stdout, refused.stderr), (1, '', f'refused: {REFUSAL}\n'))
+        admitted = self.match_cli(items.OWNER)
+        self.assertEqual(admitted.returncode, 0, admitted.stdout + admitted.stderr)
+        self.assertIn('verdict MATCH - byte identical', admitted.stdout.splitlines())
+        self.assertNotIn('Traceback', admitted.stderr)
 
 
 if __name__ == '__main__':
