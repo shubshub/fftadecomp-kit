@@ -2877,6 +2877,28 @@ value, a range for it, or termination.
 refusals for the three exclusions, and leaves `__modsi3` alone in the remainder
 retry.
 
+Compiler `__divsi3` beside the owner's own jump table, with nothing else, is
+not refused at link time: it composes with the default switch layout
+(`division_switch_profile`). So such an owner takes the signed-quotient branch,
+which proves only a frameless caller and only the fixed table layout, and a
+framed owner or a table behind its literal pool stopped there, outside the
+retry. Now, on a run without `--signed-quotient-profile`, when the link bound
+a table, that branch re-raises its walk's refusal with a fixed prefix:
+
+```
+signed quotient beside a jump table requires a frameless caller and its fixed table layout: <walk refusal>
+```
+
+That text starts the retry above when the object names compiler `__divsi3`
+and none of the addressed spellings. It is the only refusal the retry matches
+by prefix, so the same reason from a link layout or any other walk does not
+start it. Nothing in the retry changes: a refused retry reads `<prefixed
+refusal>; division leaf summary: <reason>`. An owner the branch admits never
+reaches it, and a selector run keeps its own refusal text. Without typed
+objects the retry's owner switch is not taken, so such an owner still refuses
+there. `DIVISION.enabled = False` or `POLICY.enabled = False` restores the
+branch's plain refusal.
+
 Inside either retry, a summarised site is also the buffer proof's inspected
 call (`signed_remainder_leaf_profile.summarised_evidence`). An owner that passes
 no local buffer to any callee, a table owner dividing by constants for example,

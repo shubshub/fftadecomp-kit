@@ -59,6 +59,16 @@ lines under schema `thumb-compiler-division-numeric-leaf-summary-v1`, each
 site naming its runtime.  ``DIVISION.enabled = False`` restores the plain
 refusals for the three new exclusions and leaves `__modsi3` alone in the
 retry.
+
+Compiler `__divsi3` beside the owner's own jump table and nothing else is
+not refused at link time (kit #383), so the owner takes main's signed-quotient
+branch, which proves only a frameless caller and the fixed table layout.  On a
+plain run (no `--signed-quotient-profile`), when the link bound a table, that
+branch re-raises its walk's refusal as ``QUOTIENT_SWITCH_EXCLUSION``, a colon
+and the walk's own reason.  That prefix is the only text the retry matches by
+prefix; the object must name compiler `__divsi3` and no addressed spelling.
+Nothing in the retry changes for it, and ``DIVISION.enabled = False`` (or
+``POLICY.enabled = False``) restores the branch's plain refusal.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -75,6 +85,8 @@ ADDRESSED_NAMES = frozenset(f"func_{entry:08X}" for entry in ENTRIES.values())
 DIVISION_EXCLUSIONS = ("signed quotient excludes other runtime, literal, switch and thunk profiles",
                        "division evidence excludes literal, switch and thunk combinations",
                        "unsigned remainder excludes other runtime, switch, function and thunk profiles")
+# main's signed-quotient branch re-raises its walk's refusal of a table owner with this prefix (plain runs only).
+QUOTIENT_SWITCH_EXCLUSION = "signed quotient beside a jump table requires a frameless caller and its fixed table layout"
 SIGNED = frozenset(("__divsi3", NAME))
 DIVISION_SUMMARY_SCHEMA = "thumb-compiler-division-numeric-leaf-summary-v1"
 DIVISION_FIELD = "* buffer division runtime"
@@ -182,8 +194,11 @@ class Policy:
     def applies(self, args, gate, original, error):
         import library_units
         # The refusal may come before compile_object returned a parsed ELF image.
+        quotient_switch = DIVISION.enabled and type(error) is ValueError and \
+            str(error).startswith(f"{QUOTIENT_SWITCH_EXCLUSION}: ")
         if not self.enabled or _ACTIVE.get() or gate is not None or type(error) is not ValueError or \
-                str(error) not in (EXCLUSION,) + (DIVISION_EXCLUSIONS if DIVISION.enabled else ()) or \
+                str(error) not in (EXCLUSION,) + (DIVISION_EXCLUSIONS if DIVISION.enabled else ()) and \
+                not quotient_switch or \
                 not isinstance(original, dict) or \
                 type(original.get("symbols")) is not list or args.mode != "thumb" or \
                 args.control_flow_profile != "ordinary" or args.label or library_units._selectors(args):
@@ -191,6 +206,9 @@ class Policy:
         undefined = {item.get("name") for item in original["symbols"] if not item.get("section")}
         if str(error) == EXCLUSION:
             return NAME in undefined and ADDRESSED_NAME not in undefined
+        if quotient_switch:
+            # The signed-quotient branch's own refusal: compiler __divsi3, and no addressed spelling of any of the four.
+            return "__divsi3" in undefined and not undefined & ADDRESSED_NAMES
         # A division exclusion: some compiler runtime, and no addressed spelling of any of the four.
         return bool(undefined & set(ENTRIES)) and not undefined & ADDRESSED_NAMES
 
