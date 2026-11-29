@@ -114,13 +114,25 @@ class Rule(unittest.TestCase):
             self.proved(f)
 
     def test_an_untyped_address_word_still_refuses(self):
-        # case1 loads a RAM address word that no object types: the coverage check refuses it, objects or not.
-        for word in ('0x02000000', '0x03001000', '0x08123456'):
+        # case1 loads an address word that no object types: the coverage check refuses it, objects or not.
+        # RAM, IWRAM and ROM words, ROM-mirror words (one the owner's own address in a mirror) and words at
+        # the stack's edges.
+        for word in ('0x02000000', '0x03001000', '0x08123456', '0x0A123456', '0x0C010000', '0x03007FF0',
+                     '0x02FFFFFC'):
             with self.subTest(word=word):
                 f = self.fixture(case1='movs r0, #1\nldr r2, object\nstrh r0, [r2]',
                                  extra=f'.balign 4, 0\nobject: .word {word}\n')
                 with self.assertRaisesRegex(ValueError, f'untyped word 0x[0-9A-F]{{8}} = 0x{int(word, 16):08X}'):
                     self.proved(f)
+
+    def test_the_table_pointer_read_elsewhere_stays_untyped_without_objects(self):
+        # The pointer word stands only as the word its dispatch alone loads; a second PC load of it makes it an
+        # ordinary ROM word, which no object types.
+        f = self.fixture(loads='ldr r3, pointer\n')
+        with self.assertRaisesRegex(ValueError, r'untyped word 0x[0-9A-F]{8} = 0x0801[0-9A-F]{4}'):
+            self.proved(f)
+        # Without the second load the same owner is admitted.
+        self.assertEqual(self.proved(self.fixture())[2], data_buffer.SCHEMA)
 
     def test_the_summary_follows_the_data_list(self):
         typed = {'data': [[8, 'data_02000000', 0]]}
