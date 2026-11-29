@@ -1626,7 +1626,35 @@
           "who": "hitsmaxft-pilot-6ec60"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "1da00dc448f5afd8910be315a5cd86dc5d3dd1e9616826f5e3c9852e3249ece5",
+        "acknowledged_cursor": 7249430417,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "1da00dc448f5afd8910be315a5cd86dc5d3dd1e9616826f5e3c9852e3249ece5",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0806EC60\",\"who\":\"hitsmaxft-pilot-6ec60\",\"claim_id\":7249409137,\"reason\":\"Current default rejects stack index provenance; stack-index-v2 rejects callee indirect switch. Preserved Parked; no bypass or MATCH claim\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:26:22Z",
+          "id": 7249428242,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:26:22Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "4a94662d9d528b4af11f74180a30445135c361a5497215479669992f0d64097b",
+        "result": {
+          "address": "0x0806EC60",
+          "claim_id": 7249409137,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249428242,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-6ec60"
+        }
+      }
     },
     {
       "claim": {
@@ -1658,7 +1686,35 @@
           "who": "hitsmaxft-pilot-123398"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "923fb7bd5031a85940bb2b0ad0a10f144639d4743963bf71f267411265ebe587",
+        "acknowledged_cursor": 7249430417,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "923fb7bd5031a85940bb2b0ad0a10f144639d4743963bf71f267411265ebe587",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08123398\",\"who\":\"hitsmaxft-pilot-123398\",\"claim_id\":7249410102,\"reason\":\"Default and isolated signed-quotient profile hit incompatible callback/quotient proof boundaries; unchanged natural C retained Parked, no bypass\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-11-29T02:26:35Z",
+          "id": 7249430417,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-11-29T02:26:35Z",
+          "user": {
+            "id": 352727,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "4a94662d9d528b4af11f74180a30445135c361a5497215479669992f0d64097b",
+        "result": {
+          "address": "0x08123398",
+          "claim_id": 7249410102,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 352727,
+          "request_id": 7249430417,
+          "status": "accepted",
+          "who": "hitsmaxft-pilot-123398"
+        }
+      }
     }
   ],
   "issue": 66,
