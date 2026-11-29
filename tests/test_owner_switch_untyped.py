@@ -26,6 +26,7 @@ import owner_switch_buffer_profile as owner_switch
 # Modules, not their classes: importing a TestCase class would make it run here again.
 import test_data_buffer_calls as data_calls
 import test_owner_switch_buffers as switch_tests
+import test_owner_switch_frame_thunks as frame_thunk_tests
 
 A = switch_tests.A
 GATE = 'data-buffer evidence requires typed named object relocations'
@@ -52,6 +53,12 @@ u32 func_08000200(u32 phase, u32 value)
     return 0;
 }
 """
+# The same frame owner calling through a function-pointer parameter (`bl _call_via_rN`), still with no object.
+# The call passes two arguments, so neither R0 nor R1 still holds the dispatch's case address or table base.
+UNTYPED_THUNK_FRAME = UNTYPED_FRAME.replace(
+    'u32 func_08000200(u32 phase, u32 value)',
+    'u32 func_08000200(u32 phase, u32 value, void (*hook)(u32 value, u32 more))').replace(
+    'case 3:\n        return 7;', 'case 3:\n        hook(7, 0);\n        return 7;')
 
 
 class Rule(unittest.TestCase):
@@ -127,6 +134,15 @@ class Rule(unittest.TestCase):
                 self.assertTrue(untyped.startswith('no object literals beside the '))
                 self.assertNotIn(data_buffer.PREMISE, untyped)
                 self.assertIn(data_buffer.PREMISE, data_buffer.SUMMARIES[schema])
+        # A manifest without a data list is not one prove() builds (it always records "data"), so it is no
+        # untyped owner's: it keeps the schema's typed summary, and rendering it never raises (the closed-report
+        # replay fixtures render such a data-buffer report).
+        for schema in data_buffer.UNTYPED_SUMMARIES:
+            with self.subTest(schema=schema, manifest='no data list'):
+                self.assertEqual(data_buffer.summary(schema, {'fixture': True}), data_buffer.SUMMARIES[schema])
+                field, *_ = data_buffer.report_lines(schema, A, b'\x70\x47', {'fixture': True}, '0' * 64, b'[]', b'{}',
+                                                     '0' * 64)
+                self.assertEqual(field, data_buffer.calls_field(schema) + data_buffer.SUMMARIES[schema])
         # The function-literal and menu-list schemas have no untyped form.
         for schema in (data_buffer.FUNCTION_SCHEMA, data_buffer.MENU_LIST_SCHEMA):
             with self.subTest(schema=schema):
@@ -145,10 +161,16 @@ class Native(unittest.TestCase):
         cls.runs = {}
         for name, source, callee in (('buffer', switch_tests.PLAIN_SWITCH, data_calls.STORES),
                                      ('frame', UNTYPED_FRAME, 'bx lr'),
+                                     ('thunks', UNTYPED_THUNK_FRAME, 'bx lr'),
                                      ('typed', switch_tests.DATA_SWITCH, data_calls.STORES)):
             if name != 'typed' and 'data_0' in source:
                 raise AssertionError(f'{name}: the fixture names an object')
-            root = switch_tests.build_switch(Path(cls.temporary.name) / name, source, callee)
+            if name == 'thunks':
+                # Linked as main's retried default link links a thunk beside the owner's own table.
+                root = frame_thunk_tests.build_owner(Path(cls.temporary.name) / name, source,
+                                                     [('func_08000400', callee)])
+            else:
+                root = switch_tests.build_switch(Path(cls.temporary.name) / name, source, callee)
             cls.runs[name] = (root, *data_calls.run(root))
 
     @classmethod
@@ -180,6 +202,10 @@ class Native(unittest.TestCase):
 
     def test_an_untyped_frame_owner_matches_and_replays(self):
         self.admitted('frame', data_buffer.OWNER_SWITCH_FRAME_SCHEMA)
+
+    def test_an_untyped_thunk_frame_owner_matches_and_replays(self):
+        report = self.admitted('thunks', data_buffer.OWNER_SWITCH_FRAME_THUNKS_SCHEMA)
+        self.assertTrue(any(line.startswith(frame_thunk_tests.owner_thunks.LINE + ':') for line in report.splitlines()))
 
     def test_a_typed_owner_keeps_its_report(self):
         _, code, output, report = self.runs['typed']
