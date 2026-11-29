@@ -203,6 +203,19 @@ class Native(unittest.TestCase):
                 self.assertNotEqual(forged, report)
                 self.assertFalse(self.replays(run, forged))
 
+    def test_the_data_field_check_refuses_a_forged_summary_on_its_own(self):
+        # Replay checks the data field against the proved manifest before the whole-text comparison
+        # (match_evidence.closed_report); with that comparison passed, the field check alone still refuses.
+        untyped = self.admitted('buffer', data_buffer.SCHEMA)
+        _, _, _, typed = self.runs['typed']
+        field = data_buffer.CALLS_FIELD
+        no_objects, objects = data_buffer.UNTYPED_SUMMARIES[data_buffer.SCHEMA], data_buffer.SUMMARIES[data_buffer.SCHEMA]
+        with patch.object(evidence, 'closed_report', lambda *args, **kwargs: True):
+            self.assertTrue(self.replays('buffer', untyped))
+            self.assertTrue(self.replays('typed', typed))
+            self.assertFalse(self.replays('buffer', untyped.replace(field + no_objects, field + objects)))
+            self.assertFalse(self.replays('typed', typed.replace(field + objects, field + no_objects)))
+
     def test_without_the_policy_the_owner_and_its_report_refuse(self):
         report = self.runs['buffer'][3]
         with patch.object(owner_switch.OWNER_SWITCH_UNTYPED, 'enabled', False):
