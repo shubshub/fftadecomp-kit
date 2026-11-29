@@ -1538,66 +1538,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "9c3a2760af491c1fe64ae408fce9e710e760b87c7ecfeefd5c1c8861a248927c",
-        "acknowledged_cursor": 7249451773,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "9c3a2760af491c1fe64ae408fce9e710e760b87c7ecfeefd5c1c8861a248927c",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0800D324\",\"who\":\"hitsmaxft-pilot-d324\",\"note\":\"User-selected pilot: verify complete MATCH and plausible from provided local reference\"}",
-          "created_at": "2026-11-29T02:28:40Z",
-          "id": 7249451773,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:28:40Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "6d0a2536077a0e9bb3054c84deb72c3e5d406ae569690bf4a092eaf45c871b5c",
-        "result": {
-          "address": "0x0800D324",
-          "claim_id": 7249451773,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 352727,
-          "request_id": 7249451773,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-d324"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "3e4a63978f2d4e00b982869cdd33adc4ec6275fa698b6c6a2e5690b2e2fb0c9b",
-        "acknowledged_cursor": 7249474941,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "3e4a63978f2d4e00b982869cdd33adc4ec6275fa698b6c6a2e5690b2e2fb0c9b",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0800D324\",\"who\":\"hitsmaxft-pilot-d324\",\"claim_id\":7249451773,\"reason\":\"User withdrew pilot; exact bytes but IMPLAUSIBLE due asm and volatile. Preserved Parked and saved full evidence\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-11-29T02:30:52Z",
-          "id": 7249474941,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-29T02:30:52Z",
-          "user": {
-            "id": 352727,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "6b3eef125f726989b87d66fa92c7ce215619762e3299311e008dafa2401aeaad",
-        "result": {
-          "address": "0x0800D324",
-          "claim_id": 7249451773,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 352727,
-          "request_id": 7249474941,
-          "status": "accepted",
-          "who": "hitsmaxft-pilot-d324"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "a57a4f23e689b68b405dd06d18f76bfd8d4b60be18f530a8394abdc822501912",
         "acknowledged_cursor": 7249535853,
         "body_provenance": "acceptance-time",
