@@ -69,6 +69,7 @@ walk for every untracked pointer, stated by standing_premise.LINE in every
 framed report), or termination beyond the bounded run.
 """
 from dataclasses import dataclass
+from types import SimpleNamespace
 import hashlib
 import json
 
@@ -169,29 +170,25 @@ _CONDITIONS = (
     ((0, 1, 3), lambda n, z, c, v: not z and n == v), ((0, 1, 3), lambda n, z, c, v: z or n != v))
 
 
-def run(body, entry, count, destination_alignment, source_alignment, *, maximum=MAX_COUNT):
-    """Execute the helper bytes once on symbolic regions; return the observed effect.
+def _source_byte(offset, cell):
+    """a non-source value"""
+    return isinstance(cell, SourceByte)
 
-    ``maximum`` bounds the count (the buffer summary keeps MAX_COUNT); the
-    step budget bounds the run either way.
 
-    Destination and source are distinct regions whose base addresses are
-    unknown, apart from their low two bits.  Every value the helper could only
-    know by reading memory or an entry register is opaque, and any branch,
-    address or arithmetic that would depend on one is refused.  So a returned
-    result holds for every base address with these low bits and every memory
-    content.
-    """
-    require(type(body) is bytes and len(body) % 2 == 0 and type(entry) is int and
-            type(maximum) is int and type(count) is int and 0 <= count <= maximum and
-            destination_alignment in range(4) and source_alignment in range(4),
-            'copy helper run requires exact bounded inputs')
+def _execute(body, entry, count, alignment, initial, memory, *, name, written):
+    """Run pinned Thumb bytes from ``entry`` on symbolic regions (the shared engine of `run` and of
+    iwram_image_summary_profile).  ``initial`` gives the entry registers that are not opaque tokens,
+    ``alignment`` the low two bits of each region but the stack, ``memory`` the bytes that exist at entry,
+    ``written(offset, cell)`` whether a destination byte may take a value (its docstring names what is
+    allowed) and ``name`` heads every refusal.  Returns the final registers, the entry tokens, the memory and
+    the read, write, trace and entry-read records; the caller states what they must be."""
     entry_tokens = [Token(f'entry-r{i}') for i in range(16)]
     registers = list(entry_tokens)
-    registers[0], registers[1], registers[2] = Pointer('destination', 0), Pointer('source', 0), count
+    for register, value in initial.items():
+        registers[register] = value
     registers[13] = Pointer('stack', 0)
-    alignment = dict(destination=destination_alignment, source=source_alignment, stack=0)
-    memory = {('source', i): SourceByte(i) for i in range(count)}
+    alignment = dict(alignment, stack=0)
+    memory = dict(memory)
     unread, entry_reads = {3, 12}, set()
     reads, writes, trace = [], [], []
     flags = (None, None, None, None)
@@ -206,24 +203,24 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
         registers[register] = value
 
     def cells(pointer, width, write):
-        require(isinstance(pointer, Pointer), 'copy helper accesses memory through a non-pointer')
+        require(isinstance(pointer, Pointer), f'{name} accesses memory through a non-pointer')
         low, high = pointer.offset, pointer.offset + width
         require(width == 1 or (alignment[pointer.region] + low) % 4 == 0,
-                'copy helper word access is unaligned in this case')
+                f'{name} word access is unaligned in this case')
         if pointer.region == 'stack':
             stack_pointer = registers[13]
             require(isinstance(stack_pointer, Pointer) and stack_pointer.region == 'stack' and
                     -4 * FRAME_WORDS <= stack_pointer.offset <= low and high <= 0,
-                    'copy helper stack access leaves its own save words')
+                    f'{name} stack access leaves its own save words')
         else:
             require(0 <= low and high <= count and
                     pointer.region == ('destination' if write else 'source'),
-                    'copy helper access leaves the source and destination ranges')
+                    f'{name} access leaves the source and destination ranges')
         return [(pointer.region, offset) for offset in range(low, high)]
 
     def load(pointer, width):
         keys = cells(pointer, width, False)
-        require(all(key in memory for key in keys), 'copy helper reads a byte it did not save')
+        require(all(key in memory for key in keys), f'{name} reads a byte it did not save')
         reads.append([pointer.region, pointer.offset, width])
         values = tuple(memory[key] for key in keys)
         return _join(values) if width == 4 else values[0]
@@ -234,8 +231,9 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
             value & 255 if type(value) is int else
             value if isinstance(value, (SourceByte, Part)) else _split(value)[0],)
         if pointer.region == 'destination':
-            require(all(isinstance(cell, SourceByte) for cell in values),
-                    'copy helper writes a non-source value to the destination')
+            require(all(written(offset, cell) for offset, cell in zip(range(pointer.offset, pointer.offset + width),
+                                                                      values)),
+                    f'{name} writes {written.__doc__} to the destination')
         for key, cell in zip(keys, values):
             memory[key] = cell
         writes.append([pointer.region, pointer.offset, width])
@@ -243,7 +241,7 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
     def add(value, delta):
         if type(value) is int:
             return (value + delta) & MASK
-        require(isinstance(value, Pointer), 'copy helper computes with an opaque value')
+        require(isinstance(value, Pointer), f'{name} computes with an opaque value')
         return Pointer(value.region, value.offset + delta)
 
     def low_bits(value):
@@ -251,7 +249,7 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
             return value & 3
         if isinstance(value, Pointer):
             return (alignment[value.region] + value.offset) & 3
-        require(isinstance(value, LowBits), 'copy helper computes with an opaque value')
+        require(isinstance(value, LowBits), f'{name} computes with an opaque value')
         return value.bits
 
     def logical(value, old):
@@ -262,32 +260,32 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
     pc, returned = entry, False
     for _ in range(MAX_STEPS):
         offset = pc - entry
-        require(pc % 2 == 0 and 0 <= offset <= len(body) - 2, 'copy helper leaves its pinned bytes')
+        require(pc % 2 == 0 and 0 <= offset <= len(body) - 2, f'{name} leaves its pinned bytes')
         raw = int.from_bytes(body[offset:offset + 2], 'little')
         trace.append(offset)
         next_pc = pc + 2
         if raw & 0xFE00 == 0xB400:                      # PUSH {rlist[, lr]}
             selected = [i for i in range(8) if raw >> i & 1] + ([14] if raw & 0x100 else [])
-            require(selected, 'copy helper pushes no register')
+            require(selected, f'{name} pushes no register')
             values = [get(register) for register in selected]
             registers[13] = add(registers[13], -4 * len(selected))
             for index, value in enumerate(values):
                 store(add(registers[13], 4 * index), 4, value)
         elif raw & 0xFE00 == 0xBC00:                    # POP {rlist}; a PC pop is not modelled
-            require(not raw & 0x100, 'copy helper pops the program counter')
+            require(not raw & 0x100, f'{name} pops the program counter')
             selected = [i for i in range(8) if raw >> i & 1]
-            require(selected, 'copy helper pops no register')
+            require(selected, f'{name} pops no register')
             values = [load(add(registers[13], 4 * index), 4) for index in range(len(selected))]
             registers[13] = add(registers[13], 4 * len(selected))
             for register, value in zip(selected, values):
                 put(register, value)
         elif raw & 0xFF87 == 0x4700:                    # BX Rm
-            require(get(raw >> 3 & 15) == entry_tokens[14], 'copy helper returns other than to its entry LR')
+            require(get(raw >> 3 & 15) == entry_tokens[14], f'{name} returns other than to its entry LR')
             returned = True
             break
         elif raw & 0xF000 == 0xD000 and raw >> 8 & 15 < 14:
             used, test = _CONDITIONS[raw >> 8 & 15]
-            require(all(flags[i] is not None for i in used), 'copy helper branch reads an unknown flag')
+            require(all(flags[i] is not None for i in used), f'{name} branch reads an unknown flag')
             if test(*flags):
                 delta = (raw & 255) << 1
                 next_pc = pc + 4 + (delta - 0x200 if delta & 0x100 else delta)
@@ -299,7 +297,7 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
             flags = logical(raw & 255, flags)
         elif raw & 0xF800 == 0x2800:                    # CMP Rn, #imm8
             value = get(raw >> 8 & 7)
-            require(type(value) is int, 'copy helper compares an opaque value or a pointer')
+            require(type(value) is int, f'{name} compares an opaque value or a pointer')
             flags = _sub_flags(value, raw & 255)
         elif raw & 0xF000 == 0x3000:                    # ADDS/SUBS Rd, #imm8
             register, immediate = raw >> 8 & 7, raw & 255
@@ -323,7 +321,7 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
                 else:
                     mask, other = (right, left) if type(right) is int else (left, right)
                     require(type(mask) is int and mask <= 3,
-                            'copy helper masks more than the known low pointer bits')
+                            f'{name} masks more than the known low pointer bits')
                     value = low_bits(other) & mask
                 put(destination, value)
                 flags = logical(value, flags)
@@ -335,18 +333,18 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
                 put(destination, value)
                 flags = logical(value, flags)
             elif operation == 9:                        # NEGS Rd, Rm
-                require(type(right) is int, 'copy helper negates an opaque value or a pointer')
+                require(type(right) is int, f'{name} negates an opaque value or a pointer')
                 put(destination, -right & MASK)
                 flags = _sub_flags(0, right)
             elif operation == 10:                       # CMP Rn, Rm
                 require(type(left) is int and type(right) is int,
-                        'copy helper compares an opaque value or a pointer')
+                        f'{name} compares an opaque value or a pointer')
                 flags = _sub_flags(left, right)
             else:
-                raise ValueError(f'copy helper executes an unmodelled encoding {raw:04X}')
+                raise ValueError(f'{name} executes an unmodelled encoding {raw:04X}')
         elif raw & 0xF000 == 0xC000:                    # LDMIA/STMIA Rn!, {rlist}
             base, selected = raw >> 8 & 7, [i for i in range(8) if raw >> i & 1]
-            require(selected and base not in selected, 'copy helper block transfer list is ambiguous')
+            require(selected and base not in selected, f'{name} block transfer list is ambiguous')
             pointer = get(base)
             if raw & 0x800:
                 values = [load(add(pointer, 4 * index), 4) for index in range(len(selected))]
@@ -363,8 +361,34 @@ def run(body, entry, count, destination_alignment, source_alignment, *, maximum=
             else:
                 store(pointer, 1, get(raw & 7))
         else:
-            raise ValueError(f'copy helper executes an unmodelled encoding {raw:04X}')
+            raise ValueError(f'{name} executes an unmodelled encoding {raw:04X}')
         pc = next_pc
+    return SimpleNamespace(registers=registers, entry_tokens=entry_tokens, memory=memory, reads=reads,
+                           writes=writes, trace=trace, entry_reads=entry_reads, returned=returned)
+
+
+def run(body, entry, count, destination_alignment, source_alignment, *, maximum=MAX_COUNT):
+    """Execute the helper bytes once on symbolic regions; return the observed effect.
+
+    ``maximum`` bounds the count (the buffer summary keeps MAX_COUNT); the
+    step budget bounds the run either way.
+
+    Destination and source are distinct regions whose base addresses are
+    unknown, apart from their low two bits.  Every value the helper could only
+    know by reading memory or an entry register is opaque, and any branch,
+    address or arithmetic that would depend on one is refused.  So a returned
+    result holds for every base address with these low bits and every memory
+    content.
+    """
+    require(type(body) is bytes and len(body) % 2 == 0 and type(entry) is int and
+            type(maximum) is int and type(count) is int and 0 <= count <= maximum and
+            destination_alignment in range(4) and source_alignment in range(4),
+            'copy helper run requires exact bounded inputs')
+    state = _execute(body, entry, count, dict(destination=destination_alignment, source=source_alignment),
+                     {0: Pointer('destination', 0), 1: Pointer('source', 0), 2: count},
+                     {('source', i): SourceByte(i) for i in range(count)}, name='copy helper', written=_source_byte)
+    registers, entry_tokens, memory, entry_reads = state.registers, state.entry_tokens, state.memory, state.entry_reads
+    reads, writes, trace, returned = state.reads, state.writes, state.trace, state.returned
     require(returned, 'copy helper run reached no return within its step budget')
     require(registers[13] == Pointer('stack', 0) and registers[14] == entry_tokens[14] and
             all(registers[i] == entry_tokens[i] for i in range(4, 13)),

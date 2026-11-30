@@ -2083,6 +2083,71 @@ into its buffer fingerprint. A report without such a call keeps its lines and
 fingerprint. `iwram_image_profile.POLICY` gates the rule; synthetic boundaries
 are in `tests/test_iwram_image.py`.
 
+### The boot image's clear and copy as summarised calls
+
+A frame address passed to the image's clear (`0x03005E78`, `clear(dst, n)`)
+or copy (`0x03005EE8`, `copy(dst, src, n)`) used to stop the walk inside the
+routine at its alignment test (`movs r0, #3; ands` with the pointer), which
+reads the pointer's value:
+
+```
+buffer callee 0x03005E78: unsupported buffer pointer use or escape
+```
+
+`iwram_image_summary_profile` (`iwram-image-routine-summary-v1`) summarises
+such a call where the pinned copy helper is summarised: in the default path's
+plain and function-literal stack-argument proofs built with a copy-helper
+index, in every walk of a function's own frame (the owner's, and each
+inspected callee's), at a call E's resolver answered with the clear's or the
+copy's canonical address, while R0 (or the copy's R0 or R1) holds a tracked
+frame address. The alias pass that follows a caller's pointer into a callee
+does not carry the count, so a callee that forwards the caller's pointer to a
+routine is walked and refused as before; the fill routine (`0x03005EAC`) is
+not summarised. Each obligation refuses with `buffer callee 0x0300....: ...`:
+
+1. The bytes E maps at the address start with the pinned routine: 50 bytes for
+   the clear and 62 for the copy, each with its SHA-256 (`mapped image routine
+   differs from the pinned routine`).
+2. The count (the clear's R1, the copy's R2) is an exact constant from 1 to 256
+   (`image summary count must be an exact constant from 1 to 256`).
+3. No alias is in the count register or LR, and every alias argument and
+   stack-passed pointer word passes the ordinary pointer check.
+4. The routine's effect for that count is proved by executing its pinned bytes
+   on the copy helper's symbolic Thumb engine, once per destination alignment
+   (and, for the copy, source alignment): the clear writes exactly
+   [dst, dst+n) with zeros, the copy writes exactly [dst, dst+n) with the
+   source byte of each offset and reads only [src, src+n); both return through
+   the entry LR with SP, LR and R4-R12 restored and never read the entry R3 or
+   R12; the clear returns R0 = the entry LR, R1 = 0, R2 = dst+n and R3
+   unchanged, the copy R0 = the entry LR, R1 = src+n, R2 = 0 and R3 = dst+n.
+5. A local destination lies in allocated local words and holds no
+   pointer-bearing or return-carrying word; a local source holds no
+   pointer-bearing word; a local source and destination are disjoint.
+6. No word-provenance, callee-frame or other summary context, as for the copy
+   helper, except the default path's division leaf retry, whose runtime
+   summaries replace only calls of the pinned division runtimes.
+
+Every register that may hold a frame address at the return comes back as a
+tracked alias with its exact offset: the clear's R2 = dst+n and an R3 or R12
+alias it never touches, the copy's R1 = src+n, R3 = dst+n and an R12 alias.
+What is dropped is proved by the run to hold no frame address (R0, the entry
+LR; the zeroed count; the clear's entry R2 and the copy's entry R3, written
+before any read), and each dropped alias is named on the report line. A
+returned alias is checked like any other: a later call that receives the
+clear's R2 = dst+n just past a local buffer is refused unless it provably
+overwrites R2 first. R0 at the return is the call's own return address, so the
+owner switch's code-derived register proof (`owner_switch_thunk_profile`)
+treats R0 after a summarised call as the link register.
+
+Each distinct observation is one `* buffer image routine summary:` line (the
+routine, site, count, ranges, returned, kept and dropped registers, the number
+of pointer words and the contract digest), bound into the buffer fingerprint
+and recomputed by replay; E's `* buffer IWRAM image:` line and its premise
+`iwram-boot-image-unmodified-v1` stay as they are. A report without a
+summarised call keeps its lines and fingerprint.
+`iwram_image_summary_profile.POLICY` gates the rule; boundaries are in
+`tests/test_iwram_image_summary.py`.
+
 ### A call target stored into a freshly allocated block
 
 `0x08005954` (task creation) takes a block from the arena allocator
@@ -3381,6 +3446,19 @@ against the proof's own `match` module (`call_via_target_profile.kit_match`):
   fact dies when its register is written, in the caller-clobbered
   registers at every call, and at a join unless every edge brings the same
   value.
+* The boot IWRAM image's function table (`0x0836D4B8`, whose words name the
+  image's routines) is a fact of its own (`call_via_target_profile.TABLES`): a
+  reached PC-relative pool word that is a word-aligned cartridge ROM address
+  outside every indexed span, whose ROM word names a routine of the derived
+  image, is a `TableAddress` fact, and `ldr rD, [rB, #imm]` with one in rB gives
+  the call-target fact of the ROM word at that address when it passes the same
+  test. Both are cartridge ROM bytes at fixed addresses. The table address
+  joins, dies, is copied and crosses calls as a call-target fact does, and the
+  target loaded through it keeps its crossings, so every call it crossed in
+  R4-R11 is checked by the callee-saved walk as below. This resolves image
+  calls the strict walk misses: in a function with a switch, and where the
+  table address is held across calls. Other tables of function pointers are
+  not facts, and neither is a load through a register offset.
 * At the thunk, rN's value comes from that fact or from the calling
   function's own exact value at the site (`call_via_target_profile.strict_known`),
   for `_call_via_r0` to `_call_via_r12`. That is a forward walk of the

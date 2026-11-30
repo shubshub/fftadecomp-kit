@@ -374,6 +374,19 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual(constant.crossed, stored.crossed)
         self.assertEqual(proof.closure_slots.reloads, {-12: {(0x08000500, "constant", 0x08000701)}})
 
+    def test_k7_table_address_reload_keeps_crossings_and_names_the_slot(self):
+        # The image table fact (call_via_target_profile.TableAddress) reloads as the call-target fact does.
+        proof, stack = self.proof(), [(False, False, True)] * 4
+        proof.closure_slots.stores[-12] = {0x08000210}
+        stored = call_via.TableAddress(0x0836D4B8, {("pool", 0x08000230)}, {(0x08000300, 0x08000700, 4)})
+        load = self.instruction(b"\x0a\x68", 0x08000500)         # ldr r2, [r1]
+        _, constant, word_load, _ = closure.word_memory(
+            proof, load, {match.ARM_REG_R1: -12}, {}, stack, {-12: ("constant", stored)}, -16, frozenset())
+        self.assertTrue(word_load)
+        self.assertIs(type(constant), call_via.TableAddress)
+        self.assertEqual((int(constant), constant.origins, constant.crossed),
+                         (0x0836D4B8, {("pool", 0x08000230), ("slot", 0x08000210)}, stored.crossed))
+
     def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True):
         proof = self.proof()
         if reloads:

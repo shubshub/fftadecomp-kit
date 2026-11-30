@@ -18,7 +18,8 @@ exact-word machinery of `protected_descriptor_word_profile` (the `protected-desc
 selector's `word_memory`, `prune_words` and lifetime check, unchanged) on the same proof class, so
 an exact aligned word load of a live closure word yields the value the owner stored there: a frame
 address, whose later accesses are bounds-checked as every alias's are, or a call-target fact
-(`call_via_target_profile.CallTarget`), through which the walk resolves a `_call_via_rN` call.
+(`call_via_target_profile.CallTarget`), through which the walk resolves a `_call_via_rN` call, or an
+image table address (`call_via_target_profile.TableAddress`), through which it loads one.
 Every walk that does not refuse at the trigger is the walk it was before.
 
 The kill set.  Each item removes a word's value (or every word's), so a later load of it refuses:
@@ -178,9 +179,9 @@ def word_memory(proof, instruction, aliases, constants, stack, words, sp_offset,
             del words[slot]       # K5: a walked callee replaces a value with one of the same kind only
     if word_load:
         kind, value = ("pointer", loaded[1]) if loaded is not None else ("constant", word_constant)
-        if isinstance(value, call_via.CallTarget):
+        if isinstance(value, call_via.FACTS):
             stores = slots.stores.get(offset, ())
-            word_constant = value = call_via.CallTarget(
+            word_constant = value = type(value)(
                 value, value.origins | {("slot", site) for site in stores}, value.crossed)
         slots.reloads.setdefault(offset, set()).add((instruction.address, kind, int(value)))
     return loaded, word_constant, word_load, pointer_store
