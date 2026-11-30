@@ -245,6 +245,13 @@ DOUBLE_INTERFACES = {"__floatsidf": (1, 2),
                      "__ltdf2": (4, 1), "__cmpdi2": (4, 1)}
 # kit#375, rule U: the signatures key of a callee's `void *` parameter indices
 VOID_POINTERS = "void-pointer-parameters"
+# kit#410: the signatures key _compare_compiles sets when the unit's `bl memcpy` is agbcc's own block
+# move (compiler_memcpy); Executor.call then requires the call's constant byte count and records it
+COMPILER_MEMCPY = "compiler-memcpy"
+# kit#410: what the record says of those calls (record(), CompilerMemcpyCalls)
+COMPILER_MEMCPY_MODEL = ("the unit never spells memcpy, so each is agbcc's own block move, modelled as C's "
+                         "three-argument `void *memcpy(void *, const void *, size_t)` and untrusted, as a call "
+                         "to a declared extern is")
 MAX_PATHS = 1024
 MAX_STEPS = 20000
 MAX_DECISIONS = 32
@@ -680,6 +687,27 @@ def callback_typedefs(scope):
             sum(bool(re.search(r"\b" + re.escape(name) + r"\b", declaration))
                 for declaration in scope.split(";")
                 if re.match(r"\s*typedef\b", declaration)) == 1}
+
+
+def compiler_memcpy(names, signatures, preprocessed):
+    """kit#410: is the real compile's `bl memcpy` agbcc's own block move?
+
+    A `bl memcpy` in agbcc's output comes from one of two places.  One is the identifier `memcpy`
+    in the preprocessed unit: a declaration, a definition, a call, `__builtin_memcpy`, an attribute
+    or a pragma (translation_unit refuses an asm label).  The other is agbcc itself (gcc 2.9's
+    expr.c), which copies a value it cannot move by pieces with a call to the external `memcpy` from
+    three places: emit_block_move, which every block copy reaches (a struct assignment, an aggregate
+    initialiser, a block-valued expression, and builtins agbcc expands as a block move, such as
+    strcpy of a string of known length and __builtin_apply); emit_push_insn, for the stack part of a
+    struct argument; and expand_assignment, for a struct result.  Each passes C's three arguments,
+    destination, source and byte count, in r0-r2: agbcc's expr.c and optabs.c name memcpy
+    unconditionally, with no bcopy form (its thumb.h also defines TARGET_MEM_FUNCTIONS, the macro
+    stock GCC uses to choose memcpy over bcopy).  So when the preprocessed text, macros and token
+    pastes expanded, never contains `memcpy` and nothing gave it an arity, every such call is the
+    compiler's.  Rule T (COMPILER_COPY) fills the arity first.
+    """
+    return "memcpy" in names and signatures.get("memcpy", (None, None))[1] is None and \
+        "memcpy" not in preprocessed
 
 
 def function_signature(scope, name):
@@ -2156,6 +2184,12 @@ class Executor:
         else:
             self.fail(text, "the callee has no prototype with a fixed argument list, so its "
                       "arguments cannot be compared")
+        if target == "memcpy" and self.signatures.get(COMPILER_MEMCPY):
+            # kit#410 (compiler_memcpy): agbcc's block move copies a complete type, so it passes the
+            # type's nonzero size in r2; any other count is not the call the model stands for
+            if type(self.regs["r2"]) is not int or not self.regs["r2"]:
+                self.fail(text, "a compiler memcpy the source never names copies a non-constant count")
+            record.compiler_memcpy = self.regs["r2"]
         arguments = [self.regs[f"r{n}"] for n in range(min(count, 4))]
         for n in range(4, count):
             arguments.append(self.load(4, False, add(self.regs["sp"], 4 * (n - 4)), text)[0])
@@ -3340,6 +3374,11 @@ class TypedCopies(list):
     """kit#375, rule T: the typed copies of the object and their premise, a tagged result part"""
 
 
+class CompilerMemcpyCalls(list):
+    """kit#410: (instruction index, byte count) of each call to agbcc's own memcpy (compiler_memcpy),
+    a tagged result part"""
+
+
 class StoredTestRereads(list):
     """kit#375, rule R4: the stored-value test re-reads, a tagged result part"""
 
@@ -3874,6 +3913,7 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
     reloads = set()         # kit#165: dead loads whose window holds a spill reload
     tests = set()           # kit#375, rule R4: stored-value test re-reads
     copies = set()          # kit#375, rule T: the typed copies
+    block_moves = set()     # kit#410: agbcc's own memcpy calls, (index, byte count)
     constants = set()       # branch_constants: stores of a branch-proven constant
     operands = set()        # kit#165, R2: `|= ALL_ONES` operand reads a variant compile proves
     # kit#582: the word spills each compile reloads by their low bytes (narrow_spill_reload)
@@ -3898,6 +3938,8 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
                            f"{binding['selector']}; premise: the copy at {show(call.copy_destination)} is read "
                            "only by member, through this function's typed declaration (no other function, "
                            "and no pointer this function does not derive from its base, reads it)")
+            if getattr(call, "compiler_memcpy", None) is not None:
+                block_moves.add((call.index, call.compiler_memcpy))
         # 4. a store must not write back the value it read from the same byte, unless the
         # branch just after `cmp rN, #K` proved its register equal to K on this path
         # (branch_constants): then it stores the constant K, which is what the value is
@@ -4139,6 +4181,7 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
         ((SpillReloads(sorted(reloads)),) if reloads else ()) + \
         ((StoredTestRereads(sorted(tests)),) if tests else ()) + \
         ((TypedCopies(sorted(copies)),) if copies else ()) + \
+        ((CompilerMemcpyCalls(sorted(block_moves)),) if block_moves else ()) + \
         ((OperandReads(sorted(operands)),) if operands else ()) + \
         ((BranchConstants(sorted(constants)),) if constants else ())
     if narrowed_perturbed is not None:
@@ -4510,6 +4553,12 @@ def _compare_compiles(real_assembly, stripped_assembly, preprocessed, symbol, de
             signatures.get("memcpy", (None, None))[1] is None:
         signatures["memcpy"] = (True, 3)
         signatures[(VOID_POINTERS, "memcpy")] = frozenset({0, 1})
+    # kit#410: agbcc's own block move takes the same three arguments, untrusted, with no void-pointer
+    # parameter, so the object's own address keeps rule T's authenticated route.  Not on the
+    # overwritten-store composition route, whose record could not name the calls.
+    if not _ordinary_overwrite and compiler_memcpy(names, signatures, preprocessed):
+        signatures["memcpy"] = (True, 3)
+        signatures[COMPILER_MEMCPY] = True
     narrowed = {}           # kit#582: the perturbed compile's low-byte spill reloads, per function
     if perturbed_assembly is not None:
         _, mapping, _ = perturbed_declaration(declaration)
@@ -4554,11 +4603,13 @@ def record(symbol, results, perturbed=False):
         reloads = next((part for part in extra if isinstance(part, SpillReloads)), [])
         tests = next((part for part in extra if isinstance(part, StoredTestRereads)), [])
         copies = next((part for part in extra if isinstance(part, TypedCopies)), [])
+        block_moves = next((part for part in extra if isinstance(part, CompilerMemcpyCalls)), [])
         operands = next((part for part in extra if isinstance(part, OperandReads)), [])
         narrowed = next((part for part in extra if isinstance(part, NarrowReloads)), [])
         constants = next((part for part in extra if isinstance(part, BranchConstants)), [])
         extra = [part for part in extra if not isinstance(part, (WholeObjectArguments, SpillReloads,
-                                                                 StoredTestRereads, TypedCopies, OperandReads,
+                                                                 StoredTestRereads, TypedCopies,
+                                                                 CompilerMemcpyCalls, OperandReads,
                                                                  NarrowReloads, BranchConstants))]
         unloaded, relied, updates, ordinary, conditional, indirect, premises = (extra + [[]] * 7)[:7]
         parts.append(f"`{name}` agrees on {paths} path{'s' if paths != 1 else ''}; "
@@ -4587,6 +4638,9 @@ def record(symbol, results, perturbed=False):
                       ", ".join(f"{label} compile at {list(n + 1 for n in indices)}" for label, indices in narrowed)
                       if narrowed else "") +
                      (f", typed copies (kit#375): {'; '.join(copies)}" if copies else "") +
+                     (f", compiler memcpy calls (kit#410) at {list(n + 1 for n, _ in block_moves)} with byte "
+                      f"counts {list(count for _, count in block_moves)}: {COMPILER_MEMCPY_MODEL}"
+                      if block_moves else "") +
                      (f", all-ones `|=` operand reads (kit#165): {'; '.join(operands)}" if operands else "") +
                      (f", frame reads under premises: {'; '.join(premises)}" if premises else "") +
                      (f", {loops.describe()}" if loops else "") +
