@@ -3554,7 +3554,8 @@ check, unchanged), as `closure_slot_profile` (`closure-slot-retry-v1`). An
 exact aligned word load of a live word yields what the owner stored there: a
 frame address, whose later accesses are bounds-checked as every alias's are,
 or a call-target fact through which the call-via rule above resolves the
-callback. Only the default route's exact-target proofs take the retry (the
+callback (or the boot image's table address fact, through which the walk loads
+one). Only the default route's exact-target proofs take the retry (the
 five constructors built with `call_via_targets=True`), composed with the
 stack-index retry: each runs only after its own trigger.
 
@@ -3567,8 +3568,9 @@ pointer-bearing slot, so it is never read as a scalar), by:
   new word; a block store refuses;
 * a store the walk cannot place: it refuses while a frame address is live in
   a word, and removes every value otherwise;
-* a join where the values differ (two call-target facts of one value join to
-  the union of their origins and crossings; a fact and a plain value do not);
+* a join where the values differ (two facts of one kind and value, call-target
+  or table address, join to the union of their origins and crossings; a fact
+  and a plain value, or facts of two kinds, do not);
 * a frame change that releases the word; and no frame is allocated after one
   is released, in the owner or any walked callee.
 
@@ -3587,8 +3589,8 @@ address or a stale reach of frame words, when a reloaded word's owner store
 lies on a cycle of the owner's control flow, and when it reloads no word. A
 call-target fact loaded from a word keeps the calls the stored fact crossed
 before the store, so the call-via rule still checks them, and gains the origin
-`slot <store site>`. R4-R11 frame addresses at a call stay the callee-saved
-watch's, as on every default walk.
+`slot <store site>`; so does a table address fact. R4-R11 frame addresses at
+a call stay the callee-saved watch's, as on every default walk.
 
 The report states the trigger and one line per reloaded word, bound into the
 buffer proof fingerprint and recomputed on replay:

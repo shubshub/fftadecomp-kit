@@ -368,13 +368,16 @@ class WalkTests(unittest.TestCase):
         iwram._CACHE.clear()
         self.addCleanup(iwram._CACHE.clear)
 
-    def build(self, owner_body, *, image_text=IMAGE, leaf="movs r0, #0", after_owner=""):
+    def build(self, owner_body, *, image_text=IMAGE, leaf="movs r0, #0", after_owner="", after_table=""):
         with patch.object(fixture, "IMAGE", image_text), patch.object(fixture, "ENTRIES", ENTRIES):
             text = fixture.assembly(owner_body)
         # The fixture's call-free leaf (MAIN calls it too): one instruction and its return.
         self.assertEqual(text.count("leaf:\n    movs r0, #0\n    bx lr\n"), 1)
         self.assertEqual(text.count("owner_end:\n"), 1)
         text = text.replace("leaf:\n    movs r0, #0\n", f"leaf:\n    {leaf}\n")
+        last = f".word 0x{fixture.DESTINATION:08X} + (img_fill - img_start) + 1\n"
+        self.assertEqual(text.count(last), 1)
+        text = text.replace(last, last + after_table)
         (self.root / "f.s").write_text(text.replace("owner_end:\n", "owner_end:\n" + after_owner))
         self.rebuild()
 
@@ -472,6 +475,10 @@ class WalkTests(unittest.TestCase):
         self.assertTrue(any(text.startswith(iwram.FIELD) for text in iwram.lines(proof)))
         self.assertEqual(proof.dependencies[CLEAR], bytes(proof.span(CLEAR)))
         self.assertEqual(proof.iwram_image_calls, {(site, CLEAR)})
+        # The owner switch's link-register proof reads the summarised sites from here.
+        self.assertEqual(image.sites(proof), {site: "clear"})
+        self.assertEqual(image.sites(self.walk(owner(clear(destination="ldr r0, =0x02000000") + "\nmovs r2, #0"))), {})
+        self.assertEqual(image.sites(object()), {})
 
     def test_an_unaligned_clear_and_each_local_copy_shape_are_summarised(self):
         proof = self.walk(owner(clear(destination="add r0, sp, #4\nadds r0, #1", count="movs r1, #7") +
@@ -573,6 +580,28 @@ class WalkTests(unittest.TestCase):
         self.assertIsNone(call_via.table_word(self.proof(), self.symbols["rom_table"]))
         with self.assertRaisesRegex(ValueError, "non-leaf indirect control flow requires linked CFG verification"):
             self.walk_built()
+
+    def test_only_image_routine_words_are_loaded_through_a_table_address(self):
+        # The word after the table's three entries names an indexed ROM function (leaf), not an image routine:
+        # a load of it through the table address gives no fact, and the strict walk, which forgets r4 at the
+        # call, gives no value either.
+        body = (f"ldr r4, =0x{TABLE:08X}\nbl leaf\nldr r2, [r4, #12]\nmov r0, sp\nmovs r1, #8\nbl 0x{VIA2:08X}\n"
+                "movs r2, #0")
+        self.build(owner(body), after_table=".word leaf + 1\n")
+        self.assertEqual(struct.unpack_from("<I", self.rom, TABLE + 12 - BASE)[0], self.symbols["leaf"] + 1)
+        self.assertIsNone(call_via.table_word(self.proof(), TABLE + 12))
+        with self.assertRaisesRegex(ValueError, "non-leaf indirect control flow requires linked CFG verification"):
+            self.walk_built()
+
+    def test_an_unaligned_address_is_not_a_table_word(self):
+        # Bytes 2..5 of a ROM data run spell the clear's Thumb address; an ldr there would read the aligned word
+        # (ARMv4T rotates), so the address is no table word.
+        self.build(owner(clear() + "\nmovs r2, #0"),
+                   after_owner=".balign 4\n.global unaligned\nunaligned:\n    .hword 0, 0x5E79, 0x0300, 0\n")
+        address = self.symbols["unaligned"] + 2
+        self.assertEqual(struct.unpack_from("<I", self.rom, address - BASE)[0], CLEAR + 1)
+        self.assertIsNone(call_via.table_word(self.proof(), address))
+        self.assertEqual(call_via.table_word(self.proof(), TABLE), CLEAR + 1)
 
     def test_a_table_inside_an_indexed_span_is_not_a_fact(self):
         self.build(owner(f"ldr r4, =0x{TABLE:08X}\nbl leaf\nldr r2, [r4]\nmov r0, sp\nmovs r1, #8\n"
