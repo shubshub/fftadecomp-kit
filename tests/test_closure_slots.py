@@ -570,6 +570,38 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual((int(constant), constant.origins, constant.crossed),
                          (0x0836D4B8, {("pool", 0x08000230), ("slot", 0x08000210)}, stored.crossed))
 
+    def test_k6_keeps_a_table_address_word_across_a_store_the_walk_cannot_place(self):
+        # K6 with the image table fact: while a frame address is live in a word, a store the walk cannot place
+        # keeps every word, the table address fact with its origins and crossings unchanged (the store is no
+        # call, and the table's words are cartridge ROM).  A reload then names the slot as K7 does.  With no
+        # frame address live the store removes the fact as it removes every value; with K6 off it refuses.
+        proof, stack = self.proof(), [(False, False, True)] * 4
+        proof.closure_slots.stores[-12] = {0x08000210}
+        fact = call_via.TableAddress(0x0836D4B8, {("pool", 0x08000230)}, {(0x08000300, 0x08000700, 4)})
+        store = self.instruction(b"\x08\x60", 0x08000400)        # str r0, [r1], r1 unplaced
+        live = {-8: ("pointer", -16), -12: ("constant", fact)}
+        words = dict(live)
+        self.assertEqual(closure.word_memory(proof, store, {}, {match.ARM_REG_R0: 3}, stack, words, -16,
+                                             frozenset({-8})), (None, None, False, False))
+        self.assertEqual(words, live)
+        self.assertIs(words[-12][1], fact)
+        self.assertEqual(proof.closure_slots.kept, {0x08000400})
+        load = self.instruction(b"\x0a\x68", 0x08000500)         # ldr r2, [r1], r1 = sp-12
+        _, constant, word_load, _ = closure.word_memory(
+            proof, load, {match.ARM_REG_R1: -12}, {}, stack, words, -16, frozenset({-8}))
+        self.assertTrue(word_load)
+        self.assertIs(type(constant), call_via.TableAddress)
+        self.assertEqual((int(constant), constant.origins, constant.crossed),
+                         (0x0836D4B8, {("pool", 0x08000230), ("slot", 0x08000210)}, fact.crossed))
+        self.assertEqual(proof.closure_slots.reloads, {-12: {(0x08000500, "constant", 0x0836D4B8)}})
+        words = {-12: ("constant", fact)}
+        closure.word_memory(proof, store, {}, {}, stack, words, -16, frozenset())
+        self.assertEqual(words, {})
+        self.assertEqual(proof.closure_slots.kept, {0x08000400})
+        with patch.object(closure.UNPLACED, "enabled", False), \
+                self.assertRaisesRegex(ValueError, "^unknown store can invalidate a live pointer word$"):
+            closure.word_memory(proof, store, {}, {}, stack, dict(live), -16, frozenset({-8}))
+
     def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True, kept=(), root=None,
                  checks=(), records=(), walked=()):
         """``checks``: raw callee-saved premise records in the proof's checker; ``records``: (site, target,
