@@ -298,6 +298,8 @@ class SourceRuleTests(unittest.TestCase):
                                    (f"x = {SYMBOL}.unknown_02;", ".unknown_02` not indexed by one literal"),
                                    (f"p = {SYMBOL}.unknown_02 + 1;", ".unknown_02` not indexed by one literal"),
                                    (f"x = {SYMBOL}.unknown_02[i + 1];", ".unknown_02` not indexed by one literal"),
+                                   (f"x = {SYMBOL}.unknown_02[1 + i];", ".unknown_02` not indexed by one literal"),
+                                   (f"x = {SYMBOL}.unknown_02[0x39 | i];", ".unknown_02` not indexed by one literal"),
                                    (f"x = {SYMBOL}.unknown_02[-1];", ".unknown_02` not indexed by one literal"),
                                    (f"x = {SYMBOL}.unknown_02[1][0];", ".unknown_02[`: more than the member's"),
                                    (f"x = {SYMBOL}.unknown_02[0x3A];", ".unknown_02` not indexed by one literal "
