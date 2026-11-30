@@ -196,6 +196,41 @@ class ClosureNativeTests(unittest.TestCase):
         self.assertRegex(self.report, r"_call_via_r2 = 0x08000701 -> 0x08000700 \(fact; origins pool "
                                       r"0x080002[0-9A-F]{2}, slot 0x080002[0-9A-F]{2}; crossed none\)")
 
+    def test_the_root_walk_check_walks_the_closure_word_call_one_call_down(self):
+        # OWNER_AFTER keeps &closure in R4 across the list walk (for its call to func_08000900 after it), so the
+        # root walk checks the owner's call to the walker with R4 watched; the walker saves R4 in its frame and
+        # calls the adapter.  That check is given its own capture (the adapter's closure-word call, below the
+        # walker's call to the adapter), walks the adapter instead of using its summary, and walks the
+        # closure-word call at its target: no callee-saved premise.
+        import contextlib
+        import io
+        import callee_saved_watch as watch
+        root = index_thunks(build(self.base / "held", OWNER_AFTER, callees(), large=True, function_literal_thunks=True))
+        checks = []
+        real = watch.Checker.call
+
+        def spy(checker, target, watched, constants=None, **kwargs):
+            checks.append((kwargs.get("caller"), target, frozenset(watched), kwargs.get("slot_targets")))
+            return real(checker, target, watched, constants, **kwargs)
+        with patch.object(watch.Checker, "call", spy), patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")), \
+                patch.object(sys, "argv", ["match.py", "--root", str(root), "0x08000200"]), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(match.main(), 0, printed.getvalue()[-3000:])
+        report = (root / "docs/match/08000200.md").read_text()
+        owner = [(watched, targets) for caller, target, watched, targets in checks
+                 if (caller, target) == (A, 0x08000400)]
+        self.assertTrue(owner, checks)
+        for watched, targets in owner:
+            self.assertEqual(watched, {4})
+            ((chain, site), target), = targets.items()
+            self.assertEqual(len(chain), 1)
+            self.assertTrue(0x08000400 <= chain[0] < 0x08000500, hex(chain[0]))
+            self.assertTrue(0x08000500 <= site < 0x08000600, hex(site))
+            self.assertEqual(target, 0x08000700)
+        self.assertNotIn("* callee-saved premise: ", report)
+        self.assertRegex(report, r"the callee-saved check walked the call at 0x0800050[0-9A-F] in 0x08000500 at "
+                                 r"its closure-word target 0x08000700\n")
+
     def test_report_replays_and_binds_every_closure_line(self):
         with patch.dict(os.environ, FFTA_ROM=str(self.root / "baserom.bin")):
             self.assertTrue(evidence.report_matches(self.report, self.root, A))
@@ -856,6 +891,64 @@ class CaptureTests(unittest.TestCase):
         self.assertIsNotNone(summary)
         self.assertIn(("call", 0x08000300, site), {template[:3] for template in summary[3]})
         self.assertEqual(checker.slot_walked, set())
+
+    def nested_rom(self):
+        """F (0x08000300): push {r5, lr}; bl G; pop {r5, pc}.  G (0x08000340): push {lr}; bl _call_via_r2;
+        pop {pc}.  T (0x08000400): bx lr.  The thunk at its ROM address.  F saves the watched R5 in its frame
+        across its call to G, which is skipped with G's summary unless G is walked."""
+        import struct
+        rom = bytearray(0x142300)
+
+        def put(address, *halfwords):
+            for index, halfword in enumerate(halfwords):
+                struct.pack_into("<H", rom, address - match.ROM_BASE + 2 * index, halfword)
+
+        def bl(at, target):
+            offset = target - (at + 4)
+            put(at, 0xF000 | ((offset >> 12) & 0x7FF), 0xF800 | ((offset >> 1) & 0x7FF))
+        put(0x08000300, 0xB520)
+        bl(0x08000302, 0x08000340)
+        put(0x08000306, 0xBD20)
+        put(0x08000340, 0xB500)
+        bl(0x08000342, R2T)
+        put(0x08000346, 0xBD00)
+        put(0x08000400, 0x4770)
+        put(R2T, 0x4710, 0x46C0)
+        spans = ((0x08000300, 8), (0x08000340, 8), (0x08000400, 2), (R2T, 2))
+        mapping = json.dumps([{"rom": f"0x{start:08X}", "end": f"0x{start + size:08X}", "mode": "thumb"}
+                              for start, size in spans]).encode()
+        return match.BufferCallProof(bytes(rom), mapping, stack_arguments=True, call_via_targets=True)
+
+    def test_a_call_on_the_way_to_a_closure_word_target_is_walked_not_summarised(self):
+        import callee_saved_watch as watch
+        here = ((0x08000302,), 0x08000342)
+        # Without a target, G is skipped with its summary and its call stays premised (the saved R5 in F's frame).
+        checker = watch.checker_for(self.nested_rom())
+        self.assertEqual(checker.call(0x08000300, frozenset({5})), {})
+        self.assertIn(("call", 0x08000340, 0x08000342), {record[:3] for record in checker.premises})
+        # With this check's target for G's call one call down, G is walked and the call walked at T.
+        checker = watch.checker_for(self.nested_rom())
+        self.assertEqual(checker.call(0x08000300, frozenset({5}), slot_targets={here: 0x08000400}), {})
+        self.assertEqual(checker.premises, set())
+        self.assertEqual(checker.slot_walked, {(0x08000340, 0x08000342, 0x08000400)})
+        # A target under another chain: G keeps its summary.
+        checker = watch.checker_for(self.nested_rom())
+        checker.call(0x08000300, frozenset({5}), slot_targets={((0x08000304,), 0x08000342): 0x08000400})
+        self.assertIn(("call", 0x08000340, 0x08000342), {record[:3] for record in checker.premises})
+        self.assertEqual(checker.slot_walked, set())
+
+    def test_slot_subtree_matches_a_chain_prefix_only(self):
+        import callee_saved_watch as watch
+        checker = watch.checker_for(self.proof())
+        checker.slot_targets = {((0x08000302, 0x08000350), 0x08000362): 0x08000400}
+        frame = ((0x08000340, 0x08000306, -8),)                   # in G, entered from 0x08000302
+        self.assertTrue(checker.slot_subtree((), 0x08000302))
+        self.assertTrue(checker.slot_subtree(frame, 0x08000350))
+        self.assertFalse(checker.slot_subtree(frame, 0x08000352))
+        self.assertFalse(checker.slot_subtree((), 0x08000350))
+        self.assertFalse(checker.slot_subtree(frame + ((0x08000360, 0x08000354, -16),), 0x08000362))
+        checker.slot_targets = None
+        self.assertFalse(checker.slot_subtree((), 0x08000302))
 
     def test_a_replaced_inspection_voids_the_open_captures(self):
         slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("slot", 0x08000210)})}

@@ -95,7 +95,8 @@ the buffer walk of that call's own subtree notes every visit to a call-via call,
 call sites below the checked call (closure_slot_profile.capture_*).  A call-via call this check
 cannot resolve, at a chain and site where every visit resolved through a closure word to one
 target, is walked at that target (``slot_target``) instead of premised; any other visit, a
-second target, or an inspection replaced by another proof leaves it premised as above.
+second target, or an inspection replaced by another proof leaves it premised as above.  A call on the way to
+such a site is walked rather than skipped with its callee's summary (``slot_subtree``).
 """
 
 import collections
@@ -1230,6 +1231,16 @@ class Checker:
             return None
         self.slot_walked.add((function, site, target))
         return target
+
+    def slot_subtree(self, ctx, site):
+        """Whether the call at ``site`` (in the function ``ctx`` has reached) leads to a closure-word
+        target of the check in progress: a key's chain of call sites begins with this call's.  Such a
+        call is walked rather than skipped with its callee's summary, which is the callee's in every
+        context and keeps that call premised, so the walk reaches it (``slot_target``)."""
+        if not self.slot_targets:
+            return False
+        prefix = tuple(frame[1] - 4 for frame in ctx) + (site,)
+        return any(chain[:len(prefix)] == prefix for chain, _ in self.slot_targets)
 
     def resolve(self, target, constants, watched, *, site=None):
         """The callee proper: the target itself or a call-via thunk's known ROM destination
@@ -2399,6 +2410,8 @@ class Checker:
                     a dependent value, a frame address, a saved word or the caller's frame)."""
                     if self.summarised is not None and mode != PROBE and \
                             not self.summarised(destination, (root,) + tuple(level[0] for level in ctx)):
+                        return None
+                    if mode == ROOT and self.slot_subtree(ctx, site):
                         return None
                     summary = self.isolation(destination)
                     if summary is None:
