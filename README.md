@@ -2276,8 +2276,9 @@ Which callback the task holds at one particular call is a fact about game
 state that a review can prove from the ROM: the writers of the field the
 task comes from, the creator that stored the callback, and that nothing
 rewrites it. It is admitted only through a reviewed, per-address entry in
-the decomp's `config/call_via_premises.json` (`call_via_premise_profile`,
-on exactly the proofs that take fresh-block entries). An entry is keyed by
+the decomp's `config/call_via_premises.json` (`call_via_premise_profile`),
+on the proofs that take fresh-block entries and on the owner switch's
+typed-data proof, at issuance and in replay alike. An entry is keyed by
 the function holding the entering call. Each row names the call `V`
 (`bl F`), the function `F`, the call-via site `S` in `F`, its register, the
 object register and word offset the register is loaded from, and exactly
