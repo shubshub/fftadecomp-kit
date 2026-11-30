@@ -112,8 +112,8 @@ int func_08000200(u16 value, void (*hook)(void), int number)
 """
 # The isolated profile's own shape: admitted today, never retried.
 ISOLATED = HEADER + "int func_08000200(int value)\n{\n    return (s16)value % 7;\n}\n"
-# A frame and a local beside `%` with no table, thunk or literal: refused today by the
-# isolated profile, not by the exclusion, so never retried.
+# A frame and a local beside `%` with no table, thunk or literal: the plain remainder branch's walk
+# refuses it, not the exclusion (that refusal starts the retry: test_division_runtime_walk_retry).
 FRAMED = HEADER + """extern void func_08000400(u16 value, u16 *out);
 int func_08000200(u16 value)
 {
@@ -462,12 +462,12 @@ class SignedRemainderLeafTests(unittest.TestCase):
         self.assertEqual(leaf_lines(report), [])
 
     def test_another_refusal_is_not_retried(self):
-        root = self.fixture("framed", FRAMED)
+        # The remainder branch's refusal of a variable divisor.
+        root = self.fixture("variable", HEADER + "int func_08000200(int value, int divisor)\n{\n"
+                                                 "    return value % divisor;\n}\n")
         with patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):
             code, output = cli(root)
-        self.assertIsInstance(code, str)
-        self.assertNotIn(leaf.EXCLUSION, code)
-        self.assertNotIn(leaf.RETRY, code)
+        self.assertEqual(code, "compile failed:\nsigned remainder requires proven signed16 r0 and nonzero r1")
 
     def test_a_labelled_run_is_not_retried(self):
         with patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):

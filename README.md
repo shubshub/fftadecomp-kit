@@ -3186,6 +3186,39 @@ typed objects (above), within that rule's limits; with
 `DIVISION.enabled = False` or `POLICY.enabled = False` restores the branch's
 plain refusal.
 
+A compiler runtime that no link exclusion refuses takes one of main's four
+plain runtime branches (`__umodsi3`, `__divsi3`, `__modsi3`, `__udivsi3`).
+Their walks have no buffer proof. So a framed owner that holds a local's
+address across a call in a caller-clobbered register stopped there, outside
+the retry, with the plain walk's refusal:
+
+```
+stack aliases cannot cross calls in caller-clobbered registers
+```
+
+That refusal is the plain walk saying it cannot follow the alias. The retry's
+buffer walk is the proof that does follow it, through callee-saved registers
+and inspected callees. main now marks that exact refusal when one of the four
+branches raises it (`signed_remainder_leaf_profile.RuntimeWalkRefusal`, which
+names the branch's runtime). The printed text is unchanged. A marked refusal
+starts the retry above when:
+
+* the run conditions above hold;
+* the retry binds the branch's runtime;
+* the object names that runtime and none of the addressed spellings.
+
+The trigger is not evidence: the retry admits only on its own checks, the same
+as for every other trigger. A refused retry reads `<plain refusal>; division
+leaf summary: <reason>`. Each of the following keeps the plain refusal:
+
+* the same text from any other walk, for example a self-recursive owner's;
+* another refusal from these branches;
+* an addressed spelling;
+* a selector or labelled run.
+
+`signed_remainder_leaf_profile.RUNTIME_WALK.enabled = False` restores the plain
+refusal everywhere.
+
 Inside either retry, a summarised site is also the buffer proof's inspected
 call (`signed_remainder_leaf_profile.summarised_evidence`). An owner that passes
 no local buffer to any callee, a table owner dividing by constants for example,

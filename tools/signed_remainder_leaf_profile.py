@@ -69,6 +69,23 @@ and the walk's own reason.  That prefix is the only text the retry matches by
 prefix; the object must name compiler `__divsi3` and no addressed spelling.
 Nothing in the retry changes for it, and ``DIVISION.enabled = False`` (or
 ``POLICY.enabled = False``) restores the branch's plain refusal.
+
+A compiler runtime that no link exclusion refuses takes one of main's four
+plain runtime branches (`__umodsi3`, `__divsi3`, `__modsi3`, `__udivsi3`),
+whose walks have no buffer proof.  A framed owner that holds a stack alias
+across a call in a caller-clobbered register is refused there with
+``RUNTIME_WALK_TEXT``, which is the plain walk saying it cannot follow that
+alias; the buffer walk of the retry is the proof that follows it, through
+callee-saved registers and inspected callees.  main marks that refusal,
+raised inside one of the four branches and with exactly that text, as a
+``RuntimeWalkRefusal`` naming the branch's runtime; the printed text is
+unchanged.  A marked refusal starts the retry when the run conditions above
+hold, the retry binds the branch's runtime (``names()``), and the object
+names it and no addressed spelling.  The trigger is not evidence: the retry
+admits only on its own checks, which are the ones every other trigger gets.
+The same text from any other walk, another text from these branches, and
+any selector run keep the plain refusal.  ``RUNTIME_WALK.enabled = False``
+restores it everywhere.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -87,6 +104,9 @@ DIVISION_EXCLUSIONS = ("signed quotient excludes other runtime, literal, switch 
                        "unsigned remainder excludes other runtime, switch, function and thunk profiles")
 # main's signed-quotient branch re-raises its walk's refusal of a table owner with this prefix (plain runs only).
 QUOTIENT_SWITCH_EXCLUSION = "signed quotient beside a jump table requires a frameless caller and its fixed table layout"
+# The plain walk's refusal of a stack alias held across a call in R0-R3/R12 (verify_leaf_instructions), which
+# main marks when one of its four plain runtime branches raises it (RuntimeWalkRefusal).
+RUNTIME_WALK_TEXT = "stack aliases cannot cross calls in caller-clobbered registers"
 SIGNED = frozenset(("__divsi3", NAME))
 DIVISION_SUMMARY_SCHEMA = "thumb-compiler-division-numeric-leaf-summary-v1"
 DIVISION_FIELD = "* buffer division runtime"
@@ -137,6 +157,33 @@ class SignPolicy:
 
 
 SIGN = SignPolicy()
+
+
+class RuntimeWalkPolicy:
+    """A plain runtime branch's stack-alias refusal as a retry trigger (``RuntimeWalkRefusal``);
+    ``enabled = False`` keeps the plain refusal."""
+
+    enabled = True
+
+
+RUNTIME_WALK = RuntimeWalkPolicy()
+
+
+class RuntimeWalkRefusal(ValueError):
+    """``RUNTIME_WALK_TEXT`` raised inside main's plain branch for ``runtime``; its text is unchanged."""
+
+    def __init__(self, text, runtime):
+        super().__init__(text)
+        self.runtime = runtime
+
+
+def runtime_walk(error, runtime):
+    """main's refusal ``error`` from its plain branch for compiler ``runtime``, marked when it is the
+    exact stack-alias refusal; any other refusal is returned unchanged."""
+    if not RUNTIME_WALK.enabled or type(error) is not ValueError or str(error) != RUNTIME_WALK_TEXT or \
+            runtime not in ENTRIES:
+        return error
+    return RuntimeWalkRefusal(str(error), runtime)
 
 
 class EvidencePolicy:
@@ -196,14 +243,21 @@ class Policy:
         # The refusal may come before compile_object returned a parsed ELF image.
         quotient_switch = DIVISION.enabled and type(error) is ValueError and \
             str(error).startswith(f"{QUOTIENT_SWITCH_EXCLUSION}: ")
-        if not self.enabled or _ACTIVE.get() or gate is not None or type(error) is not ValueError or \
+        # A plain runtime branch's marked stack-alias refusal, for a runtime the retry binds.
+        branch_walk = RUNTIME_WALK.enabled and type(error) is RuntimeWalkRefusal and \
+            str(error) == RUNTIME_WALK_TEXT and error.runtime in names()
+        if not self.enabled or _ACTIVE.get() or gate is not None or \
+                type(error) is not ValueError and not branch_walk or \
                 str(error) not in (EXCLUSION,) + (DIVISION_EXCLUSIONS if DIVISION.enabled else ()) and \
-                not quotient_switch or \
+                not quotient_switch and not branch_walk or \
                 not isinstance(original, dict) or \
                 type(original.get("symbols")) is not list or args.mode != "thumb" or \
                 args.control_flow_profile != "ordinary" or args.label or library_units._selectors(args):
             return False
         undefined = {item.get("name") for item in original["symbols"] if not item.get("section")}
+        if branch_walk:
+            # The branch's own compiler runtime, and no addressed spelling of any of the four.
+            return error.runtime in undefined and not undefined & ADDRESSED_NAMES
         if str(error) == EXCLUSION:
             return NAME in undefined and ADDRESSED_NAME not in undefined
         if quotient_switch:
