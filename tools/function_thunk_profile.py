@@ -502,6 +502,7 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                         # (call_via_target_profile), as match.py issues it: never for a library unit.
                         # The reviewed fresh-block entries go with them (fresh_block_profile).
                         import fresh_block_profile as fresh_block
+                        import default_stack_index_profile as default_index
                         default_route = buffer_stack_arguments is True and unit_arguments is None
                         make_proof = lambda: BufferCallProof(
                             rom, mapping, stack_arguments=buffer_stack_arguments, loop_replay=True,
@@ -509,7 +510,9 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             switch_callee_index=index if buffer_stack_arguments else None,
                             call_via_targets=default_route,
                             forward_slots=buffer_stack_arguments is True,
-                            fresh_blocks=fresh_block.snapshot(root) if default_route else None)
+                            fresh_blocks=fresh_block.snapshot(root) if default_route else None,
+                            stack_index_premises=default_index.snapshot(root) if buffer_stack_arguments is True
+                            else None)
                         plain = lambda candidate: verify_leaf_instructions(
                             got, address, True, calls, buffer_proof=candidate, incoming_narrow_reads=True)
                         import function_literal_exit_scratch_profile as function_exit
@@ -521,7 +524,6 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             # match.py retries a refused stack-argument walk once at a variable stack
                             # index, or with closure words (closure_slot_profile), and then under the
                             # owner's reviewed callee store bounds (store_bound_premise_profile).
-                            import default_stack_index_profile as default_index
                             import store_bound_premise_profile as store_bound
                             instructions, proof = store_bound.walk(make_proof, run, got, address,
                                                                    default_index.snapshot(root),

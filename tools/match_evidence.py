@@ -542,7 +542,8 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
             switch_callee_index=index_snapshot(root) if indexed else None,
             dead_registers=stack_arguments is True, call_via_targets=stack_arguments is True,
             forward_slots=stack_arguments is True,
-            fresh_blocks=fresh_block.snapshot(root) if stack_arguments is True else None)
+            fresh_blocks=fresh_block.snapshot(root) if stack_arguments is True else None,
+            stack_index_premises=default_index.snapshot(root) if stack_arguments is True else None)
         proof = make_proof()
         if proof.span(address) != data:
             return False

@@ -71,6 +71,8 @@ import library_units
 import rom_mirror
 import counted_stack_cursor_loop as counted_cursor
 import split_join_profile as split_join
+import conflicted_word_profile as conflicted
+import callee_stack_index_profile as callee_index
 import released_scratch_profile as released_scratch
 import iwram_image_profile as iwram_image
 import fresh_block_profile as fresh_block
@@ -2679,7 +2681,7 @@ def verify_function_buffers(data, address, rom, mapping, manifest, premises=None
 
     make_proof = lambda: FunctionBufferCallProof(
         rom, mapping, stack_arguments=True, loop_replay=True, dead_registers=True, call_via_targets=True,
-        forward_slots=True, fresh_blocks=fresh_blocks)
+        forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises)
     if make_proof().span(address) != data:
         raise ValueError("function-buffer caller requires an exact complete mapped span")
     # The default retries: a variable stack index (default_stack_index_profile) or closure words
@@ -3863,13 +3865,15 @@ def join_word(previous, incoming):
     return previous if previous == incoming else None
 
 
-def join_walk_state(previous, outgoing, stack, constants, words, merged_aliases):
+def join_walk_state(previous, outgoing, stack, constants, words, merged_aliases, slots_merge=None):
     """The core walk's join of two states around their already merged register aliases.
 
     A state is (return registers, saved-stack flags, register aliases, constants,
     pointer-bearing slots, words); ``stack``, ``constants`` and ``words`` are the
     outgoing state's own.  The split-join rule merges at its keys through this same
-    function, so the two joins cannot drift apart.
+    function, so the two joins cannot drift apart.  ``slots_merge`` merges the
+    pointer-bearing slots: the exact merge (a disagreeing word refuses) unless the walk
+    keeps conflicted words (conflicted_word_profile).
     """
     return (previous[0] & outgoing[0],
             tuple((saved[0] and incoming[0], saved[1] and incoming[1], saved[2] and incoming[2])
@@ -3877,7 +3881,7 @@ def join_walk_state(previous, outgoing, stack, constants, words, merged_aliases)
             merged_aliases,
             tuple((register, joined) for register, value in previous[3]
                   if (joined := call_via.join(value, constants.get(register))) is not None),
-            merge_possible_aliases(previous[4], outgoing[4]),
+            (slots_merge or merge_possible_aliases)(previous[4], outgoing[4]),
             tuple((slot, joined) for slot, value in previous[5]
                   if (joined := join_word(value, words.get(slot))) is not None))
 
@@ -4101,7 +4105,7 @@ Ledgers = collections.namedtuple("Ledgers", (
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
     "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
-    "closure_captures", "forward_reserved_records"))
+    "closure_captures", "forward_reserved_records", "conflicted_joins", "released_joins", "callee_index_retries"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
@@ -4124,7 +4128,8 @@ LEDGER_KINDS = dict(
     forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
     store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
-    image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence")
+    image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence",
+    conflicted_joins="evidence", released_joins="evidence", callee_index_retries="premise")
 
 
 def _ledger_premised(name, before, after):
@@ -4133,6 +4138,8 @@ def _ledger_premised(name, before, after):
         return False
     if name == "loop_replays":         # a replay that trusts nothing states none (its pruned edges are proved)
         return any(record[3] for callee, records in after.items() for record in records - before.get(callee, set()))
+    if name == "callee_index_retries":  # a callee retry states one only with premise rows
+        return any(callee_index.premised(json.loads(key)) for key in after - before)
     if name == "call_via_records":     # a target the walk resolved from a fact states none
         return any(len(record["premises"]) > len(before.get(key, {}).get("premises", ()))
                    for key, record in after.items())
@@ -4196,7 +4203,7 @@ class BufferCallProof:
     def __init__(self, rom, mapping, stack_arguments=False, *, discarded_exit_scratch=None, bios_fill_proof=None,
                  loop_replay=False, bios_wrappers=False, copy_helper_index=None,
                  switch_callee_index=None, dead_registers=False, call_via_targets=False, forward_slots=False,
-                 fresh_blocks=None):
+                 fresh_blocks=None, stack_index_premises=None):
         # Exact call-via targets (call_via_target_profile) on the default route only: its
         # constructors and their replays opt in; every other route keeps the thunk refusal.
         self.call_via_targets = call_via_targets is True
@@ -4302,6 +4309,13 @@ class BufferCallProof:
         # Disagreeing forward joins a stack-argument walk kept apart (SplitJoins), as
         # (walk, join, register, kept offset, split offset) keys; empty in every other proof.
         self.split_joins = {}
+        # Pointer-bearing local words and released words a stack-argument walk kept without a value at
+        # a join (conflicted_word_profile), as (walk, join, word, offset) records; empty in every other proof.
+        self.conflicted_joins, self.released_joins = set(), set()
+        # The decomp's reviewed stack-index premise file, for the callee retry (callee_stack_index_profile),
+        # and the callees that retry admitted, as canonical record texts; empty in every other proof.
+        self.stack_index_premises = stack_index_premises
+        self.callee_index_retries = set()
         # released_scratch_profile: (callee, return site, register, offset or None) released
         # frame addresses handed back in R2/R3, and (function, site, register) clearing writes.
         self.released_scratch, self.released_kills = set(), set()
@@ -4472,7 +4486,7 @@ class BufferCallProof:
             return None  # summarised by verify_leaf_instructions, never inspected as a callee
         return self.target(address)
 
-    def inspect(self, address, data, entry_constants=None, reserved=None):
+    def inspect(self, address, data, entry_constants=None, reserved=None, caller_pointers=frozenset()):
         # A core walk is in the callee's own frame: no reserved words of another frame apply in it
         # (``reserved`` are its own, from check_reserved_words).
         scope, self.forward_reserved_scope = self.forward_reserved_scope, None
@@ -4486,15 +4500,31 @@ class BufferCallProof:
             entry = {"entry_constants": entry_constants} if entry_constants else {}
             if reserved:
                 entry["forwarded_reserved"] = reserved
+            walk = lambda: verify_leaf_instructions(data, address, True,
+                                                    buffer_proof=self if self.stack_arguments else None,
+                                                    call_resolver=self.resolve_call,
+                                                    runtime_summaries=self.runtime_summaries, **entry)
+            saved = self._snapshot_ledgers() if callee_index.applies(self) else None
             frames = getattr(self, "inspected_frames", None)
             if frames is None:              # a proof built without BufferCallProof.__init__
                 frames = self.inspected_frames = []
             frames.append((address, address + len(data)))
             try:
-                instructions = verify_leaf_instructions(data, address, True,
-                                                        buffer_proof=self if self.stack_arguments else None,
-                                                        call_resolver=self.resolve_call,
-                                                        runtime_summaries=self.runtime_summaries, **entry)
+                try:
+                    instructions = walk()
+                except ValueError as error:
+                    if not callee_index.triggered(self, error):    # never without ``applies``, so ``saved`` is set
+                        raise
+                    # The callee's own frame needs a variable stack index (callee_stack_index_profile).  The refused
+                    # walk's records go: under the policy a join can take another rule (no split join, no counted
+                    # loop), so the retried walk need not repeat them.  In a forwarder's re-run with reserved words
+                    # the policy's variable index refuses (check_reserved_words).
+                    self._restore_ledgers(saved)
+                    try:
+                        instructions, record = callee_index.retry(self, address, data, walk, error, caller_pointers)
+                    except ValueError as reason:
+                        raise ValueError(f"{error}; callee stack-index retry: {reason}") from reason
+                    self.callee_index_retries.add(callee_index.record_key(record))
             finally:
                 frames.pop()
             far_jump.observe(self, address, instructions)
@@ -4566,7 +4596,9 @@ class BufferCallProof:
             iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses),
             image_summaries=None if self.image_summaries is None else
             (dict(self.image_summaries.contracts), dict(self.image_summaries.observations)),
-            closure_captures=closure.capture_snapshot(self))
+            closure_captures=closure.capture_snapshot(self),
+            conflicted_joins=set(self.conflicted_joins), released_joins=set(self.released_joins),
+            callee_index_retries=set(self.callee_index_retries))
 
     def _premised_since(self, saved, now=None):
         """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
@@ -4608,6 +4640,8 @@ class BufferCallProof:
                 ledger.update(values)
         self.split_joins.clear()
         self.split_joins.update(saved.split_joins)
+        self.conflicted_joins, self.released_joins = set(saved.conflicted_joins), set(saved.released_joins)
+        self.callee_index_retries = set(saved.callee_index_retries)
         self.call_via_records.clear()
         self.call_via_records.update(saved.call_via_records)
         self.call_via_effective.clear()
@@ -4683,7 +4717,8 @@ class BufferCallProof:
                 raise ValueError("callee frame origin differs from the exact incoming live stack")
             data = self.span(address)
             entry = call_via.entry_facts(self, constants)
-            instructions, finite_transfers = self.inspect(address, data, **entry)
+            instructions, finite_transfers = self.inspect(address, data, **entry,
+                                                          **callee_index.inspect_context(self, arguments))
             self.dependencies[address] = data
             by_address = {instruction.address: instruction for instruction in instructions}
             trusted_targets = set()
@@ -5363,6 +5398,8 @@ class BufferCallProof:
         if remainder_leaf.is_summaries(self.runtime_summaries):
             lines.extend(self.runtime_summaries.lines())
         lines.extend(split_join.lines(self.split_joins))
+        lines.extend(conflicted.lines(self))
+        lines.extend(callee_index.lines(self))
         lines.extend(call_via.lines(self))
         lines.extend(closure.lines(self))
         lines.extend(function_exit.lines(self))
@@ -5494,6 +5531,12 @@ class BufferCallProof:
             # Only a walk that kept a disagreeing join apart adds this; every other fingerprint is unchanged.
             digest.update(json.dumps([split_join.SCHEMA, split_join.records(self.split_joins)],
                                      separators=(",", ":")).encode())
+        if (conflicted_payload := conflicted.fingerprint_payload(self)) is not None:
+            # Only a walk that kept a word without a value adds this; every other fingerprint is unchanged.
+            digest.update(conflicted_payload)
+        if (callee_index_payload := callee_index.fingerprint_payload(self)) is not None:
+            # Only a walk that retried a callee's own stack index adds this; every other fingerprint is unchanged.
+            digest.update(callee_index_payload)
         import r12_exit_scratch_profile as r12_exit
         if (r12_payload := r12_exit.payload(self)) is not None:
             # Only a root that left its frame address in R12 at a return adds this.
@@ -6244,6 +6287,16 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     split_joins = split_join.SplitJoins(buffer_proof, address) if (
         split_join.POLICY.enabled and thumb and stack_arguments and path_states is None and cursor is None and
         bounded_index is None and type(buffer_proof) in (BufferCallProof, FunctionBufferCallProof)) else None
+    # A pointer-bearing local word that disagrees at a join is kept as conflicted, and every
+    # observation of it refuses (conflicted_word_profile); None keeps the join refusal.
+    conflicted_joins = conflicted.Joins(buffer_proof, address) if conflicted.applies(
+        buffer_proof, thumb, stack_arguments, path_states, cursor, bounded_index,
+        buffer_proof is not None and buffer_proof.word_provenance) else None
+    # A released word that disagrees at a join that nothing else takes is kept with no value
+    # (conflicted_word_profile); None keeps the join refusal.
+    released_joins = conflicted.Joins(buffer_proof, address) if conflicted.released_applies(
+        buffer_proof, thumb, stack_arguments, path_states, cursor,
+        buffer_proof is not None and buffer_proof.word_provenance) else None
     while pending:
         iteration = 0
         if path_states is None:
@@ -6335,6 +6388,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
             if current in owner_switch_branches and local_branches[current] != owner_switch_branches[current]:
                 raise ValueError("owner switch far default differs from its authenticated owner graph")
             calling = False
+        if conflicted_joins is not None and calling and conflicted.held(pointer_slots):
+            raise ValueError(conflicted.CALL)
         if CS_GRP_INT in instruction.groups or calling and not (calls or call_resolver):
             raise ValueError("non-leaf calls and interrupts require linked CFG verification")
         if calling:
@@ -6556,6 +6611,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     # Only the default forwarding proofs (plain BufferCallProof.check_call) take released words.
                     inherited = dict(released=forwarded_slots_profile.inherited(aliases, len(stack))) \
                         if forwarding else {}
+                    if conflicted.unknown_released(inherited.get("released", {})):
+                        # A released word of unknown value is never handed to a call (conflicted_word_profile).
+                        raise ValueError(conflicted.RELEASED_CALL)
                     capture = closure.capture_open(buffer_proof, current)
                     try:
                         returned_aliases = buffer_proof.check_call(operands[0].imm, aliases, stack,
@@ -6683,6 +6741,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     base, offset, stored_registers = stm
                     if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, 4 * len(stored_registers)):
                         raise reserved_reach(offset, 4 * len(stored_registers), "an own frame address STM")
+                    if any(conflicted.is_conflicted(pointer_slots, offset + 4 * index)
+                           for index in range(len(stored_registers))):
+                        raise ValueError(conflicted.ALIAS_ACCESS)
                     for index, register in enumerate(stored_registers):
                         if guarded_live_aliases:
                             buffer_proof.access(offset + 4 * index, 4, stack)
@@ -6696,6 +6757,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     base, offset, destination = ldm
                     if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, 4):
                         raise reserved_reach(offset, 4, "an own frame address LDM")
+                    if conflicted.is_conflicted(pointer_slots, offset):
+                        raise ValueError(conflicted.ALIAS_ACCESS)
                     if guarded_live_aliases:
                         buffer_proof.access(offset, 4, stack)
                     slot = (offset + 4 * len(stack)) // 4
@@ -6769,6 +6832,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                             raise ValueError("stack-alias access is unaligned or outside the tracked frame")
                         if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, width):
                             raise reserved_reach(offset, width, f"an own frame address {instruction.mnemonic}")
+                        # A partial access to a conflicted word is refused below, as for every pointer-bearing
+                        # word; an aligned word access is refused here (conflicted_word_profile).
+                        if conflicted.is_conflicted(pointer_slots, offset):
+                            raise ValueError(conflicted.ALIAS_ACCESS)
                         if guarded_live_aliases:
                             buffer_proof.access(offset, width, stack)
                         allowed_aliases.add(operand.mem.base)
@@ -6831,6 +6898,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                 stack[slot] = (registers[0] in return_registers,
                                                stack[slot][1], stack[slot][2])
                             else:
+                                if conflicted.is_conflicted(pointer_slots, offset):
+                                    raise ValueError(conflicted.READ)
                                 if slot < len(stack) and stack[slot][0]:
                                     assigned_return = registers[0]
                                 if offset in pointer_slots and not word_mode:
@@ -6957,22 +7026,32 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                             instruction, current, successor, previous, outgoing, previous_register_aliases,
                             incoming_aliases, revisit, states, pending):
                         if split_joins is None or not split_joins.applies(current, successor, target_key):
-                            raise
-                        before = dict(previous_register_aliases)
-                        split_joins.divert(
-                            states, pending, target_key, successor, previous, outgoing,
-                            {register: offset for register, offset in incoming_aliases
-                             if register in before and before[register] != offset},
-                            lambda joined: split_join.merge(
-                                joined, outgoing, stack, merge_possible_aliases,
-                                lambda register, first, second: stack_alias_overwritten_before_use(
-                                    data, address, successor, register, decoder) or root_scratch_join_dead(
-                                    buffer_proof, data, address, successor, register, first, second, decoder),
-                                lambda kept, aliases: join_walk_state(kept, outgoing, stack, constants, words,
-                                                                      aliases)))
-                        continue
-                    break
-                merged = join_walk_state(previous, outgoing, stack, constants, words, merged_aliases)
+                            # Only released words disagree: kept with no value (conflicted_word_profile).
+                            merged_aliases = None if released_joins is None else released_joins.merge_released(
+                                previous_register_aliases, incoming_aliases, successor, FORWARD_STALE_BASE)
+                            if merged_aliases is None:
+                                raise
+                        else:
+                            before = dict(previous_register_aliases)
+                            split_joins.divert(
+                                states, pending, target_key, successor, previous, outgoing,
+                                {register: offset for register, offset in incoming_aliases
+                                 if register in before and before[register] != offset},
+                                lambda joined: split_join.merge(
+                                    joined, outgoing, stack, merge_possible_aliases,
+                                    lambda register, first, second: stack_alias_overwritten_before_use(
+                                        data, address, successor, register, decoder) or root_scratch_join_dead(
+                                        buffer_proof, data, address, successor, register, first, second, decoder),
+                                    lambda kept, aliases: join_walk_state(
+                                        kept, outgoing, stack, constants, words, aliases,
+                                        None if conflicted_joins is None else
+                                        lambda first, second: conflicted_joins.merge(first, second, successor))))
+                            continue
+                    else:
+                        break
+                merged = join_walk_state(previous, outgoing, stack, constants, words, merged_aliases,
+                                         None if conflicted_joins is None else
+                                         lambda first, second: conflicted_joins.merge(first, second, successor))
             if (cursor_loops is not None and cursor_loops.settle(target_key, merged)) or previous != merged:
                 states[target_key] = merged
                 pending.append(target_key)
@@ -8322,11 +8401,15 @@ def main():
                                                            function_relocations, thumb,
                                                            rom[addr - ROM_BASE:addr - ROM_BASE + len(got)] == got):
                             raise
-                        # The owner's own guarded table, under the typed-data version-2 buffer proof.
+                        # The owner's own guarded table, under the typed-data version-2 buffer proof.  Its
+                        # callees' stack-index retries read the reviewed premise file, as the report's replay
+                        # (data_buffer_profile.verify_source) does.
+                        import default_stack_index_profile as default_index
                         try:
                             verified_instructions, buffer_proof, data_buffer_schema, data_buffer_evidence = \
                                 data_buffer.prove(got, addr, rom, mapping, data_mapping, calls, data_relocations,
                                                   index=inert_spin.index_snapshot(ROOT),
+                                                  premises=default_index.snapshot(ROOT),
                                                   switch_relocations=switch_relocations,
                                                   readonly_initializer=readonly_binding or None,
                                                   frame_thunks=frame_thunks_link is not None, root=ROOT)
@@ -8427,7 +8510,8 @@ def main():
                         copy_helper_index=inert_spin.index_snapshot(ROOT),
                         switch_callee_index=inert_spin.index_snapshot(ROOT), dead_registers=True,
                         call_via_targets=default_route, forward_slots=True,
-                        fresh_blocks=fresh_block.snapshot(ROOT) if default_route else None)
+                        fresh_blocks=fresh_block.snapshot(ROOT) if default_route else None,
+                        stack_index_premises=default_index.snapshot(ROOT))
                     # A frame-buffer owner's R2/R3 exit scratch (function_literal_exit_scratch_profile).
                     stack_buffer_walk = lambda proof: function_exit.walk(
                         proof, got, addr, mapping, lambda: verify_leaf_instructions(

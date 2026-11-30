@@ -418,7 +418,8 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
             rebuild = lambda: match.FunctionBufferCallProof(
                 rom, mapping, stack_arguments=True, loop_replay=True, bios_wrappers=True,
                 copy_helper_index=index, switch_callee_index=index, dead_registers=True,
-                call_via_targets=True, forward_slots=True, fresh_blocks=fresh_blocks)
+                call_via_targets=True, forward_slots=True, fresh_blocks=fresh_blocks,
+                stack_index_premises=premises)
             proof = rebuild()
     else:
         # The plain path's call rules: direct calls and the canonical _call_via_rN
@@ -443,7 +444,7 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         rebuild = lambda: match.BufferCallProof(
             rom, mapping, stack_arguments=True, loop_replay=True, bios_wrappers=True,
             copy_helper_index=index, switch_callee_index=index, dead_registers=True, call_via_targets=True,
-            forward_slots=True, fresh_blocks=fresh_blocks)
+            forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises)
         proof = rebuild()
     if proof.span(address) != data:
         raise ValueError("data-buffer caller requires an exact complete mapped span")
@@ -692,6 +693,12 @@ FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* 
           # default_stack_index_profile.lines
           "* buffer stack index", "* buffer stack index access", "* buffer stack index initialisation",
           "* buffer stack index premise", "* buffer stack index frame words",
+          # callee_stack_index_profile.FIELDS (callee_stack_index_profile.lines)
+          "* buffer callee stack index", "* buffer callee stack index access",
+          "* buffer callee stack index initialisation", "* buffer callee stack index premise",
+          "* buffer callee stack index frame words",
+          # conflicted_word_profile.lines
+          "* buffer conflicted word join", "* buffer released word join",
           # r12_exit_scratch_profile.lines
           "* buffer exit scratch r12")
 
