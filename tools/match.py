@@ -4072,7 +4072,8 @@ Ledgers = collections.namedtuple("Ledgers", (
     "loop_replays", "dependencies", "callee_clobbers", "callee_trusted", "far_jumps", "bios", "copies", "switches",
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
-    "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries"))
+    "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
+    "closure_captures"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
@@ -4084,6 +4085,8 @@ Ledgers = collections.namedtuple("Ledgers", (
 #   them (the call is then one the walk does not inspect);
 # * "kept": the released-scratch rule's ledgers, which a later call of an inner callee reads; a replaced
 #   inspection leaves them as they are (they only ever mark and refuse).
+# The closure-slot call captures (closure_slot_profile.capture_snapshot) are walk state, not records: "evidence",
+# so an aborted or replaced pass's call-via visits go with it.
 # A ledger with no entry here, or with a kind that is none of the three, is unclassified: an inspection that
 # changed one is kept as it is (``_unclassified_since``), since a later step may refuse by the record.
 LEDGER_KINDS = dict(
@@ -4093,7 +4096,7 @@ LEDGER_KINDS = dict(
     forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
     store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
-    image_summaries="premise")
+    image_summaries="premise", closure_captures="evidence")
 
 
 def _ledger_premised(name, before, after):
@@ -4502,7 +4505,8 @@ class BufferCallProof:
             released_unmarked=set(self.released_unmarked), released_calls=dict(self.released_calls),
             iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses),
             image_summaries=None if self.image_summaries is None else
-            (dict(self.image_summaries.contracts), dict(self.image_summaries.observations)))
+            (dict(self.image_summaries.contracts), dict(self.image_summaries.observations)),
+            closure_captures=closure.capture_snapshot(self))
 
     def _premised_since(self, saved, now=None):
         """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
@@ -4572,6 +4576,7 @@ class BufferCallProof:
             self.switch_callees.records.update(saved.switches)
         if saved.dead is not None:
             self.dead_registers.restore(saved.dead)
+        closure.capture_restore(self, saved.closure_captures)
 
     def _replayed_arguments(self, address, arguments, stack, incoming, protected, **context):
         if self.runtime_summaries is not None and self.runtime_summaries.covers(address):
