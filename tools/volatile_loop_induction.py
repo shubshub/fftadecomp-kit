@@ -215,6 +215,25 @@ after it), which rule 3 reads as straight-line code.
 Premise, printed in each record that relies on this: callees preserve r4-r11
 and sp, and leave their return address only in the register their ROM return
 sites jump through.
+
+BIOS wrappers (bios_wrapper_returns, WRAPPER_NAME).  A callee's return sites
+come from its ROM control flow (popped_return_registers), which does not close
+over an SWI, so an exact BIOS wrapper `svc #n; bx lr` has no known return form
+and every r0-r3 it leaves is named by the call's byte offset in each compile.
+Two compiles that differ in size before the call (the qualifier's dead loads,
+the moved members) then hold different values there, and a comparison that
+reads one refuses.  The wrapper is the one bios-call-inputs-v1 reads inputs
+from (RomInterfaces.bios_wrapper: an indexed Thumb function, an SWI GBATEK
+lists in BIOS_CALLS), and this rule runs only inside that rule's retry
+(volatile_semantics._compare_with_bios, interfaces.bios), the last pass of the
+check: where the induction refuses there after meeting such a wrapper, it is
+run once more with the wrapper's one return site read from its bytes, the `bx
+lr` after the SWI.  GBATEK (BIOS Functions; THUMB.17) has the BIOS return to
+the instruction after the SWI and keep R2 and R4-R14 unchanged, the caller's
+lr among them, so the wrapper returns through lr; that the values it leaves in
+R0, R1 and R3 do not depend on the caller's return address is the premise the
+record prints with each wrapper.  A unit admitted without it, in either pass,
+keeps its record, and a run that refuses again keeps the first refusal.
 """
 
 import re
@@ -225,6 +244,10 @@ import volatile_semantics as vs
 NAME = "relational-loop-induction-v1"
 PREMISE = ("callees preserve r4-r11 and sp, and leave their return address only in the register "
            "their ROM return sites jump through")
+WRAPPER_NAME = "bios-wrapper-return-v1"
+WRAPPER_PREMISE = ("an exact `svc #n; bx lr` wrapper returns through lr: the BIOS returns to the instruction "
+                   "after the SWI and keeps R2 and R4-R14 unchanged (GBATEK, BIOS Functions), and the values it "
+                   "leaves in R0, R1 and R3 do not depend on the caller's return address")
 REGISTERS = tuple(f"r{n}" for n in range(13)) + ("lr",)
 LOW = tuple(f"r{n}" for n in range(8))
 ALU = ("mov", "add", "sub", "neg", "mvn", "and", "orr", "eor", "bic", "mul", "lsl", "lsr", "asr", "ror")
@@ -237,22 +260,30 @@ class Loops(tuple):
     record part (volatile_semantics.record finds it by its attribute)"""
     loop_induction = True
 
-    def __new__(cls, items, joins=(), escaped=()):
+    def __new__(cls, items, joins=(), escaped=(), wrappers=()):
         made = super().__new__(cls, items)
-        made.joins, made.escaped = list(joins), list(escaped)
+        made.joins, made.escaped, made.wrappers = list(joins), list(escaped), list(wrappers)
         return made
 
     def __bool__(self):
-        return bool(len(self) or self.joins)
+        return bool(len(self) or self.joins or self.wrappers)
 
     def describe(self):
         # kit#137: the rules a verdict used beyond the loop cuts are named only when used,
         # so a record without them keeps its text
-        parts = [f"loops by relational induction at instructions {list(self)}"] if len(self) or not self.joins \
-            else []
-        parts += [f"paths merged at instructions {self.joins}"] if self.joins else []
-        parts += [f"cuts entered with the frame escaped at instructions {self.escaped}"] if self.escaped else []
-        return f"{', '.join(parts)} ({NAME}, premise: {PREMISE})"
+        described = []
+        if len(self) or self.joins:
+            parts = [f"loops by relational induction at instructions {list(self)}"] if len(self) else []
+            parts += [f"paths merged at instructions {self.joins}"] if self.joins else []
+            parts += [f"cuts entered with the frame escaped at instructions {self.escaped}"] if self.escaped else []
+            described.append(f"{', '.join(parts)} ({NAME}, premise: {PREMISE})")
+        if self.wrappers:
+            # only where the run needed it, so a record without it keeps its text
+            described.append("BIOS wrappers returning through lr: " +
+                             ", ".join(f"{target} (SWI {swi:#04x} {vs.BIOS_CALLS[swi][0]})"
+                                       for target, swi in self.wrappers) +
+                             f" ({WRAPPER_NAME}, premise: {WRAPPER_PREMISE})")
+        return ", ".join(described)
 
 
 class Retaint(vs.SemanticError):
@@ -276,9 +307,29 @@ class LoopInduction:
     escaped_loops = True
     join_cuts = True
     register_slots = True
+    # reached only from a refusal, in bios-call-inputs-v1's retry, of a run that met an exact BIOS
+    # wrapper (module docstring)
+    bios_wrapper_returns = True
 
     def compare(self, bound, real_assembly, stripped_assembly, preprocessed, symbol, declaration,
                 perturbed_assembly, interfaces):
+        arguments = (bound, real_assembly, stripped_assembly, preprocessed, symbol, declaration,
+                     perturbed_assembly, interfaces)
+        met = set()
+        try:
+            return self._compare(*arguments, wrappers=False, met=met)
+        except vs.SemanticError as error:
+            # only inside bios-call-inputs-v1's retry, the last pass (module docstring, BIOS wrappers)
+            if not self.bios_wrapper_returns or not met or \
+                    not (isinstance(interfaces, vs.RomInterfaces) and interfaces.bios):
+                raise
+            try:
+                return self._compare(*arguments, wrappers=True, met=set())
+            except vs.SemanticError:
+                raise error from None
+
+    def _compare(self, bound, real_assembly, stripped_assembly, preprocessed, symbol, declaration,
+                 perturbed_assembly, interfaces, *, wrappers, met):
         texts = {"real": real_assembly, "stripped": stripped_assembly,
                  "layout-perturbed": perturbed_assembly}
         mapping = vs.perturbed_declaration(declaration)[1] if perturbed_assembly is not None else {}
@@ -290,6 +341,7 @@ class LoopInduction:
                 if name is None or name in contexts:
                     raise bound
                 context = Context(name, texts, symbol, mapping, self)
+                context.wrapper_returns, context.wrappers_met = wrappers, met
                 if not context.has_loops():
                     if not context.join_cuts:
                         raise bound
@@ -331,7 +383,8 @@ class LoopInduction:
                 vs.LOOP_INDUCTION.reset(token)
             return [result + (Loops(sorted(index + 1 for index in contexts[result[0]].used),
                                     joins=sorted(index + 1 for index in contexts[result[0]].joined),
-                                    escaped=sorted(index + 1 for index in contexts[result[0]].entered_escaped)),)
+                                    escaped=sorted(index + 1 for index in contexts[result[0]].entered_escaped),
+                                    wrappers=sorted(contexts[result[0]].wrappers_used)),)
                     if result[0] in contexts else result for result in results]
 
 
@@ -718,6 +771,9 @@ class Context:
         # rule B, on once the loop cuts alone meet a bound: the groups (decisions before the
         # join's immediate dominator, real instruction) whose join is not cut
         self.joining, self.uncut = False, set()
+        # bios-wrapper-return-v1: on in the policy's repeated run; the exact BIOS wrappers whose
+        # return form it read (target, SWI), and (off) the wrappers the run met, shared by the policy
+        self.wrapper_returns, self.wrappers_used, self.wrappers_met = False, set(), set()
         self.reset()
 
     def reset(self):
@@ -774,7 +830,18 @@ class Context:
         if found is None or not isinstance(rom, vs.RomInterfaces):
             return None
         if target not in self.returns:
-            self.returns[target] = popped_return_registers(rom, int(found[1], 16))
+            address = int(found[1], 16)
+            returned = popped_return_registers(rom, address)
+            # the wrapper bios-call-inputs-v1 reads its inputs from (RomInterfaces.bios_wrapper)
+            swi = rom.bios_wrapper(address) if returned is None else None
+            if swi is not None:
+                if self.wrapper_returns:
+                    # bios-wrapper-return-v1: its one return site is the `bx lr` after the SWI
+                    self.wrappers_used.add((target, swi))
+                    returned = frozenset()
+                else:
+                    self.wrappers_met.add(target)
+            self.returns[target] = returned
         return self.returns[target]
 
 
