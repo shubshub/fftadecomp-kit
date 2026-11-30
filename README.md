@@ -2926,10 +2926,12 @@ and none of the addressed spellings. It is the only refusal the retry matches
 by prefix, so the same reason from a link layout or any other walk does not
 start it. Nothing in the retry changes: a refused retry reads `<prefixed
 refusal>; division leaf summary: <reason>`. An owner the branch admits never
-reaches it, and a selector run keeps its own refusal text. Without typed
-objects the retry's owner switch is not taken, so such an owner still refuses
-there. `DIVISION.enabled = False` or `POLICY.enabled = False` restores the
-branch's plain refusal.
+reaches it, and a selector run keeps its own refusal text. An owner with no
+typed object reaches the retry's owner switch only as an owner switch without
+typed objects (above), within that rule's limits; with
+`OWNER_SWITCH_UNTYPED.enabled = False`, such an owner still refuses there.
+`DIVISION.enabled = False` or `POLICY.enabled = False` restores the branch's
+plain refusal.
 
 Inside either retry, a summarised site is also the buffer proof's inspected
 call (`signed_remainder_leaf_profile.summarised_evidence`). An owner that passes
