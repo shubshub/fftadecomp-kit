@@ -44,7 +44,7 @@ STMIA_R2_R3, LDMIA_R2_R3 = 0xc208, 0xca08       # stmia r2!, {r3} / ldmia r2!, {
 LDMIA_R2_R0_R3 = 0xca09                 # ldmia r2!, {r0, r3}
 MOVS_R0_0, MOVS_R1_0, MOVS_R2_0, MOVS_R3_0 = 0x2000, 0x2100, 0x2200, 0x2300
 
-REACHABLE = "forwarded buffer pointer word is reachable through the callee's own frame addresses: "
+REACHABLE = "core walk re-run with reserved forwarded words refused: "
 SYNTACTIC = "forwarded buffer pointer slot needs a callee with only immediate SP uses"
 RE_COVERED = "released forwarded pointer word is re-covered by a callee with non-immediate SP uses"
 
@@ -67,6 +67,13 @@ def walk(fwd_code, extra=None, after=()):
 
 
 SLOT_8 = {(FWD, FWD + 4, -8, -8)}       # FWD's store at FWD+4 of the owner's entry_SP-8 into its entry_SP-8
+NESTED = "an access through the forwarder's own frame address"
+
+
+def counted_reader(words):
+    """D(r2 = the forwarder's mov r2, sp): movs r3,#0; L: ldr r0,[r2]; adds r2,#4; adds r3,#1; cmp r3,#N; bne L;
+    movs r0,#0; movs r2,#0; bx lr - reads N words in a counted loop (cmp, not subs, sets the replay's flags)."""
+    return [0x2300, 0x6810, 0x3204, 0x3301, 0x2b00 | words, 0xd1fa, 0x2000, 0x2200, BX_LR]
 
 
 class AdmittedTests(unittest.TestCase):
@@ -101,6 +108,13 @@ class AdmittedTests(unittest.TestCase):
         fwd_code = [PUSH_LR, 0xb083, STR_R1_SP0, 0xaa02, 0x9201, MOVS_R2_0, D, 0xb003, POP_R0, BX_R0]
         proof = walk(fwd_code, {D: reader})
         self.assertEqual(proof.forward_slot_records, {(FWD, FWD + 4, -16, -8)})
+
+    def test_a_replayed_loop_beside_the_slot(self):
+        # 8-byte frame, slot [sp,#4] (entry_SP-0x8); D reads one word from mov r2, sp (entry_SP-0xC) in a counted
+        # loop, a bounded loop replay that never reaches the slot.
+        proof = walk(forwarder([MOV_R2_SP, D, MOVS_R2_0], frame=SUB8, release=ADD8, store=STR_R1_SP4),
+                     {D: counted_reader(1)})
+        self.assertEqual(proof.forward_reserved_records, {(FWD, (-8,))})
 
     def test_a_nested_callee_reading_its_own_frame_at_the_reserved_offset(self):
         # D gets FWD's own address in R2 and never uses it, but passes its OWN entry_SP-0x8 to E, which reads it:
@@ -182,6 +196,43 @@ class RefusedTests(unittest.TestCase):
         e_code = [LDR_R3_R2, BX_LR]
         self.refuses(forwarder([MOV_R2_SP, D, MOVS_R2_0]), reach(4, -8, "an access through the forwarder's own "
                      "frame address"), {D: d_code, E: e_code})
+
+    def test_a_callee_store_through_the_own_address_into_the_slot(self):
+        # D gets mov r2, sp (the slot word) and stores through it: movs r0,#0; str r0,[r2]; bx lr.  LEAF would then
+        # read zero as its fifth argument, not the owner's pointer the alias walk tracks.
+        self.refuses(forwarder([MOV_R2_SP, D, MOVS_R2_0]), reach(4, -8, NESTED), {D: [MOVS_R0_0, 0x6010, BX_LR]})
+
+    def test_a_replayed_callee_loop_through_the_own_address_reaches_the_slot(self):
+        # As test_a_replayed_loop_beside_the_slot, but two words: the replay's second read is the slot.
+        pattern = REACHABLE + ".*bounded loop replay.*" + NESTED + \
+            r" reaches a reserved forwarded pointer word \(4 bytes at entry_SP-0x8\)$"
+        self.refuses(forwarder([MOV_R2_SP, D, MOVS_R2_0], frame=SUB8, release=ADD8, store=STR_R1_SP4), pattern,
+                     {D: counted_reader(2)})
+
+    def test_two_reserved_words_an_own_read_of_one(self):
+        # Two slots (str r1,[sp] and str r1,[sp,#4]: entry_SP-0xC and -0x8); mov r2,sp; ldr r2,[r2] reads -0xC only.
+        code = [PUSH_LR, SUB8, STR_R1_SP0, STR_R1_SP4, MOV_R2_SP, LDR_R2_R2, LEAF, MOVS_R2_0, ADD8, POP_R0, BX_R0]
+        self.refuses(code, reach(4, -12, "an own frame address ldr"))
+
+    def test_an_own_read_before_a_scalar_store_ends_the_slot(self):
+        # The slot is read through mov r2, sp while it holds the owner's pointer, then a scalar store ends it
+        # (movs r3,#0; str r3,[sp]) and the read value is written through (str r3,[r2]): the word stays reserved
+        # for the whole walk.
+        code = [PUSH_LR, SUB4, STR_R1_SP0, MOV_R2_SP, LDR_R2_R2, MOVS_R3_0, 0x9300, 0x6013, MOVS_R1_0, MOVS_R2_0,
+                ADD4, POP_R0, BX_R0]
+        self.refuses(code, reach(4, -8, "an own frame address ldr"))
+
+    def test_two_re_covered_released_words_an_own_read_of_the_lower(self):
+        # FWD forwards the owner's pointer in two plain slots and releases both; READER inherits them at its
+        # entry_SP-0xC and -0x8, re-covers both with sub sp,#8 and reads -0xC through mov r1, sp, then writes through
+        # what it read.
+        reader = OTHER + 0x600
+        two_slots = [PUSH_LR, SUB8, STR_R1_SP0, STR_R1_SP4, LEAF, ADD8, POP_R0, BX_R0]
+        code = fwd.bodies(after=(0xa800, reader), fwd=two_slots)
+        code[reader] = [PUSH_LR, SUB8, MOV_R1_SP, LDR_R2_R1, MOVS_R0_0, 0x6010, MOVS_R1_0, MOVS_R2_0, ADD8,
+                        POP_R0, BX_R0]
+        with self.assertRaisesRegex(ValueError, reach(4, -12, "an own frame address ldr")):
+            fwd.walk(code)
 
     def test_a_callee_reading_the_slot_through_an_own_address_in_r4(self):
         # FWD keeps mov r4, sp (the slot's own address, entry_SP-0xC) across bl D; D is not walked with it (R4 is

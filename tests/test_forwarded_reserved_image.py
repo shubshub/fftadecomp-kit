@@ -17,7 +17,7 @@ import test_iwram_image_summary as S      # the module, not its classes (they wo
 import iwram_image_summary_profile as image
 
 REFUSAL = r"an image routine summary takes the forwarder's own frame address while words are reserved$"
-REACHABLE = "forwarded buffer pointer word is reachable through the callee's own frame addresses: "
+REACHABLE = "core walk re-run with reserved forwarded words refused: "
 
 # READER(.., s16 *out): ldr r1,[sp]; movs r0,#0; strh r0,[r1]; movs r1,#0; movs r2,#0; bx lr
 READER = """rdr:

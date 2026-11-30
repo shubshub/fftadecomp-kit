@@ -165,7 +165,7 @@ class DefaultForwardingTests(unittest.TestCase):
         reader = OTHER + 0x200
         code = bodies(after=(0xa800, reader))
         code[reader] = [0xb500, 0xb081, 0x4669, 0x680a, 0x2000, 0x6010, 0x2100, 0x2200, 0xb001, 0xbc01, 0x4700]
-        with self.assertRaisesRegex(ValueError, "reachable through the callee's own frame addresses: an own frame "
+        with self.assertRaisesRegex(ValueError, "core walk re-run with reserved forwarded words refused: an own frame "
                                     "address ldr reaches a reserved forwarded pointer word"):
             walk(code)
         with unittest.mock.patch.object(forwarded, "RESERVED_RECHECK", False), \
@@ -182,6 +182,15 @@ class DefaultForwardingTests(unittest.TestCase):
             walk(code)
         # pop {r1, r2} from entry_SP-0xC: its second word is the released one.
         code[reader] = [0xb500, 0xb082, 0xbc06, 0x2100, 0x2200, 0xbc01, 0x4700]
+        with self.assertRaisesRegex(ValueError, "released forwarded pointer word is popped into a register"):
+            walk(code)
+
+    def test_a_return_pop_of_a_released_word(self):
+        # READER: push {lr}; sub sp,#4 (re-covers the released word at its entry_SP-0x8); pop {r1, pc}: r1 would take
+        # the owner's frame address back to the owner untracked.
+        reader = OTHER + 0x200
+        code = bodies(after=(0xa800, reader))
+        code[reader] = [0xb500, 0xb081, 0xbd02]
         with self.assertRaisesRegex(ValueError, "released forwarded pointer word is popped into a register"):
             walk(code)
 
