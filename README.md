@@ -1856,8 +1856,9 @@ with its exact offsets. A split register in R0-R3 that still holds a frame
 address at a return is refused there as any stack address is (`local stack
 pointer escapes through a return register`); R12 keeps its exemption, as in
 every stack-argument walk. Pointer-bearing frame words are never split on: two
-states that meet on one key and disagree on one refuse, while split states that
-never meet again each carry their own words. A counted stack-cursor loop does
+states that meet on one key and disagree on one keep it as a conflicted word
+(next section), while split states that never meet again each carry their own
+words. A counted stack-cursor loop does
 not engage over a split state inside its region, and more than 512 split keys in
 one walk refuse (`split join budget exhausted`).
 
@@ -1876,6 +1877,58 @@ Synthetic and compiled boundaries are in `tests/test_split_joins.py`; the
 joins `tests/test_stack_argument_join_lifetime.py` used to refuse for a live
 read, a callee or a later call are now walked apart, and refused with the rule
 off.
+
+### Words that disagree at a join, kept with no value
+
+Two more joins of the stack-argument walks refuse with `inconsistent possible
+pointer offsets at control-flow join` when one word holds two frame offsets on
+two paths, and in both the word is never a source of a value.
+`tools/conflicted_word_profile.py` joins it with no value instead, in a
+stack-argument walk of the default plain or function-buffer proof (the default
+forwarded slots) with joined states.
+
+**A pointer-bearing local word.** A word of the walk's own frame that holds one
+of its own frame addresses, typically the outgoing fifth argument of two
+different calls on two paths that agbcc leaves behind for the epilogue
+(`0x080DB8AC`: `[sp]` holds `sp+0xa` on one path and `sp+0xe` on the other at
+0x080DB93A). It is kept *conflicted*: still pointer-bearing, with no offset.
+Every observation of it refuses: a load (`a conflicted pointer-bearing local
+word is read`), any access through a stack alias that touches it, LDM and STM
+too (`a stack-alias access touches a conflicted pointer-bearing local word`), a
+POP over it (the walk's rule for every pointer-bearing word), and any call while
+the walk holds one, in its frame or released below SP (`a call while the walk
+holds a conflicted pointer-bearing local word`). A word store or a PUSH over it
+writes it and ends the conflict; ADD SP does not, so a later call or a SUB SP
+that re-allocates it still meets it. A walk with a variable stack-index policy
+refuses every pointer-bearing word already and keeps the join refusal.
+
+**A released forwarded word** (previous section). Two callees on two paths,
+each releasing the owner address it was given, hand back one released word with
+two values (`0x0810DA58` at 0x0810DE12: owner `entry_SP-0x74` holds
+`entry_SP-0x24` or `entry_SP-0x2a`). It is kept released with no known value,
+only where the dead-register, counted-loop and split-join rules do not take the
+join and only when every disagreement there is a released word; this includes
+the default stack-index retry, whose analysis never reads a released word. Every
+read of it refuses as for every released word, a call the walk inspects refuses
+while it would inherit one (`a call the walk inspects would inherit a released
+forwarded pointer word of unknown value`), so no callee's walk and no import of
+a returned word ever sees one, and a trusted call or the code after the return
+is covered by the forwarded-slot premise, which holds whatever the word holds.
+
+Each such join is recorded as (walk, join, word, offset) for every concrete
+offset that met there, bound into the buffer proof fingerprint and stated on one
+line per kind, walk and join; a proof that met none keeps its fingerprint and
+lines:
+
+```
+* buffer conflicted word join: `conflicted-word-join-v1` walk 0x08000000 join 0x0800001A keeps word entry_SP-0x18 (holding entry_SP-0x10 or entry_SP-0xc) as conflicted pointer-bearing words: no load, stack-alias access, POP or call before a store or PUSH writes them
+* buffer released word join: `conflicted-word-join-v1` walk 0x08000000 join 0x08000016 keeps released word entry_SP-0x24 (holding entry_SP-0x10 or entry_SP-0xc) with no known value: never read, as no released word is, and never passed to a call the walk inspects
+```
+
+`conflicted_word_profile.POLICY.enabled` and `RELEASED_POLICY.enabled` turn
+each kind off. `tests/test_conflicted_word_joins.py` covers every observation,
+the merge records, the ledger and two compiled owners replayed through
+`report_matches` (the second under the default stack-index retry).
 
 ### Forwarded buffer pointer slots on the default path
 
@@ -4898,6 +4951,52 @@ loop counter (0..2) indexes two 3-byte local arrays:
 ```
 `default_stack_index_profile.POLICY.enabled = False` restores the plain
 refusals, and a report a retry admitted then fails replay.
+
+#### In a walked callee: the callee's own retry
+
+A callee the default walk inspects (`BufferCallProof.inspect`, the callee's own
+core walk) can refuse with the same three triggers on its own frame: a ROM table
+copied to its stack and read at `t[(u8)index]` (`0x080035A8`), or a table of
+3-byte entries indexed by a descriptor byte (`0x0810D728`).
+`tools/callee_stack_index_profile.py` retries such an inspection (outside the
+closure-slot retry's word walk), and only when the inspection itself refused with
+exactly one of the three messages (a refusal
+of a callee further in carries that callee's prefix and is its own retry's): the
+callee's core walk runs once more with this retry's policy scoped to the callee's
+address and bytes, swapped into the proof for that walk and restored after, so
+an owner retry's own policy is untouched. Everything above holds for the callee:
+accesses proved by value ranges or, for a load, bounded by a row that the
+callee's reviewed entry in `config/stack_index_premises.json` repeats exactly.
+The premise file reaches the proof by its constructor
+(`BufferCallProof(..., stack_index_premises=...)`) on every default route, the
+owner switch's data-buffer proof included, and on its replay, so a report is
+made under the same entries its replay reads: an entry for a callee that needs
+no rows refuses when the report is made, not only when it is replayed.
+
+The inspection never sees the caller's frame. The caller's frame addresses the
+call passes, in R0-R3 or in incoming stack words, are tracked through every
+callee instruction by the argument walk that follows the inspection, which this
+rule leaves unchanged: it checks every access through them and refuses their
+escape. To the analysis R0-R3 are entry values, so a premise row could bound one;
+a row may name a register that carries a caller frame address at the call only
+as the address of a load, `[entry_Rn]` or `[(entry_Rn + k)]`, a read the argument
+walk checks; any other use refuses (`a callee premise row uses a register that
+carries a caller frame address as a value`).
+
+An admitted callee retry is recorded (callee, trigger, copies, evidence), bound
+into the fingerprint and stated with the owner retry's lines, each field named
+for the callee and the callee's address first; a premise row there makes the
+inspection premise-bearing for the dead-register rule:
+
+```
+* buffer callee stack index: 0x08000400: `default-callee-stack-index-retry-v1` after `unsupported stack-address materialization`: ...; 0 accesses proved by in-function ranges, 1 loads under reviewed premise rows, 1 variable derivations
+* buffer callee stack index premise: 0x08000400: site 0x0800041E index (u32)(entry_R0 & 255) < 4, array sp+0x0..+0x8 (entry_SP-0xc..-0x4) s=2, load width 2, unproved runtime premise, accepted by config/stack_index_premises.json
+```
+
+`callee_stack_index_profile.POLICY.enabled = False` restores the inspection's
+refusal. `tests/test_callee_stack_index.py` covers the retry, the entry, the
+caller-pointer rows, a write through a caller pointer the argument walk refuses,
+and two compiled owners replayed through `report_matches`.
 
 ### Reviewed store bounds in a replayed callee loop
 
