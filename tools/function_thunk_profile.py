@@ -525,7 +525,7 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             import store_bound_premise_profile as store_bound
                             instructions, proof = store_bound.walk(make_proof, run, got, address,
                                                                    default_index.snapshot(root),
-                                                                   store_bound.snapshot(root))
+                                                                   store_bound.snapshot(root), root=root)
                         else:
                             proof = make_proof() if buffer_stack_arguments is not None else None
                             instructions = run(proof)

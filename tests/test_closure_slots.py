@@ -1,5 +1,6 @@
 """Closure slots on the default path (closure_slot_profile): the retry, its kill set and its evidence."""
 import ast
+import json
 import os
 import re
 import sys
@@ -16,6 +17,7 @@ import match
 import match_evidence as evidence
 import call_via_target_profile as call_via
 import closure_slot_profile as closure
+import standing_premise
 from test_data_buffer_calls import A, build, run, tools_present
 from test_call_via_targets import index_thunks
 
@@ -106,6 +108,13 @@ BAD = "movs r2, #1\nstr r2, [r1, #64]\nmovs r0, #1\nbx lr"       # far above the
 DEAD = "movs r0, #0\nswi 0x05\nbx lr"                               # refused walk, R0 dead on entry
 CALLS_UNPLACED = "push {lr}\nldr r0, [r0, #8]\nbl 0x08000900\nmovs r0, #1\npop {r1}\nbx r1"
 UNPLACED = "movs r1, #0\nstrb r1, [r0, #2]\nbx lr"                  # a store the walk cannot place
+# K6 (kdes-k6): the callback stores through a pointer read from memory (CALLS_UNPLACED) and then escapes
+# &found to a global; with a frame address as the index of a store the walk cannot place; with a block
+# store through such a pointer.
+UNPLACED_THEN_ESCAPE = ("push {r4, lr}\nadds r4, r1, #0\nldr r0, [r0, #8]\nbl 0x08000900\nldr r3, 1f\n"
+                        "str r4, [r3]\nmovs r0, #1\npop {r4}\npop {r1}\nbx r1\n.align 2\n1: .word 0x02000000")
+ALIAS_INDEX = "push {lr}\nldr r0, [r0, #8]\nmovs r2, #0\nstrb r2, [r0, r1]\nmovs r0, #1\npop {r1}\nbx r1"
+UNPLACED_BLOCK = "push {lr}\nldr r0, [r0, #8]\nmovs r2, #0\nstmia r0!, {r2}\nmovs r0, #1\npop {r1}\nbx r1"
 
 
 # CF-1 (rv-T-2): a walked callee stores a frame address into an owner word.  cf1c: the callback stores
@@ -160,7 +169,8 @@ class ClosureNativeTests(unittest.TestCase):
         self.assertEqual(self.code, 0, self.output[-3000:])
         lines = self.closure_lines(self.report)
         self.assertEqual(len(lines), 3, lines)
-        self.assertTrue(lines[0].startswith(f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: "))
+        # K6 kept nothing: today's summary, and no kept-store line (the record has no "unplaced" key).
+        self.assertEqual(lines[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY}")
         self.assertRegex(lines[1], r"0x08000200 sp-\d+ = pointer sp-\d+; stored at 0x080002[0-9A-F]{2}; "
                                    r"reloaded at 0x0800050[0-9A-F]$")
         self.assertRegex(lines[2], r"0x08000200 sp-\d+ = constant 0x08000701; stored at 0x080002[0-9A-F]{2}; "
@@ -237,9 +247,58 @@ class ClosureNativeTests(unittest.TestCase):
         self.assertIn(f"{closure.TRIGGER}; closure-slot retry: ", output)
         self.assertRegex(output.split("closure-slot retry: ", 1)[1], r"buffer pointers cannot be stored or spilled")
 
-    def test_k6_unplaced_store_with_a_live_pointer_word_refuses(self):
-        self.refused("k6_unplaced", r"0x08000900: unknown store can invalidate a live pointer word",
-                     callback=CALLS_UNPLACED, ninth=UNPLACED)
+    def test_k6_unplaced_store_keeps_the_words_under_the_frame_premise(self):
+        # The callback loads a pointer from the node and calls a function that stores through it while
+        # &found is live in the closure word: the words survive, so the list walker's next adapter call
+        # reloads both, under the frame premise line the report states.
+        root = index_thunks(build(self.base / "k6_kept", OWNER, callees(callback=CALLS_UNPLACED, ninth=UNPLACED),
+                                  large=True, function_literal_thunks=True))
+        code, output, report = run(root)
+        self.assertEqual(code, 0, output[-3000:])
+        lines = report.splitlines()
+        verification = [index for index, line in enumerate(lines) if line.startswith("* verification: ")]
+        self.assertEqual(len(verification), 1, report)
+        self.assertEqual(lines[verification[0] + 1], standing_premise.LINE)
+        self.assertEqual(lines.count(standing_premise.LINE), 1)
+        slots = self.closure_lines(report)
+        self.assertEqual(len(slots), 5, slots)
+        self.assertEqual(slots[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY_KEPT}")
+        # found = 0 survives the kept store (this callback never writes it), so the owner's own reload of it
+        # for the return is a reload of a known constant; the callee that writes it (CALLBACK) leaves none.
+        self.assertRegex(slots[1], r"0x08000200 sp-\d+ = constant 0x00000000; stored at 0x080002[0-9A-F]{2}; "
+                                   r"reloaded at 0x080002[0-9A-F]{2}$")
+        self.assertRegex(slots[2], r"0x08000200 sp-\d+ = pointer sp-\d+; stored at 0x080002[0-9A-F]{2}; "
+                                   r"reloaded at 0x0800050[0-9A-F]$")
+        self.assertRegex(slots[3], r"0x08000200 sp-\d+ = constant 0x08000701; stored at 0x080002[0-9A-F]{2}; "
+                                   r"reloaded at 0x0800050[0-9A-F]$")
+        self.assertEqual(slots[4], f"{closure.LINE}0x08000200 keeps every word across the stores the walk cannot "
+                                   f"place at 0x08000902, under `{standing_premise.POLICY}` (the frame premise line)")
+        with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+            self.assertTrue(evidence.report_matches(report, root, A))
+            # Every K6 line is bound: without the kept line, or with today's summary, the replay refuses.
+            self.assertFalse(evidence.report_matches(report.replace(slots[4] + "\n", ""), root, A))
+            self.assertFalse(evidence.report_matches(report.replace(
+                slots[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY}"), root, A))
+            # The one policy object: off, the replay refuses the walk the report states.
+            with patch.object(closure.UNPLACED, "enabled", False):
+                self.assertFalse(evidence.report_matches(report, root, A))
+
+    def test_k6_escape_after_a_kept_store_refuses(self):
+        # The store the walk cannot place keeps the words; the callback then stores &found to a global.
+        self.refused("k6_escape", r"0x08000700: unknown store can invalidate a live pointer word",
+                     callback=UNPLACED_THEN_ESCAPE, ninth=UNPLACED)
+
+    def test_k6_escape_before_a_store_the_walk_cannot_place_refuses(self):
+        self.refused("k6_escape_first", r"0x08000500: unknown store can invalidate a live pointer word",
+                     adapter_body=adapter(after_reload="ldr r3, 3f\nstr r4, [r3]\n"), callback=CALLS_UNPLACED,
+                     ninth=UNPLACED)
+
+    def test_k6_frame_address_index_refuses(self):
+        self.refused("k6_index", r"0x08000700: unknown store can invalidate a live pointer word", callback=ALIAS_INDEX)
+
+    def test_k6_block_store_refuses(self):
+        self.refused("k6_block", r"0x08000700: descriptor effects require a proved bounded base for block writes",
+                     callback=UNPLACED_BLOCK)
 
 
 class ClosureUnitTests(unittest.TestCase):
@@ -350,14 +409,65 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual(words, {-12: ("constant", 9)})
         self.assertEqual(proof.closure_slots.stores, {-12: {0x08000210}})
 
-    def test_k6_unplaced_store_kills_constants_and_refuses_over_pointers(self):
+    def test_k6_unplaced_store_kills_constants_and_keeps_words_with_a_live_pointer(self):
         proof, stack = self.proof(), [(False, False, True)] * 4
         store = self.instruction(b"\x08\x60", 0x08000400)        # str r0, [r1], r1 unplaced
         words = {-8: ("constant", 5), -12: ("constant", 6)}
         closure.word_memory(proof, store, {}, {}, stack, words, -16, frozenset())
-        self.assertEqual(words, {})
-        with self.assertRaisesRegex(ValueError, "unknown store can invalidate a live pointer word"):
-            closure.word_memory(proof, store, {}, {}, stack, {-8: ("pointer", -16)}, -16, frozenset({-8}))
+        self.assertEqual(words, {})                    # no frame address live: every value removed, as before
+        self.assertEqual(proof.closure_slots.kept, set())
+        fact = call_via.CallTarget(0x08000701, {("pool", 0x08000230)}, {(0x08000300, 0x08000700, 4)})
+        words = {-8: ("pointer", -16), -12: ("constant", fact), -4: ("constant", 6)}
+        kept = dict(words)
+        result = closure.word_memory(proof, store, {}, {match.ARM_REG_R0: 3}, stack, words, -16, frozenset({-8}))
+        self.assertEqual(result, (None, None, False, False))
+        self.assertEqual(words, kept)                  # every word, value, kind and fact unchanged
+        self.assertIs(words[-12][1], fact)
+        self.assertEqual(proof.closure_slots.kept, {0x08000400})
+        for name, code in (("strh r0, [r1, #2]", b"\x48\x80"), ("strb r0, [r1, #3]", b"\xc8\x70")):
+            with self.subTest(name):
+                words = dict(kept)
+                closure.word_memory(proof, self.instruction(code, 0x08000410), {}, {}, stack, words, -16,
+                                    frozenset({-8}))
+                self.assertEqual(words, kept)
+        self.assertEqual(proof.closure_slots.kept, {0x08000400, 0x08000410})
+        with patch.object(closure.UNPLACED, "enabled", False), \
+                self.assertRaisesRegex(ValueError, "^unknown store can invalidate a live pointer word$"):
+            closure.word_memory(proof, store, {}, {}, stack, dict(kept), -16, frozenset({-8}))
+
+    def test_k6_keeps_nothing_on_a_load_and_leaves_placed_stores_to_k1(self):
+        proof, stack = self.proof(), [(False, False, True)] * 4
+        live = {-8: ("pointer", -16), -12: ("constant", 6)}
+        words = dict(live)
+        load = self.instruction(b"\x08\x68", 0x08000400)         # ldr r0, [r1], r1 unplaced
+        self.assertEqual(closure.word_memory(proof, load, {}, {}, stack, words, -16, frozenset({-8})),
+                         (None, None, False, False))
+        self.assertEqual((words, proof.closure_slots.kept), (live, set()))
+        # str r0, [sp, #4] at a callee site while a pointer word is live: placed, so K1 replaces the value
+        # (a walked callee replaces a constant with a constant), and nothing is kept.
+        words = dict(live)
+        closure.word_memory(proof, self.instruction(b"\x01\x90", 0x08000400), {}, {match.ARM_REG_R0: 9}, stack,
+                            words, -16, frozenset({-8}))
+        self.assertEqual((words, proof.closure_slots.kept), ({-8: ("pointer", -16), -12: ("constant", 9)}, set()))
+        # str r0, [r1] with r1 = sp-12: placed through an alias, same.
+        words = dict(live)
+        closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000400), {match.ARM_REG_R1: -12},
+                            {match.ARM_REG_R0: 9}, stack, words, -16, frozenset({-8}))
+        self.assertEqual((words, proof.closure_slots.kept), ({-8: ("pointer", -16), -12: ("constant", 9)}, set()))
+
+    def test_k6_refuses_frame_addresses_in_a_store_the_walk_cannot_place(self):
+        proof, stack = self.proof(), [(False, False, True)] * 4
+        live = {-8: ("pointer", -16), -12: ("constant", 6)}
+        cases = (("value: str r0, [r1], r0 = sp-16", b"\x08\x60", {match.ARM_REG_R0: -16}, {}),
+                 ("index: strb r2, [r0, r1], r1 = sp-16", b"\x42\x54", {match.ARM_REG_R1: -16}, {}),
+                 ("placed base, unknown index: strb r2, [r1, r0], r1 = sp-16", b"\x0a\x54",
+                  {match.ARM_REG_R1: -16}, {}))
+        for name, code, aliases, constants in cases:
+            with self.subTest(name), \
+                    self.assertRaisesRegex(ValueError, "^unknown store can invalidate a live pointer word$"):
+                closure.word_memory(proof, self.instruction(code, 0x08000400), aliases, constants, stack,
+                                    dict(live), -16, frozenset({-8}))
+        self.assertEqual(proof.closure_slots.kept, set())
 
     def test_k7_call_target_reload_keeps_crossings_and_names_the_slot(self):
         proof, stack = self.proof(), [(False, False, True)] * 4
@@ -387,12 +497,14 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual((int(constant), constant.origins, constant.crossed),
                          (0x0836D4B8, {("pool", 0x08000230), ("slot", 0x08000210)}, stored.crossed))
 
-    def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True):
+    def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True, kept=(), root=None):
         proof = self.proof()
         if reloads:
             proof.closure_slots.reloads[-12] = {(0x08000500, "pointer", -16)}
             proof.closure_slots.stores[-12] = {0x08000200}
         proof.closure_slots.data = code
+        proof.closure_slots.kept = set(kept)
+        proof.closure_slots.root = root
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
         items = list(decoder.disasm(code, self.OWNER_SPAN))
@@ -416,13 +528,88 @@ class ClosureUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allocation after deallocation"):
             self.finished(code=bytes.fromhex("00b5" "02b0" "82b0" "00bd"))
 
+    def premise_root(self, code, indexed=None, mode="thumb"):
+        """A decomp root whose ROM holds `code` at the owner, mapped and indexed as one function of
+        `indexed` bytes (default: all of it)."""
+        directory = tempfile.TemporaryDirectory(prefix="closure_k6_")
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        rom = bytearray(0x1000)
+        rom[self.OWNER_SPAN - 0x08000000:self.OWNER_SPAN - 0x08000000 + len(code)] = code
+        (root / "baserom.bin").write_bytes(bytes(rom))
+        end = self.OWNER_SPAN + (len(code) if indexed is None else indexed)
+        (root / "config").mkdir()
+        (root / "symbols").mkdir()
+        (root / "config/functions.json").write_text(json.dumps(
+            [{"rom": f"0x{self.OWNER_SPAN:08X}", "end": f"0x{end:08X}", "mode": mode}]))
+        (root / "symbols/functions.txt").write_text(
+            f"{self.OWNER_SPAN:08X} {end:08X} {end - self.OWNER_SPAN} 0 return\n")
+        return root
+
+    def test_k6_finish_requires_the_frame_premise_and_records_the_sites(self):
+        framed = bytes.fromhex("00b5" "00bd")                      # push {lr}; pop {pc}
+        root = self.premise_root(framed)
+        with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+            proof = self.finished(code=framed, kept={0x08000410, 0x08000402}, root=root)
+            self.assertEqual(proof.closure_retry["unplaced"],
+                             {"premise": standing_premise.POLICY, "sites": [0x08000402, 0x08000410]})
+            self.assertNotIn("unplaced", self.finished(code=framed, root=root).closure_retry)
+            self.assertNotIn("unplaced", self.finished(code=framed).closure_retry)   # nothing kept: no root needed
+            with self.assertRaisesRegex(ValueError, f"^{closure.NO_ROOT}$"):
+                self.finished(code=framed, kept={0x08000402})
+            # require(): the owner's whole indexed span, as the ROM holds it, and a frame.
+            frameless = bytes.fromhex("7047")                       # bx lr
+            for name, code, candidate in (
+                    ("frameless", frameless, self.premise_root(frameless)),
+                    ("not the indexed span", framed, self.premise_root(framed, indexed=8)),
+                    ("not the ROM's bytes", framed, self.premise_root(bytes.fromhex("00b5" "01bd")))):
+                with self.subTest(name), patch.dict(os.environ, FFTA_ROM=str(candidate / "baserom.bin")), \
+                        self.assertRaisesRegex(ValueError, "untracked-pointer-frame-v1|frame premise"):
+                    self.finished(code=code, kept={0x08000402}, root=candidate)
+
+    def test_k6_escape_refuses_whatever_was_kept(self):
+        # The #350 watch's premises are read over the whole walk at finish, after every kept store.
+        import callee_saved_watch as watch
+        framed = bytes.fromhex("00b5" "00bd")
+        root = self.premise_root(framed)
+        for premises in ([f"* callee-saved premise: x; {watch.ESCAPE_PREMISE}"],
+                         [f"* callee-saved premise: y; {watch.STALE_PREMISE}"],
+                         [f"{watch.FACT_PREFIX} G may still hold the frame address"]):
+            with self.subTest(premises=premises), patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")), \
+                    self.assertRaisesRegex(ValueError, "escaped, dangling and stale-reach"):
+                self.finished(code=framed, premises=premises, kept={0x08000402}, root=root)
+
+    def test_k6_lines_state_the_kept_sites_only_when_there_are_any(self):
+        proof = self.proof()
+        record = {"policy": closure.NAME, "address": 0x08000200, "trigger": closure.TRIGGER,
+                  "slots": [[-12, [0x08000210], [[0x08000500, "pointer", -16]]]]}
+        proof.closure_retry = dict(record)
+        plain = closure.lines(proof)
+        self.assertEqual(plain, [f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY}",
+                                 f"{closure.LINE}0x08000200 sp-12 = pointer sp-16; stored at 0x08000210; "
+                                 f"reloaded at 0x08000500"])
+        proof.closure_retry = dict(record, unplaced={"premise": standing_premise.POLICY,
+                                                     "sites": [0x08000402, 0x08000410]})
+        self.assertEqual(closure.lines(proof), [
+            f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY_KEPT}", plain[1],
+            f"{closure.LINE}0x08000200 keeps every word across the stores the walk cannot place at 0x08000402, "
+            f"0x08000410, under `untracked-pointer-frame-v1` (the frame premise line)"])
+        self.assertNotEqual(closure.SUMMARY_KEPT, closure.SUMMARY)
+
     def test_fingerprint_binds_the_record(self):
         proof = self.proof()
         plain = proof.fingerprint()
         proof.closure_retry = {"policy": closure.NAME, "address": 1, "trigger": closure.TRIGGER, "slots": []}
         first = proof.fingerprint()
         proof.closure_retry = dict(proof.closure_retry, slots=[[-12, [2], [[3, "pointer", -16]]]])
-        self.assertEqual(len({plain, first, proof.fingerprint()}), 3)
+        second = proof.fingerprint()
+        self.assertEqual(len({plain, first, second}), 3)
+        # K6's kept sites and premise are bound too.
+        kept = dict(proof.closure_retry, unplaced={"premise": standing_premise.POLICY, "sites": [4]})
+        proof.closure_retry = kept
+        third = proof.fingerprint()
+        proof.closure_retry = dict(kept, unplaced={"premise": standing_premise.POLICY, "sites": [4, 6]})
+        self.assertEqual(len({second, third, proof.fingerprint()}), 3)
 
     def test_summary_result_passes_every_word_through_unchanged(self):
         proof = self.proof()
@@ -470,6 +657,43 @@ class ClosureUnitTests(unittest.TestCase):
         code = bytes.fromhex("0020" "0328" "01d0" "0130" "fbe7" "7047")
         items = list(decoder.disasm(code, 0x08000200))
         self.assertEqual(closure._cyclic_sites(items), {0x08000202, 0x08000204, 0x08000206, 0x08000208})
+
+
+class RootPlumbingTests(unittest.TestCase):
+    """K6 requires the report's root (standing_premise.require): every call into the closure-slot retry
+    passes it, so no path keeps words without the frame premise check."""
+
+    ENTRIES = {"match.py": {"closure.walk", "data_buffer.prove", "store_bound.walk", "verify_function_buffers"},
+               "match_evidence.py": {"store_bound.walk", "verify_function_buffers"},
+               "store_bound_premise_profile.py": {"closure.walk"},
+               "data_buffer_profile.py": {"closure.retry", "prove"},
+               "function_thunk_profile.py": {"store_bound.walk"},
+               "closure_slot_profile.py": {"retry", "activate"}}
+    EXPECTED = {"match.py": ["closure.walk", "data_buffer.prove", "data_buffer.prove", "data_buffer.prove",
+                             "store_bound.walk", "verify_function_buffers"],
+                "match_evidence.py": ["store_bound.walk", "verify_function_buffers"],
+                "store_bound_premise_profile.py": ["closure.walk"],
+                "data_buffer_profile.py": ["closure.retry", "closure.retry", "prove"],
+                "function_thunk_profile.py": ["store_bound.walk"],
+                "closure_slot_profile.py": ["activate", "retry"]}
+
+    @staticmethod
+    def name(node):
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return f"{node.value.id}.{node.attr}"
+        return None
+
+    def test_every_entry_call_passes_the_root(self):
+        found = {}
+        for path, names in self.ENTRIES.items():
+            for node in ast.walk(ast.parse((ROOT / "tools" / path).read_text())):
+                if isinstance(node, ast.Call) and self.name(node.func) in names:
+                    found.setdefault(path, []).append(self.name(node.func))
+                    with self.subTest(path=path, line=node.lineno):
+                        self.assertIn("root", {keyword.arg for keyword in node.keywords})
+        self.assertEqual({path: sorted(calls) for path, calls in found.items()}, self.EXPECTED)
 
 
 class OptInSiteTests(unittest.TestCase):

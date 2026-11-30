@@ -391,12 +391,13 @@ def retry(error, make_proof, run, data, address, index_premises, premises):
     return instructions, proof
 
 
-def walk(make_proof, run, data, address, index_premises, premises):
+def walk(make_proof, run, data, address, index_premises, premises, *, root=None):
     """``closure_slot_profile.walk`` (the plain walk and the default stack-index or closure-slot retry),
-    and on a store-bound trigger this rule's retry, whose passes take only the stack-index retry."""
+    and on a store-bound trigger this rule's retry, whose passes take only the stack-index retry.
+    ``root``, the decomp root the report is for, goes to the closure-slot retry (its K6)."""
     import closure_slot_profile as closure
     try:
-        return closure.walk(make_proof, run, data, address, index_premises)
+        return closure.walk(make_proof, run, data, address, index_premises, root=root)
     except ValueError as error:
         return retry(error, make_proof, run, data, address, index_premises, premises)
 

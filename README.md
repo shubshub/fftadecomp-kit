@@ -3570,13 +3570,27 @@ pointer-bearing slot, so it is never read as a scalar), by:
   or a walked callee; an exact word store gives it the new value, but a walked
   callee only replaces a value with one of the same kind, and never makes a
   new word; a block store refuses;
-* a store the walk cannot place: it refuses while a frame address is live in
-  a word, and removes every value otherwise;
+* a store the walk cannot place, when no frame address is live in a word (while
+  one is, see the next paragraph);
 * a join where the values differ (two facts of one kind and value, call-target
   or table address, join to the union of their origins and crossings; a fact
   and a plain value, or facts of two kinds, do not);
 * a frame change that releases the word; and no frame is allocated after one
   is released, in the owner or any walked callee.
+
+A store the walk cannot place, made while a frame address is live in a word,
+keeps every word's value (K6) when it is a plain single STR, STRH or STRB
+without writeback whose base, index and value registers are none of SP, PC
+and a tracked frame address. This is the standing frame premise
+(`untracked-pointer-frame-v1`, above), which the frame proof already relies on
+for the saved return address and registers: inside walked code such a base is
+not derived from SP (an alias cannot reach an untracked register, R4-R11 frame
+addresses a callee inherits are the callee-saved watch's, and a callee's own
+frame addresses stay inside its frame), and an address that escaped under a
+premise makes the retry refuse (below). Every other such store refuses (a block
+store, a frame address as its index or value). The finished retry then calls
+`standing_premise.require` for the owner's bytes under the report's root, so a
+walk without a root, or whose report would not print the premise line, refuses.
 
 While a word is live every call is walked: the owner's pointer slots are
 incoming stack words of every callee, so no call is left unwalked; summaries
@@ -3602,7 +3616,14 @@ buffer proof fingerprint and recomputed on replay:
     * buffer closure slot: `closure-slot-retry-v1` after `buffer access overlaps a pointer-bearing argument slot`: <summary>
     * buffer closure slot: 0x<owner> sp<offset> = pointer sp<offset> | constant 0x<value>, ...; stored at 0x<site>, ...; reloaded at 0x<site>, ...
 
-`closure_slot_profile.POLICY.enabled = False` restores the plain refusal.
+A walk in which K6 kept words states it, also bound into the fingerprint, and
+its first line carries a summary that says so:
+
+    * buffer closure slot: 0x<owner> keeps every word across the stores the walk cannot place at 0x<site>, ..., under `untracked-pointer-frame-v1` (the frame premise line)
+
+`closure_slot_profile.POLICY.enabled = False` restores the plain refusal;
+`closure_slot_profile.UNPLACED.enabled = False` restores K6's refusal of every
+store the walk cannot place while a frame address is live in a word.
 
 #### Exit scratch of a frame-buffer owner
 

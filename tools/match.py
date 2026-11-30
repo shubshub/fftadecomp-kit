@@ -2651,9 +2651,10 @@ def verify_function_addresses(data, address, rom, mapping, data_mapping, manifes
     return instructions, CALL_SUMMARY if calls else "closed leaf CFG"
 
 
-def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None):
+def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None, *, root=None):
     """``premises``: the decomp's reviewed stack-index premise file, for the default retry;
-    ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile)."""
+    ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile); ``root``: the decomp
+    root the report is for, which the closure-slot retry's K6 requires (closure_slot_profile)."""
     import default_stack_index_profile as default_index
     calls, literals = function_address_bindings(data, address, rom, mapping, None, manifest,
                                                 allow_call_thunks=True)
@@ -2671,7 +2672,7 @@ def verify_function_buffers(data, address, rom, mapping, manifest, premises=None
         make_proof, lambda proof: function_exit.walk(
             proof, data, address, mapping,
             lambda: verify_leaf_instructions(data, address, True, calls, buffer_proof=proof)),
-        data, address, premises)
+        data, address, premises, root=root)
     if not proof.buffer_evidence():
         raise ValueError("function-buffer evidence requires an inspected buffer call")
     verify_data_literals(instructions, address, literals)
@@ -8144,7 +8145,7 @@ def main():
                                                   index=inert_spin.index_snapshot(ROOT),
                                                   switch_relocations=switch_relocations,
                                                   readonly_initializer=readonly_binding or None,
-                                                  frame_thunks=frame_thunks_link is not None)
+                                                  frame_thunks=frame_thunks_link is not None, root=ROOT)
                         except ValueError as owner_error:
                             raise ValueError(f"{switch_error}; owner-switch data-buffer proof: "
                                              f"{owner_error}") from owner_error
@@ -8188,7 +8189,7 @@ def main():
                                                   data_relocations, function_relocations,
                                                   index=empty_index, premises=default_index.snapshot(ROOT),
                                                   fresh_blocks=fresh_block.snapshot(ROOT),
-                                                  readonly_initializer=readonly_binding or None)
+                                                  readonly_initializer=readonly_binding or None, root=ROOT)
                         else:
                             # The buffer proof binds a call-via call by its canonical thunk name (T1);
                             # a manifest without one is the frameless proof's, unchanged.
@@ -8198,7 +8199,7 @@ def main():
                                 for site, target in sorted(calls.items())])
                             verified_instructions, buffer_proof = verify_function_buffers(
                                 got, addr, rom, mapping, buffer_manifest, default_index.snapshot(ROOT),
-                                fresh_block.snapshot(ROOT))
+                                fresh_block.snapshot(ROOT), root=ROOT)
                             address_manifest = buffer_manifest
                     except ValueError as buffer_error:
                         raise ValueError(f"{address_error}; "
@@ -8253,7 +8254,7 @@ def main():
                         # the reviewed store-bound retry (store_bound_premise_profile).
                         verified_instructions, buffer_proof = store_bound.walk(
                             stack_buffer_proof, stack_buffer_walk, got, addr, default_index.snapshot(ROOT),
-                            store_bound.snapshot(ROOT))
+                            store_bound.snapshot(ROOT), root=ROOT)
                     else:
                         # A call-free body has no buffer call to inspect: only the stack-index retry.
                         verified_instructions, buffer_proof = default_index.retry(
@@ -8271,7 +8272,7 @@ def main():
                                           premises=default_index.snapshot(ROOT),
                                           store_bound_premises=store_bound.snapshot(ROOT),
                                           fresh_blocks=fresh_block.snapshot(ROOT),
-                                          readonly_initializer=readonly_binding or None)
+                                          readonly_initializer=readonly_binding or None, root=ROOT)
             if readonly_binding and data_buffer_evidence is None:
                 raise ValueError("a read-only initialiser is admitted only with data-buffer evidence")
             if args.signed_quotient_profile is not None and quotient_evidence is None:
