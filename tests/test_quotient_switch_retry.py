@@ -89,7 +89,8 @@ u32 func_08000200(u32 phase, int value)
     return 0;
 }
 """
-# The same framed owner without a table: the branch refuses it, and it is not the table owner the prefix names.
+# The same framed owner without a table: the branch refuses it, and it is not the table owner the prefix names
+# (the branch's marked refusal retries it: test_division_runtime_walk_retry).
 NO_TABLE = HEADER + """extern void func_08000400(u16 value, u16 *out);
 u32 func_08000200(u32 phase, int value)
 {
@@ -195,9 +196,20 @@ class QuotientSwitchRetryTests(unittest.TestCase):
             code, output = base.cli(self.framed, "--signed-quotient-profile", divsi3.FRAMED_SELECTOR)
         self.assertEqual(code, f"compile failed:\n{BRANCH}")
 
-    def test_an_owner_without_a_table_is_neither_prefixed_nor_retried(self):
-        # The branch walk is reached and refuses with its own text, exactly kit main's.
-        with patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):
+    def test_an_owner_without_a_table_is_not_prefixed(self):
+        # The branch walk is reached and refuses with its own text, exactly kit main's: the retry starts from
+        # that unprefixed, marked refusal (test_division_runtime_walk_retry), and without the mark nothing does.
+        refusals = []
+        retry = leaf.Policy.retry
+
+        def counted(policy, main, refusal):
+            refusals.append(refusal)
+            return retry(policy, main, refusal)
+        with patch.object(leaf.Policy, "retry", counted):
+            base.cli(self.no_table)
+        self.assertEqual(refusals, [f"compile failed:\n{BRANCH}"])
+        with patch.object(leaf.RUNTIME_WALK, "enabled", False), \
+                patch.object(leaf.Policy, "retry", side_effect=AssertionError("retried")):
             code, output = base.cli(self.no_table)
         self.assertEqual(code, f"compile failed:\n{BRANCH}")
 

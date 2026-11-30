@@ -8076,6 +8076,9 @@ def main():
     unit, unit_finding = UnitDiagnostics(addr), None
     # The strict link's refusal when main relinked a thunk beside the owner's table (owner_switch_thunk_profile).
     frame_thunks_link = None
+    # The compiler runtime of the plain runtime branch main took, if any: that branch's stack-alias refusal is
+    # marked for the division leaf retry (signed_remainder_leaf_profile.RuntimeWalkRefusal).
+    runtime_branch = None
     try:
         with runner.workspace() as workspace:
             object_data, text_data, original = compile_object(
@@ -8266,6 +8269,7 @@ def main():
                 verified_instructions = shift_profile.verify(
                     got, addr, rom, mapping, empty_index, data_mapping, shift_evidence)
             elif umodsi3_bindings:
+                runtime_branch = "__umodsi3"
                 umodsi3.fixed_configuration(args)
                 divisors = {}
                 verified_instructions = verify_leaf_instructions(
@@ -8283,6 +8287,7 @@ def main():
                 verified_instructions = umodsi3.verify(
                     got, addr, rom, mapping, data_mapping, unsigned_remainder_evidence)
             elif divsi3_bindings:
+                runtime_branch = "__divsi3"
                 if (args.cc, args.cpp, args.assembler, args.objcopy, args.linker, args.flags) != \
                         (DEFAULT_CC, DEFAULT_CPP, DEFAULT_AS, DEFAULT_OBJCOPY, DEFAULT_LD, DEFAULT_FLAGS):
                     raise ValueError("signed quotient requires the fixed approved toolchain configuration")
@@ -8312,6 +8317,7 @@ def main():
                 verified_instructions = verify_divsi3(got, addr, rom, mapping, quotient_evidence,
                                                        selector=args.signed_quotient_profile)
             elif modsi3_bindings:
+                runtime_branch = "__modsi3"
                 verified_instructions = verify_leaf_instructions(
                     got, addr, True, calls, modsi3_context=(rom, mapping, modsi3_bindings))
                 if set(modsi3_bindings.values()) == {"__modsi3"}:
@@ -8327,6 +8333,7 @@ def main():
                     verified_instructions = verify_modsi3(
                         got, addr, rom, mapping, data_mapping, remainder_evidence)
             elif udivsi3_bindings:
+                runtime_branch = "__udivsi3"
                 divisors = {}
                 verify_leaf_instructions(got, addr, True, calls,
                                          udivsi3_context=(rom, mapping, divisors),
@@ -8625,6 +8632,9 @@ def main():
         if frame_thunks_link is not None:
             # The relinked attempt refused: the strict link's refusal comes first, then why.
             e = ValueError(f"{frame_thunks_link}; owner-switch frame thunks: {e}")
+        if runtime_branch is not None:
+            # A plain runtime branch refused: its exact stack-alias refusal is the retry's trigger.
+            e = remainder_leaf.runtime_walk(e, runtime_branch)
         if remainder_leaf.active():
             sys.exit(f"compile failed:\n{e}")
         routed = addressed_signed_runtime.COMPILER_THUNKS_POLICY
