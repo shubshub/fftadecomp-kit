@@ -3219,6 +3219,44 @@ leaf summary: <reason>`. Each of the following keeps the plain refusal:
 `signed_remainder_leaf_profile.RUNTIME_WALK.enabled = False` restores the plain
 refusal everywhere.
 
+An owner with function literals takes main's function-literal path: the
+frameless function-address proof first, then the function-literal buffer
+proofs. The retry used to refuse such an owner at link time, because neither
+proof hosted the summary:
+
+```
+signed remainder leaf summary excludes other runtimes and function literals
+```
+
+Inside the retry, both function-literal stack-argument buffer proofs now host
+the same summaries (`LITERALS`): `verify_function_buffers`, and the data-buffer
+proof with typed objects.
+
+* A call named by a compiler runtime the retry summarises binds to its pinned
+  entry (`function_address_bindings(..., leaf_runtimes=True)`). The link has
+  already run that runtime's identity check.
+* Every summarised site carries its numeric record, as above, and the owner
+  needs every linked runtime site summarised.
+* The frameless proof binds no runtime, so it refuses such an owner and main
+  goes on to the buffer proofs.
+* Each of these still refuses: a literal word that names a runtime, an object
+  addend onto one, and the addressed spellings.
+
+A summary applies only at a BL whose immediate target is the runtime's exact
+entry, never at a call reached through a `_call_via_rN` thunk. This holds on
+every host. The reports replay under the two function-literal buffer schemas,
+`elf-symbol-thumb-function-buffer-calls-v1` and
+`elf-symbol-thumb-function-data-buffer-calls-v1`, with the same
+`* buffer division runtime` or `* buffer signed remainder` lines. The
+function-thunk link profile stays excluded, and the link refusal now names it:
+
+```
+signed remainder leaf summary excludes other runtimes and function-thunk profiles
+```
+
+`signed_remainder_leaf_profile.LITERALS.enabled = False` restores the exclusion
+of function literals, its old text, and the replay of the plain schemas only.
+
 Inside either retry, a summarised site is also the buffer proof's inspected
 call (`signed_remainder_leaf_profile.summarised_evidence`). An owner that passes
 no local buffer to any callee, a table owner dividing by constants for example,

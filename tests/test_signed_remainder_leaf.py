@@ -318,16 +318,17 @@ class SignedRemainderLeafTests(unittest.TestCase):
             # The retry's admitted proof must have summarised every linked __modsi3 site of the owner.
             leaf.require_summarised(proof, {A + 2: modsi3.ADDRESS, A + 8: 0x08000400})
             for calls in ({A + 2: modsi3.ADDRESS, A + 6: modsi3.ADDRESS}, {A + 8: 0x08000400}):
-                with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, "every compiler __modsi3 call"):
+                with self.subTest(calls=calls), self.assertRaisesRegex(ValueError, "every compiler runtime call"):
                     leaf.require_summarised(proof, calls)
-            with self.assertRaisesRegex(ValueError, "every compiler __modsi3 call"):
+            with self.assertRaisesRegex(ValueError, "every compiler runtime call"):
                 leaf.require_summarised(match.BufferCallProof(rom, mapping), {A + 2: modsi3.ADDRESS})
             del summary.records[A + 2]
             with self.assertRaisesRegex(ValueError, "no numeric operand record"):
                 proof.fingerprint()
             with self.assertRaisesRegex(ValueError, "no numeric operand record"):
                 leaf.require_summarised(proof, {A + 2: modsi3.ADDRESS})
-        # Outside the retry, and in any proof but the plain stack-argument one, there is no summary.
+        # Outside the retry, and in a stack-argument proof given no index, there is no summary (the
+        # function-literal host: test_division_function_literal_host).
         self.assertIsNone(match.BufferCallProof(rom, mapping, stack_arguments=True,
                                                 copy_helper_index=index).runtime_summaries)
         with leaf.activated():
@@ -444,6 +445,10 @@ class SignedRemainderLeafTests(unittest.TestCase):
         self.assertTrue(self.replays(report, root))
         with patch.object(leaf.DIVISION, "enabled", False):
             code, output = cli(root)
+            self.assertEqual(code, f"compile failed:\n{leaf.EXCLUSION}{leaf.RETRY}"
+                                   "signed remainder leaf summary excludes other runtimes and function-thunk profiles")
+            with patch.object(leaf.LITERALS, "enabled", False):
+                code, output = cli(root)
             self.assertEqual(code, f"compile failed:\n{leaf.EXCLUSION}{leaf.RETRY}"
                                    "signed remainder leaf summary excludes other runtimes and function literals")
             self.assertFalse(self.replays(report, root))

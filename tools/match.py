@@ -1545,9 +1545,13 @@ def call_bindings(image, name, address, mapping, rom_size,
     if rodata is not None:
         readonly.bind(image, address, rom_image, readonly_sites, readonly_initializer)
     if leaf_remainders and (udivsi3_bindings or divsi3_bindings or umodsi3_bindings or ashldi3_bindings or
-                            float_bindings or double_bindings is not None or function_relocations or
+                            float_bindings or double_bindings is not None or
+                            function_relocations and not remainder_leaf.LITERALS.enabled or
                             function_thunks or signed_runtime_profile is not None):
-        raise ValueError("signed remainder leaf summary excludes other runtimes and function literals")
+        # Function literals join the retry on the function-literal buffer proofs (remainder_leaf.LITERALS).
+        raise ValueError("signed remainder leaf summary excludes other runtimes and function-thunk profiles"
+                         if remainder_leaf.LITERALS.enabled else
+                         "signed remainder leaf summary excludes other runtimes and function literals")
     if signed_runtime_profile is not None and (not divsi3_bindings or not modsi3_bindings or
             set(modsi3_bindings.values()) != {'__modsi3'}):
         raise ValueError('signed divmod requires both canonical original runtime relocations')
@@ -1853,7 +1857,7 @@ def linked_function_bytes(original, linked, name, address, calls, targets, data_
         if division_targets and (
                 any(name not in remainder_leaf.names() or target != remainder_leaf.ENTRIES[name]
                     for name, target in division_targets.items()) or modsi3_bindings or
-                double_bindings is not None or function_relocations or
+                double_bindings is not None or function_relocations and not remainder_leaf.LITERALS.enabled or
                 any(target not in remainder_leaf.entries() for target in calls.values()
                     if is_udivsi3_address(target) or modsi3.reserved(target) or divsi3.reserved(target) or
                     umodsi3.reserved(target))):
@@ -2588,11 +2592,16 @@ def verify_modsi3(data, address, rom, mapping, data_mapping, manifest):
 
 
 def function_address_bindings(data, address, rom, mapping, data_mapping, manifest, *,
-                              allow_empty_functions=False, allow_call_thunks=False):
+                              allow_empty_functions=False, allow_call_thunks=False, leaf_runtimes=False):
     """allow_call_thunks (the function-literal buffer proofs, call_via_target_profile T1) binds a call
-    named by a canonical `_call_via_rN` to that thunk, after checking its `bx rN` bytes."""
+    named by a canonical `_call_via_rN` to that thunk, after checking its `bx rN` bytes.  leaf_runtimes
+    (the same two proofs, inside the division leaf retry) binds a call named by a compiler runtime the
+    retry summarises to its pinned entry; the link has already checked that runtime's identity, and its
+    addressed spelling, a literal word or an object addend still refuse."""
     if type(allow_call_thunks) is not bool:
         raise ValueError("call-thunk binding opt-in must be Boolean")
+    if type(leaf_runtimes) is not bool or leaf_runtimes and not remainder_leaf.hosts_literals():
+        raise ValueError("leaf runtime bindings require the division leaf retry's function-literal host")
     if type(allow_empty_functions) is not bool or mapping is None or not isinstance(manifest, dict) or \
             set(manifest) != {"calls", "data", "functions"} or \
             any(not isinstance(records, list) for records in manifest.values()) or \
@@ -2636,6 +2645,10 @@ def function_address_bindings(data, address, rom, mapping, data_mapping, manifes
                         raise ValueError("call helper does not match its thunk in the ROM")
                     calls[address + offset] = thunk
                     continue
+                if leaf_runtimes and name in remainder_leaf.names():
+                    # A summarised compiler runtime (signed_remainder_leaf_profile.LITERALS).
+                    calls[address + offset] = remainder_leaf.ENTRIES[name]
+                    continue
                 calls[address + offset] = function_address_target(
                     name, entries, address, len(data), len(rom))
                 continue
@@ -2671,21 +2684,23 @@ def verify_function_addresses(data, address, rom, mapping, data_mapping, manifes
 
 
 def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None,
-                            call_via_premises=None, *, root=None):
+                            call_via_premises=None, leaf_index=None, *, root=None):
     """``premises``: the decomp's reviewed stack-index premise file, for the default retry;
     ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile);
-    ``call_via_premises``: its reviewed call-via premise file (call_via_premise_profile); ``root``: the decomp
+    ``call_via_premises``: its reviewed call-via premise file (call_via_premise_profile); ``leaf_index``: the
+    function index snapshot, inside the division leaf retry only, for its runtime summaries; ``root``: the decomp
     root the report is for, which the closure-slot retry's K6 requires (closure_slot_profile)."""
     import default_stack_index_profile as default_index
+    hosted = remainder_leaf.hosts_literals()
     calls, literals = function_address_bindings(data, address, rom, mapping, None, manifest,
-                                                allow_call_thunks=True)
+                                                allow_call_thunks=True, leaf_runtimes=hosted)
     if manifest["data"] or not calls:
         raise ValueError("function-buffer evidence requires direct calls and excludes data bindings")
 
     make_proof = lambda: FunctionBufferCallProof(
         rom, mapping, stack_arguments=True, loop_replay=True, dead_registers=True, call_via_targets=True,
         forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises,
-        call_via_premises=call_via_premises)
+        call_via_premises=call_via_premises, leaf_index=leaf_index if hosted else None)
     if make_proof().span(address) != data:
         raise ValueError("function-buffer caller requires an exact complete mapped span")
     # The default retries: a variable stack index (default_stack_index_profile) or closure words
@@ -4210,7 +4225,7 @@ class BufferCallProof:
     def __init__(self, rom, mapping, stack_arguments=False, *, discarded_exit_scratch=None, bios_fill_proof=None,
                  loop_replay=False, bios_wrappers=False, copy_helper_index=None,
                  switch_callee_index=None, dead_registers=False, call_via_targets=False, forward_slots=False,
-                 fresh_blocks=None, stack_index_premises=None, call_via_premises=None):
+                 fresh_blocks=None, stack_index_premises=None, call_via_premises=None, leaf_index=None):
         # Exact call-via targets (call_via_target_profile) on the default route only: its
         # constructors and their replays opt in; every other route keeps the thunk refusal.
         self.call_via_targets = call_via_targets is True
@@ -4258,6 +4273,15 @@ class BufferCallProof:
             # The default path's signed remainder retry: this plain stack-argument instance
             # summarises compiler __modsi3 (signed_remainder_leaf_profile); no other proof does.
             self.runtime_summaries = remainder_leaf.summaries(rom, mapping, copy_helper_index)
+        elif type(self) is FunctionBufferCallProof and remainder_leaf.hosts_literals() and stack_arguments is True:
+            # ... and the function-literal stack-argument instance, with the index of its producer
+            # (data_buffer_profile's copy_helper_index, or verify_function_buffers' leaf_index).
+            index = copy_helper_index if copy_helper_index is not None else leaf_index
+            if index is not None:
+                self.runtime_summaries = remainder_leaf.summaries(rom, mapping, index)
+        if leaf_index is not None and (type(self) is not FunctionBufferCallProof or copy_helper_index is not None or
+                                       not remainder_leaf.hosts_literals()):
+            raise ValueError("a leaf runtime index is the function-literal buffer proof's, inside the leaf retry")
         if dead_registers is not False:
             if dead_registers is not True or stack_arguments is not True or \
                     type(self) not in (BufferCallProof, FunctionBufferCallProof):
@@ -8501,13 +8525,17 @@ def main():
                         else:
                             # The buffer proof binds a call-via call by its canonical thunk name (T1);
                             # a manifest without one is the frameless proof's, unchanged.
+                            # A summarised runtime site keeps its compiler name (data_buffer.call_name).
                             buffer_manifest = dict(address_manifest, calls=[
-                                [site - addr, next((name for name, value in function_thunk.ALIASES.items()
-                                                    if value == target), f"func_{target:08X}")]
+                                [site - addr, remainder_leaf.entries()[target]
+                                 if remainder_leaf.hosts_literals() and target in remainder_leaf.entries() else
+                                 next((name for name, value in function_thunk.ALIASES.items()
+                                       if value == target), f"func_{target:08X}")]
                                 for site, target in sorted(calls.items())])
                             verified_instructions, buffer_proof = verify_function_buffers(
                                 got, addr, rom, mapping, buffer_manifest, default_index.snapshot(ROOT),
-                                fresh_block.snapshot(ROOT), call_via_premise.snapshot(ROOT), root=ROOT)
+                                fresh_block.snapshot(ROOT), call_via_premise.snapshot(ROOT),
+                                leaf_index=empty_index if remainder_leaf.hosts_literals() else None, root=ROOT)
                             address_manifest = buffer_manifest
                     except ValueError as buffer_error:
                         raise ValueError(f"{address_error}; "

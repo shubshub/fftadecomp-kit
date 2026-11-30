@@ -86,11 +86,27 @@ admits only on its own checks, which are the ones every other trigger gets.
 The same text from any other walk, another text from these branches, and
 any selector run keep the plain refusal.  ``RUNTIME_WALK.enabled = False``
 restores it everywhere.
+
+An owner with function literals is verified on main's function-literal path:
+the frameless function-address proof, then the function-literal buffer
+proofs (``FunctionBufferCallProof``, through verify_function_buffers or the
+data-buffer proof).  Inside the retry those two buffer proofs host the same
+summaries (``LITERALS``): they bind a call named by a compiler runtime the
+retry summarises to its pinned entry, after the link's identity check, and
+every summarised site carries its numeric record as above.  The frameless
+proof binds no runtime, so it refuses such an owner and main goes on to the
+buffer proofs.  A literal word or an object addend that names a runtime, and
+the addressed spellings, still refuse.  A summary applies only at a BL whose
+immediate target is the runtime's exact entry, never at a call reached
+through a thunk.  Those reports replay under the two function-literal buffer
+schemas.  The function-thunk link profile stays excluded.
+``LITERALS.enabled = False`` restores the exclusion of function literals.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import re
+import struct
 
 EXCLUSION = "signed remainder excludes mixed aliases, addressed calls with data, and other profiles"
 ADDRESS = 0x08142950
@@ -167,6 +183,35 @@ class RuntimeWalkPolicy:
 
 
 RUNTIME_WALK = RuntimeWalkPolicy()
+
+
+class LiteralPolicy:
+    """Function-literal owners on the function-literal buffer proofs (``hosts_literals``);
+    ``enabled = False`` restores the exclusion of function literals."""
+
+    enabled = True
+
+
+LITERALS = LiteralPolicy()
+
+
+def hosts_literals():
+    """Whether the function-literal buffer proofs host the summaries now (inside the retry)."""
+    return active() and LITERALS.enabled
+
+
+def direct_call(rom, site, target):
+    """Whether the ROM holds a Thumb BL at ``site`` whose immediate target is ``target``."""
+    if type(site) is not int or not 0 <= site - 0x08000000 <= len(rom) - 4:
+        return False
+    offset = site - 0x08000000
+    high, low = struct.unpack_from("<HH", rom, offset)
+    if high & 0xF800 != 0xF000 or low & 0xF800 != 0xF800:
+        return False
+    displacement = (high & 0x7FF) << 12 | (low & 0x7FF) << 1
+    if displacement & 0x400000:
+        displacement -= 0x800000
+    return site + 4 + displacement == target
 
 
 class RuntimeWalkRefusal(ValueError):
@@ -309,12 +354,14 @@ def selected(report):
 
 
 def replayable(report):
-    """A report carrying the lines replays only under the plain buffer schemas, policy enabled."""
-    from data_buffer_profile import SCHEMA as DATA_BUFFER_SCHEMA
-    from match_evidence import STACK_BUFFER_SCHEMA
+    """A report carrying the lines replays only under the plain buffer schemas, policy enabled, or the
+    function-literal buffer schemas with ``LITERALS`` enabled too."""
+    from data_buffer_profile import SCHEMA as DATA_BUFFER_SCHEMA, FUNCTION_SCHEMA as FUNCTION_DATA_SCHEMA
+    from match_evidence import STACK_BUFFER_SCHEMA, FUNCTION_BUFFER_SCHEMA
     verdicts = [line for line in report.splitlines() if line.startswith("* verification:")]
-    return POLICY.enabled and verdicts in ([f"* verification: `{DATA_BUFFER_SCHEMA}`"],
-                                           [f"* verification: `{STACK_BUFFER_SCHEMA}`"])
+    schemas = [DATA_BUFFER_SCHEMA, STACK_BUFFER_SCHEMA] + \
+        ([FUNCTION_DATA_SCHEMA, FUNCTION_BUFFER_SCHEMA] if LITERALS.enabled else [])
+    return POLICY.enabled and verdicts in [[f"* verification: `{schema}`"] for schema in schemas]
 
 
 def namespace(preprocessed):
@@ -367,6 +414,12 @@ def summaries_class():
                     entry = [address, offset, kind, *value]
                     if self.records.setdefault(address + offset, entry) != entry:
                         raise ValueError("signed remainder leaf operand records differ between walks of one site")
+
+            def call(self, proof, address, arguments, stack, incoming, protected, *, site=None, **context):
+                """Only at a BL to the exact entry: never at a call reached through a thunk."""
+                if type(site) is int and not direct_call(self.rom, site, address):
+                    raise ValueError("runtime summary requires a direct BL to the exact runtime entry")
+                return super().call(proof, address, arguments, stack, incoming, protected, site=site, **context)
 
             def remainder_only(self):
                 return set(self.sites.values()) <= {ADDRESS} and \
@@ -694,6 +747,6 @@ def require_summarised(proof, calls):
     owned = {site for site, target in calls.items() if target in entries()}
     summary = getattr(proof, "runtime_summaries", None)
     if not owned or not is_summaries(summary) or not owned <= set(summary.sites):
-        raise ValueError("signed remainder leaf summary requires the plain stack-argument buffer proof "
-                         "at every compiler __modsi3 call")
+        raise ValueError("signed remainder leaf summary requires the plain or function-literal stack-argument "
+                         "buffer proof at every compiler runtime call")
     summary.complete()
