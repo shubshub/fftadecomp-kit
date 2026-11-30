@@ -56,7 +56,11 @@ refused, never read as a scalar; a constant word's load without a value is an un
   walked code such a base is not derived from SP: an alias cannot reach an untracked register (any
   other read of one refuses), R4-R11 frame addresses a callee inherits are the #350 callee watch's,
   and a callee's own frame addresses are bounded by its own frame proof; an escape is refused, or
-  premised, and a premised escape refuses this rule (below).  Every other store the walk cannot place
+  premised, and a premised escape refuses this rule (below).  The watch cannot read a closure word, so
+  each call's buffer walk notes how its own subtree resolved call-via calls (``capture_*``), and that
+  call's check walks a call resolved through a closure word to one target at that target instead of
+  premising it; a keep is refused while the check premised any call the walk resolved through a
+  closure word (``PREMISED``).  Every other store the walk cannot place
   refuses while a frame address is live in a word (a block store, a frame address as its index or
   value), and an unplaced store removes every word's value when none is.  The finished walk then
   requires the premise line in the report (``standing_premise.require``) and records the kept sites.
@@ -67,7 +71,8 @@ refused, never read as a scalar; a constant word's load without a value is an un
 
 A walk the retry admits records, in the buffer proof's report lines and fingerprint: the trigger,
 and for every reloaded word the owner offset, the values it was reloaded with, the owner store
-sites and the reload sites; and, only when K6 kept words, the premise and the kept store sites.
+sites and the reload sites; only when K6 kept words, the premise and the kept store sites; and, only
+when there are any, the calls the callee-saved check walked at their closure-word targets.
 """
 import json
 import re
@@ -85,6 +90,8 @@ SUMMARY_KEPT = ("exact aligned frame words the owner stored, a frame address or 
                 "frame address is live in a word, under the frame premise, and removes them otherwise; owner "
                 "stores on a loop excluded")
 NO_ROOT = "closure slots: a store the walk cannot place keeps words only where the report's root is known"
+PREMISED = ("closure slots: a store the walk cannot place keeps words only where the callee-saved check walked "
+            "every call the walk resolved through a closure word")
 _CHAIN = re.compile(r"(?:buffer callee 0x[0-9A-F]{8}: )*")
 _PLAIN_STORES = frozenset({"str", "strh", "strb"})
 
@@ -135,6 +142,8 @@ class Slots:
         self.stores = {}      # offset -> {owner store site}
         self.reloads = {}     # offset -> {(site, kind, value)}
         self.kept = set()     # {site of a store the walk cannot place that kept every word}
+        self.chain = []       # the call sites the buffer walk is inside, outermost first
+        self.captures = []    # the open captures (capture_open), innermost last
 
     def owned(self, site):
         return self.address <= site < self.end
@@ -142,6 +151,60 @@ class Slots:
 
 def active(proof):
     return getattr(proof, "closure_slots", None) is not None
+
+
+def capture_open(proof, site):
+    """Start noting how the buffer walk of the call at ``site`` resolves call-via calls in that call's own
+    subtree (``capture_call``), for the callee-saved check of the same call; None outside this rule."""
+    if not active(proof):
+        return None
+    slots = proof.closure_slots
+    capture = {"depth": len(slots.chain), "outcomes": {}, "valid": True}
+    slots.captures.append(capture)
+    slots.chain.append(site)
+    return capture
+
+
+def capture_close(proof, capture):
+    """End ``capture``: {(chain of call sites below the captured call, site): target} for every call-via
+    call there that the walk resolved through a closure word, to that one target, on every visit; {} when
+    an inspection in the subtree was replaced by another proof (``capture_abort``); None outside this rule."""
+    if capture is None:
+        return None
+    slots = proof.closure_slots
+    if not slots.captures or slots.captures[-1] is not capture:
+        raise ValueError("closure slots: unbalanced call capture")
+    slots.captures.pop()
+    slots.chain.pop()
+    if not capture["valid"]:
+        return {}
+    return {key: next(iter(outcomes)) for key, outcomes in capture["outcomes"].items()
+            if len(outcomes) == 1 and None not in outcomes}
+
+
+def capture_call(proof, site, thunk, callee, constants):
+    """Note one visit of the buffer walk to a call at ``site`` to ``thunk``: when it is a call-via call,
+    its ``callee`` if resolved through a closure word (the fact in the thunk's register has a slot
+    origin), else unresolved, in every open capture."""
+    import match
+    import call_via_target_profile as call_via
+    if not active(proof) or not proof.closure_slots.captures or thunk not in match.RUNTIME_HELPERS.values():
+        return
+    fact = (constants or {}).get(match.ARM_REG_R0 + (thunk - match.RUNTIME_HELPERS["_call_via_r0"]) // 4)
+    through_slot = callee != thunk and isinstance(fact, call_via.CallTarget) and \
+        any(origin[0] == "slot" for origin in fact.origins)
+    slots = proof.closure_slots
+    for capture in slots.captures:
+        capture["outcomes"].setdefault((tuple(slots.chain[capture["depth"] + 1:]), site), set()).add(
+            callee if through_slot else None)
+
+
+def capture_abort(proof):
+    """An inspection was replaced by another proof (the dead-register rule): its records are discarded, so
+    no open capture may be used."""
+    if active(proof):
+        for capture in proof.closure_slots.captures:
+            capture["valid"] = False
 
 
 def summary_result(proof, words):
@@ -300,10 +363,17 @@ def finish(proof, instructions):
     if any(site in cyclic for offset in slots.reloads for site in slots.stores.get(offset, ())):
         raise ValueError("closure slot reloaded from an owner store on a loop")
     check_lifetime(proof, slots.data, slots.address, items)
+    checker = watch.checker_for(proof)
     if slots.kept:
-        # K6 kept words across stores the walk cannot place: the report must state the premise.
+        # K6 kept words across stores the walk cannot place: the report must state the premise, and the
+        # callee-saved check must have premised no call the walk resolved through a closure word (it
+        # walks such a call where this walk's own subtree resolved it, Checker.slot_target).
         if slots.root is None:
             raise ValueError(NO_ROOT)
+        resolved = {site for (site, _), record in getattr(proof, "call_via_records", {}).items()
+                    if any(origin[0] == "slot" for origin in record["origins"])}
+        if any(record[0].startswith("call") and record[2] in resolved for record in checker.premises):
+            raise ValueError(PREMISED)
         standing_premise.require(slots.data, slots.root, slots.address)
     proof.closure_retry = {
         "policy": NAME, "address": slots.address, "trigger": slots.trigger,
@@ -313,6 +383,9 @@ def finish(proof, instructions):
     if slots.kept:
         # Only then: every other record, and so its fingerprint and lines, is unchanged.
         proof.closure_retry["unplaced"] = {"premise": standing_premise.POLICY, "sites": sorted(slots.kept)}
+    if checker.slot_walked:
+        # The calls the callee-saved check walked at their closure-word targets instead of premising them.
+        proof.closure_retry["checked"] = [list(row) for row in sorted(checker.slot_walked)]
 
 
 def activate(proof, address, data, trigger, root=None):
@@ -373,6 +446,9 @@ def lines(proof):
                    f"{', '.join(f'{kind} {_value(kind, value)}' for kind, value in values)}; "
                    f"stored at {', '.join(f'0x{site:08X}' for site in stores) or 'none'}; "
                    f"reloaded at {', '.join(sorted({f'0x{site:08X}' for site, _, _ in reloads}))}")
+    for function, site, target in record.get("checked", ()):
+        out.append(f"{LINE}the callee-saved check walked the call at 0x{site:08X} in 0x{function:08X} at its "
+                   f"closure-word target 0x{target:08X}")
     if unplaced:
         out.append(f"{LINE}0x{record['address']:08X} keeps every word across the stores the walk cannot place "
                    f"at {', '.join(f'0x{site:08X}' for site in unplaced['sites'])}, under "

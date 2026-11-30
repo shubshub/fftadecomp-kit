@@ -88,6 +88,14 @@ on a watched value or address a word that does.  The call is then admitted under
 ``PREMISE``, and the registers and frame words it relies on are recorded for one report
 line per site (``premise_lines``).  A SWI made while anything depends on a watched value
 is admitted under ``BIOS_PREMISE`` the same way.
+
+In a closure-slot walk (closure_slot_profile) the buffer walk resolves some call-via calls through a
+word of the owner's frame (a closure word), which this check cannot read.  For each checked call,
+the buffer walk of that call's own subtree notes every visit to a call-via call, by the chain of
+call sites below the checked call (closure_slot_profile.capture_*).  A call-via call this check
+cannot resolve, at a chain and site where every visit resolved through a closure word to one
+target, is walked at that target (``slot_target``) instead of premised; any other visit, a
+second target, or an inspection replaced by another proof leaves it premised as above.
 """
 
 import collections
@@ -804,6 +812,11 @@ class Checker:
         self.walk_images = False
         self._other_caches = None
         self.image_calls = None
+        # closure_slot_profile: the exact targets the buffer walk resolved through a closure word in
+        # the checked call's own subtree, {(chain of call sites from the callee, site): target}, for
+        # the check in progress only (``call``); and the (function, site, target) such calls walked.
+        self.slot_targets = None
+        self.slot_walked = set()
         self.limits = {}
         self.leaves = {}
         self.heads = {}
@@ -924,7 +937,19 @@ class Checker:
         return self.limits[functions]
 
     # ---- entry points -------------------------------------------------------------------
-    def call(self, target, watched, constants=None, *, caller=None, site=None, known=None):
+    def call(self, target, watched, constants=None, *, caller=None, site=None, known=None, slot_targets=None):
+        """``_modes`` with ``slot_targets`` for this check: where the buffer walk resolved a call-via
+        call in this call's own subtree through a closure word, to one target on every visit
+        (closure_slot_profile.capture_close), {(chain, site): target}.  A call the check cannot
+        resolve itself at that chain and site is walked at that target instead of premised (``slot_target``)."""
+        previous = self.slot_targets
+        self.slot_targets = dict(slot_targets) if slot_targets else None
+        try:
+            return self._modes(target, watched, constants, caller=caller, site=site, known=known)
+        finally:
+            self.slot_targets = previous
+
+    def _modes(self, target, watched, constants=None, *, caller=None, site=None, known=None):
         """Check a call at ``site`` in ``caller`` made while ``watched`` (registers in R4-R11)
         hold owner stack addresses, and the caller's code after it.  ``constants`` (tests
         only) adds register values known at the call.  ``known``, when given, is the caller's
@@ -972,7 +997,8 @@ class Checker:
     # recursive, frames), what it caches with the records it made (the mode caches and the known-value
     # probes), the spans it read, its probe budget and the image calls it resolved.  The ROM-derived
     # caches (limits, leaves, heads) hold no record.
-    _TRANSACTION = _MODE_CACHES + ("premises", "mended", "recursion", "recursive", "frames", "probes", "spans")
+    _TRANSACTION = _MODE_CACHES + ("premises", "mended", "recursion", "recursive", "frames", "probes", "spans",
+                                   "slot_walked")
 
     def _image_mode(self, walk):
         """Enter (``walk``) or leave the mode that walks every image call, swapping in its caches."""
@@ -1045,7 +1071,8 @@ class Checker:
             self.premises.add(("call", caller, site, self.chain(target, known), self.destination(target, known),
                                tuple(sorted(watched)), (), False))
             return {}
-        key = (destination, watched, self.arguments(known))
+        key = (destination, watched, self.arguments(known)) + \
+            ((frozenset(self.slot_targets.items()),) if self.slot_targets else ())
         if key not in self.results:
             regs = [EMPTY] * 16 + [frozenset()]
             for number in watched:
@@ -1189,6 +1216,18 @@ class Checker:
     def destination(self, thunk, constants):
         links = self.chain(thunk, constants)
         return constants.get(link_register(links[-1])) if links else None
+
+    def slot_target(self, ctx, function, site):
+        """The callee the buffer walk resolved a call-via call at ``site`` to, through a closure word,
+        on every visit in the checked call's own subtree at the same chain of call sites, else None
+        (closure_slot_profile.capture_close).  Only for the check in progress (``call``)."""
+        if not self.slot_targets:
+            return None
+        target = self.slot_targets.get((tuple(frame[1] - 4 for frame in ctx), site))
+        if target is None or target & 1 or not match.ROM_BASE <= target < match.ROM_BASE + len(self.rom):
+            return None
+        self.slot_walked.add((function, site, target))
+        return target
 
     def resolve(self, target, constants, watched, *, site=None):
         """The callee proper: the target itself or a call-via thunk's known ROM destination
@@ -2342,6 +2381,9 @@ class Checker:
                 guarded = frozenset(n for n in range(13) if taints(regs[n]) or fragment(regs[n]))
                 destination = self.resolve(target, constants, guarded, site=site if self.walk_images else None) \
                     if mode != KNOWN else None
+                if destination is None and mode == ROOT:
+                    # A call-via call the buffer walk resolved through a closure word in this subtree.
+                    destination = self.slot_target(ctx, function, site)
                 stacked = sorted(off - sp for off, word in memory.items() if taints(word))
                 # A frame address in the caller's frame may be a stack argument.
                 framed = [off for off, word in memory.items() if sp <= off < entry_sp and off not in pushed
@@ -3645,15 +3687,16 @@ def attach_image(checker, proof):
     return checker
 
 
-def core_check(proof, caller, site, target, registers, constants=None):
+def core_check(proof, caller, site, target, registers, constants=None, slot_targets=None):
     """Check a core-walk call at ``site`` in ``caller`` while the capstone ``registers`` (in
     R4-R11) hold frame aliases, and the caller's code after it.  The core's own constants
-    are not used: it carries R4-R11 values across calls, and this check does not."""
+    are not used: it carries R4-R11 values across calls, and this check does not.
+    ``slot_targets``: the closure-word targets of this call's own subtree (``Checker.call``)."""
     from capstone.arm import ARM_REG_R0
     watched = frozenset(register - ARM_REG_R0 for register in registers
                         if ARM_REG_R0 + 4 <= register <= ARM_REG_R0 + 11)
     if watched:
-        checker_for(proof).call(target, watched, caller=caller, site=site)
+        checker_for(proof).call(target, watched, caller=caller, site=site, slot_targets=slot_targets)
 
 
 def merged_premises(records):

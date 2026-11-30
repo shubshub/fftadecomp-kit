@@ -18,7 +18,7 @@ import match_evidence as evidence
 import call_via_target_profile as call_via
 import closure_slot_profile as closure
 import standing_premise
-from test_data_buffer_calls import A, build, run, tools_present
+from test_data_buffer_calls import A, STORES, build, run, tools_present
 from test_call_via_targets import index_thunks
 
 R2T, R6T = match.RUNTIME_HELPERS["_call_via_r2"], match.RUNTIME_HELPERS["_call_via_r6"]
@@ -115,6 +115,18 @@ UNPLACED_THEN_ESCAPE = ("push {r4, lr}\nadds r4, r1, #0\nldr r0, [r0, #8]\nbl 0x
                         "str r4, [r3]\nmovs r0, #1\npop {r4}\npop {r1}\nbx r1\n.align 2\n1: .word 0x02000000")
 ALIAS_INDEX = "push {lr}\nldr r0, [r0, #8]\nmovs r2, #0\nstrb r2, [r0, r1]\nmovs r0, #1\npop {r1}\nbx r1"
 UNPLACED_BLOCK = "push {lr}\nldr r0, [r0, #8]\nmovs r2, #0\nstmia r0!, {r2}\nmovs r0, #1\npop {r1}\nbx r1"
+# A frame address the callback inherits in R4-R11 (rv-k6 F1).  The list walker (LIST) keeps &closure in R5
+# across its call to the adapter, and the adapter calls the callback through the closure word.  The callback
+# is walked with R0-R3 only, so R5 is not one of its aliases: the callee-saved check of the list walker's call
+# must walk the callback at its closure-word target, where it sees R5 used as an address.  A1 stores through
+# R5 into closure.argument; A2 loads closure.argument (&found) through R5 and stores found = 1; A3 retargets
+# closure.callback to BAD (which writes above &found).  A4, through the adapter's own R4 = &closure, is the
+# adapter's own check's; A5, the callback's SP copy used above its own frame, is its frame proof's.
+INHERITED_STORE = "movs r2, #0\nstrb r2, [r5]\nmovs r0, #1\nbx lr"
+INHERITED_LOAD_STORE = "ldr r3, [r5]\nmovs r2, #1\nstr r2, [r3]\nmovs r0, #1\nbx lr"
+INHERITED_RETARGET = "ldr r3, 1f\nstr r3, [r5, #4]\nmovs r0, #1\nbx lr\n.align 2\n1: .word 0x08000801"
+ADAPTER_R4_STORE = "movs r2, #0\nstrb r2, [r4]\nmovs r0, #1\nbx lr"
+SP_COPY_ABOVE = "push {lr}\nmov r3, sp\nmovs r2, #0\nstr r2, [r3, #8]\nmovs r0, #1\npop {r1}\nbx r1"
 
 
 # CF-1 (rv-T-2): a walked callee stores a frame address into an owner word.  cf1c: the callback stores
@@ -168,13 +180,18 @@ class ClosureNativeTests(unittest.TestCase):
     def test_owner_closure_is_admitted_with_its_words(self):
         self.assertEqual(self.code, 0, self.output[-3000:])
         lines = self.closure_lines(self.report)
-        self.assertEqual(len(lines), 3, lines)
+        self.assertEqual(len(lines), 4, lines)
         # K6 kept nothing: today's summary, and no kept-store line (the record has no "unplaced" key).
         self.assertEqual(lines[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY}")
         self.assertRegex(lines[1], r"0x08000200 sp-\d+ = pointer sp-\d+; stored at 0x080002[0-9A-F]{2}; "
                                    r"reloaded at 0x0800050[0-9A-F]$")
         self.assertRegex(lines[2], r"0x08000200 sp-\d+ = constant 0x08000701; stored at 0x080002[0-9A-F]{2}; "
                                    r"reloaded at 0x0800050[0-9A-F]$")
+        # The list walker keeps &closure in R5 across its call to the adapter: that call's callee-saved check
+        # walks the adapter's call through the closure word at its target, instead of premising it.
+        self.assertRegex(lines[3], r"the callee-saved check walked the call at 0x0800050[0-9A-F] in 0x08000500 at "
+                                   r"its closure-word target 0x08000700$")
+        self.assertNotRegex(self.report, r"\* callee-saved premise: call at 0x0800050[0-9A-F] in 0x08000500")
         # T2 resolves the adapter's call through the slot and names it.
         self.assertRegex(self.report, r"_call_via_r2 = 0x08000701 -> 0x08000700 \(fact; origins pool "
                                       r"0x080002[0-9A-F]{2}, slot 0x080002[0-9A-F]{2}; crossed none\)")
@@ -261,7 +278,7 @@ class ClosureNativeTests(unittest.TestCase):
         self.assertEqual(lines[verification[0] + 1], standing_premise.LINE)
         self.assertEqual(lines.count(standing_premise.LINE), 1)
         slots = self.closure_lines(report)
-        self.assertEqual(len(slots), 5, slots)
+        self.assertEqual(len(slots), 6, slots)
         self.assertEqual(slots[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY_KEPT}")
         # found = 0 survives the kept store (this callback never writes it), so the owner's own reload of it
         # for the return is a reload of a known constant; the callee that writes it (CALLBACK) leaves none.
@@ -271,12 +288,15 @@ class ClosureNativeTests(unittest.TestCase):
                                    r"reloaded at 0x0800050[0-9A-F]$")
         self.assertRegex(slots[3], r"0x08000200 sp-\d+ = constant 0x08000701; stored at 0x080002[0-9A-F]{2}; "
                                    r"reloaded at 0x0800050[0-9A-F]$")
-        self.assertEqual(slots[4], f"{closure.LINE}0x08000200 keeps every word across the stores the walk cannot "
+        self.assertRegex(slots[4], r"the callee-saved check walked the call at 0x0800050[0-9A-F] in 0x08000500 at "
+                                   r"its closure-word target 0x08000700$")
+        self.assertEqual(slots[5], f"{closure.LINE}0x08000200 keeps every word across the stores the walk cannot "
                                    f"place at 0x08000902, under `{standing_premise.POLICY}` (the frame premise line)")
+        self.assertNotIn("* callee-saved premise: ", report)
         with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
             self.assertTrue(evidence.report_matches(report, root, A))
             # Every K6 line is bound: without the kept line, or with today's summary, the replay refuses.
-            self.assertFalse(evidence.report_matches(report.replace(slots[4] + "\n", ""), root, A))
+            self.assertFalse(evidence.report_matches(report.replace(slots[5] + "\n", ""), root, A))
             self.assertFalse(evidence.report_matches(report.replace(
                 slots[0], f"{closure.LINE}`{closure.NAME}` after `{closure.TRIGGER}`: {closure.SUMMARY}"), root, A))
             # The one policy object: off, the replay refuses the walk the report states.
@@ -298,6 +318,21 @@ class ClosureNativeTests(unittest.TestCase):
 
     def test_k6_frame_address_index_refuses(self):
         self.refused("k6_index", r"0x08000700: unknown store can invalidate a live pointer word", callback=ALIAS_INDEX)
+
+    def test_k6_inherited_frame_addresses_refuse(self):
+        # Each refuses.  At kit main 6c34fba76 A1-A4 refused at K6 (A5 at its frame proof); with K6's keep but
+        # without the callee-saved check walking the closure-word target, A1-A3 were admitted under that
+        # check's premise for the adapter's call (rv-k6 F1).
+        watched = r"callee 0x08000700: a memory access base at 0x0800070[0-9A-F] uses a watched callee-saved register's value"
+        for name, callback, reason in (
+                ("a1_inherited_store", INHERITED_STORE, r"^buffer callee 0x08000400: " + watched),
+                ("a2_inherited_load_store", INHERITED_LOAD_STORE, r"^buffer callee 0x08000400: " + watched),
+                ("a3_inherited_retarget", INHERITED_RETARGET, r"^buffer callee 0x08000400: " + watched),
+                ("a4_adapter_r4_store", ADAPTER_R4_STORE, r"^buffer callee 0x08000400: buffer callee 0x08000500: " + watched),
+                ("a5_sp_copy_above", SP_COPY_ABOVE, r"^buffer callee 0x08000400: buffer callee 0x08000500: buffer callee "
+                 r"0x08000700: stack-alias access is unaligned or outside the tracked frame")):
+            with self.subTest(name):
+                self.refused(name, reason, callback=callback)
 
     def test_k6_block_store_refuses(self):
         self.refused("k6_block", r"0x08000700: descriptor effects require a proved bounded base for block writes",
@@ -500,8 +535,17 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual((int(constant), constant.origins, constant.crossed),
                          (0x0836D4B8, {("pool", 0x08000230), ("slot", 0x08000210)}, stored.crossed))
 
-    def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True, kept=(), root=None):
+    def finished(self, code=bytes.fromhex("00b5" "00bd"), premises=(), reloads=True, kept=(), root=None,
+                 checks=(), records=(), walked=()):
+        """``checks``: raw callee-saved premise records in the proof's checker; ``records``: (site, target,
+        origins) call-via records of the walk; ``walked``: (function, site, target) slot calls the check walked."""
+        import callee_saved_watch as watch
         proof = self.proof()
+        watch.checker_for(proof).premises.update(checks)
+        watch.checker_for(proof).slot_walked.update(walked)
+        for site, target, origins in records:
+            proof.call_via_records[(site, target)] = {"site": site, "target": target,
+                                                      "origins": [list(origin) for origin in origins]}
         if reloads:
             proof.closure_slots.reloads[-12] = {(0x08000500, "pointer", -16)}
             proof.closure_slots.stores[-12] = {0x08000200}
@@ -569,6 +613,36 @@ class ClosureUnitTests(unittest.TestCase):
                 with self.subTest(name), patch.dict(os.environ, FFTA_ROM=str(candidate / "baserom.bin")), \
                         self.assertRaisesRegex(ValueError, "untracked-pointer-frame-v1|frame premise"):
                     self.finished(code=code, kept={0x08000402}, root=candidate)
+
+    def test_k6_keeps_nothing_where_the_check_premised_a_closure_word_call(self):
+        # A call the walk resolved through a closure word that the callee-saved check premised instead of
+        # walking it (it walks it where this walk's own subtree resolved it): no keep (rv-k6 F1).
+        framed = bytes.fromhex("00b5" "00bd")
+        root = self.premise_root(framed)
+        call = ("call", 0x08000500, 0x08000506, (2,), None, (5,), (), False)
+        with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+            with self.assertRaisesRegex(ValueError, f"^{re.escape(closure.PREMISED)}$"):
+                self.finished(code=framed, kept={0x08000402}, root=root, checks=[call],
+                              records=[(0x08000506, 0x08000700, [("pool", 0x08000230), ("slot", 0x08000210)])])
+            # The same premise with nothing kept: the record, as before this rule.
+            proof = self.finished(code=framed, root=root, checks=[call],
+                                  records=[(0x08000506, 0x08000700, [("slot", 0x08000210)])])
+            self.assertNotIn("unplaced", proof.closure_retry)
+            # A premised call the walk resolved only through a pool literal, and a premised call at another
+            # site: not a closure-word call, so the keep stands.
+            for name, records in (("pool only", [(0x08000506, 0x08000700, [("pool", 0x08000230)])]),
+                                  ("other site", [(0x08000508, 0x08000700, [("slot", 0x08000210)])])):
+                with self.subTest(name):
+                    proof = self.finished(code=framed, kept={0x08000402}, root=root, checks=[call], records=records)
+                    self.assertEqual(proof.closure_retry["unplaced"]["sites"], [0x08000402])
+
+    def test_finish_records_the_calls_the_check_walked_at_closure_word_targets(self):
+        walked = [(0x08000500, 0x08000506, 0x08000700)]
+        proof = self.finished(walked=walked)
+        self.assertEqual(proof.closure_retry["checked"], [[0x08000500, 0x08000506, 0x08000700]])
+        self.assertIn(f"{closure.LINE}the callee-saved check walked the call at 0x08000506 in 0x08000500 at its "
+                      f"closure-word target 0x08000700", closure.lines(proof))
+        self.assertNotIn("checked", self.finished().closure_retry)
 
     def test_k6_escape_refuses_whatever_was_kept(self):
         # The #350 watch's premises are read over the whole walk at finish, after every kept store.
@@ -660,6 +734,245 @@ class ClosureUnitTests(unittest.TestCase):
         code = bytes.fromhex("0020" "0328" "01d0" "0130" "fbe7" "7047")
         items = list(decoder.disasm(code, 0x08000200))
         self.assertEqual(closure._cyclic_sites(items), {0x08000202, 0x08000204, 0x08000206, 0x08000208})
+
+
+class CaptureTests(unittest.TestCase):
+    """Which closure-word targets a call's own callee-saved check may walk (closure_slot_profile.capture_*,
+    callee_saved_watch.Checker.slot_target): per captured call, per chain of call sites, one target on
+    every visit, through a closure word."""
+
+    def proof(self):
+        proof = match.BufferCallProof(bytes(0x1000), b'[{"rom": "0x08000200", "end": "0x08000240", "mode": "thumb"}]',
+                                      stack_arguments=True, call_via_targets=True)
+        closure.activate(proof, 0x08000200, bytes(0x40), closure.TRIGGER)
+        return proof
+
+    def test_capture_keeps_one_closure_word_target_per_chain_and_site(self):
+        proof = self.proof()
+        thunk = R2T
+        slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("pool", 1), ("slot", 0x08000210)})}
+        pool = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("pool", 1)})}
+        outer = closure.capture_open(proof, 0x08000300)
+        closure.capture_call(proof, 0x08000506, thunk, 0x08000700, slot)       # resolved through the word
+        closure.capture_call(proof, 0x08000506, thunk, 0x08000700, slot)       # the same on a second visit
+        closure.capture_call(proof, 0x08000508, thunk, 0x08000700, slot)
+        closure.capture_call(proof, 0x08000508, thunk, thunk, {})              # ... then unresolved there
+        closure.capture_call(proof, 0x0800050A, thunk, 0x08000700, slot)
+        closure.capture_call(proof, 0x0800050A, thunk, 0x08000800, slot)       # two targets
+        closure.capture_call(proof, 0x0800050C, thunk, 0x08000700, pool)       # a pool literal only
+        closure.capture_call(proof, 0x0800050E, 0x08000400, 0x08000400, slot)  # a direct call
+        inner = closure.capture_open(proof, 0x08000510)
+        closure.capture_call(proof, 0x08000602, thunk, 0x08000800, slot)
+        with self.assertRaisesRegex(ValueError, "unbalanced call capture"):
+            closure.capture_close(proof, outer)
+        self.assertEqual(closure.capture_close(proof, inner), {((), 0x08000602): 0x08000800})
+        self.assertEqual(closure.capture_close(proof, outer), {((), 0x08000506): 0x08000700,
+                                                               ((0x08000510,), 0x08000602): 0x08000800})
+        self.assertEqual((proof.closure_slots.chain, proof.closure_slots.captures), ([], []))
+
+    def test_an_inspection_replaced_by_another_proof_voids_every_open_capture(self):
+        proof = self.proof()
+        slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("slot", 0x08000210)})}
+        outer = closure.capture_open(proof, 0x08000300)
+        inner = closure.capture_open(proof, 0x08000510)
+        closure.capture_call(proof, 0x08000602, R2T, 0x08000700, slot)
+        closure.capture_abort(proof)
+        self.assertEqual(closure.capture_close(proof, inner), {})
+        after = closure.capture_open(proof, 0x08000520)                       # opened after: unaffected
+        closure.capture_call(proof, 0x08000604, R2T, 0x08000700, slot)
+        self.assertEqual(closure.capture_close(proof, after), {((), 0x08000604): 0x08000700})
+        self.assertEqual(closure.capture_close(proof, outer), {})
+
+    def test_outside_this_rule_nothing_is_captured(self):
+        plain = match.BufferCallProof(bytes(0x1000), b"[]", stack_arguments=True, call_via_targets=True)
+        self.assertIsNone(closure.capture_open(plain, 0x08000300))
+        self.assertIsNone(closure.capture_close(plain, None))
+        closure.capture_call(plain, 0x08000506, R2T, 0x08000700, {})
+        closure.capture_abort(plain)
+        self.assertIsNone(getattr(plain, "closure_slots", None))
+
+    def test_the_check_walks_a_slot_target_only_at_its_own_chain_and_site(self):
+        import callee_saved_watch as watch
+        proof = self.proof()
+        checker = watch.checker_for(proof)
+        checker.slot_targets = {((0x08000304,), 0x08000506): 0x08000700, ((), 0x08000508): 0x08000701,
+                                ((), 0x0800050A): 0x09000000}
+        ctx = ((0x08000400, 0x08000308, -8),)                  # inside the callee entered from 0x08000304
+        self.assertEqual(checker.slot_target(ctx, 0x08000500, 0x08000506), 0x08000700)
+        self.assertEqual(checker.slot_walked, {(0x08000500, 0x08000506, 0x08000700)})
+        self.assertIsNone(checker.slot_target((), 0x08000500, 0x08000506))           # another chain
+        self.assertIsNone(checker.slot_target(ctx, 0x08000500, 0x08000508))          # another site
+        self.assertIsNone(checker.slot_target((), 0x08000500, 0x08000508))           # odd: not an entry
+        self.assertIsNone(checker.slot_target((), 0x08000500, 0x0800050A))           # outside the ROM
+        checker.slot_targets = None
+        self.assertIsNone(checker.slot_target(ctx, 0x08000500, 0x08000506))
+        self.assertEqual(len(checker.slot_walked), 1)
+
+    def watch_rom(self):
+        """F (0x08000300): push {lr}; bl _call_via_r2; pop {pc}.  T (0x08000400): bx lr.  U (0x08000500):
+        strb r2, [r5]; bx lr.  The _call_via_r2 thunk at its ROM address.  Mapped and indexed."""
+        import struct
+        rom = bytearray(0x142300)
+
+        def put(address, *halfwords):
+            for index, halfword in enumerate(halfwords):
+                struct.pack_into("<H", rom, address - match.ROM_BASE + 2 * index, halfword)
+        offset = R2T - (0x08000302 + 4)
+        put(0x08000300, 0xB500, 0xF000 | ((offset >> 12) & 0x7FF), 0xF800 | ((offset >> 1) & 0x7FF), 0xBD00)
+        put(0x08000400, 0x4770)
+        put(0x08000500, 0x702A, 0x4770)
+        put(R2T, 0x4710, 0x46C0)
+        spans = ((0x08000300, 8), (0x08000400, 2), (0x08000500, 4), (R2T, 2))
+        mapping = json.dumps([{"rom": f"0x{start:08X}", "end": f"0x{start + size:08X}", "mode": "thumb"}
+                              for start, size in spans]).encode()
+        return match.BufferCallProof(bytes(rom), mapping, stack_arguments=True, call_via_targets=True)
+
+    def test_the_check_walks_the_closure_word_target_it_is_given_and_only_that_one(self):
+        # A call through _call_via_r2 the check cannot resolve: premised without a target; walked at T (clean)
+        # or U (stores through the watched R5) when this check's own capture gives one; each check's result
+        # is its own (the same call with another capture is checked again).
+        import callee_saved_watch as watch
+        site = 0x08000302
+        checker = watch.checker_for(self.watch_rom())
+        self.assertEqual(checker.call(0x08000300, frozenset({5})), {})
+        self.assertIn(("call", 0x08000300, site), {record[:3] for record in checker.premises})
+        self.assertEqual(checker.slot_walked, set())
+        checker = watch.checker_for(self.watch_rom())
+        self.assertEqual(checker.call(0x08000300, frozenset({5}), slot_targets={((), site): 0x08000400}), {})
+        self.assertEqual(checker.premises, set())
+        self.assertEqual(checker.slot_walked, {(0x08000300, site, 0x08000400)})
+        with self.assertRaisesRegex(ValueError, "uses a watched callee-saved register's value"):
+            checker.call(0x08000300, frozenset({5}), slot_targets={((), site): 0x08000500})
+        self.assertIsNone(checker.slot_targets)                  # only for the check in progress
+        # Another chain or site: premised, as without a capture.
+        checker = watch.checker_for(self.watch_rom())
+        checker.call(0x08000300, frozenset({5}), slot_targets={((0x08000200,), site): 0x08000500})
+        self.assertIn(("call", 0x08000300, site), {record[:3] for record in checker.premises})
+        # A summary is the callee's in every context: it never takes a check's capture (only the checked
+        # call's own walk does), so the call stays premised in it.
+        checker = watch.checker_for(self.watch_rom())
+        checker.slot_targets = {((), site): 0x08000400}
+        summary = checker.isolation(0x08000300)
+        self.assertIsNotNone(summary)
+        self.assertIn(("call", 0x08000300, site), {template[:3] for template in summary[3]})
+        self.assertEqual(checker.slot_walked, set())
+
+    def test_a_replaced_inspection_voids_the_open_captures(self):
+        slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("slot", 0x08000210)})}
+        for path in ("refused, then replaced by the dead-register rule", "admitted, then preferred"):
+            with self.subTest(path):
+                proof = match.BufferCallProof(bytes(0x1000), b"[]", stack_arguments=True, call_via_targets=True,
+                                              dead_registers=True)
+                closure.activate(proof, 0x08000200, bytes(0x40), closure.TRIGGER)
+                capture = closure.capture_open(proof, 0x08000300)
+                closure.capture_call(proof, 0x08000506, R2T, 0x08000700, slot)
+                refused = path.startswith("refused")
+                with patch.object(proof.dead_registers, "begin", return_value=None), \
+                        patch.object(proof.dead_registers, "call", return_value=object()), \
+                        patch.object(proof.dead_registers, "prefer", return_value=True), \
+                        patch.object(proof, "_replayed_arguments",
+                                     side_effect=ValueError("refused") if refused else None,
+                                     return_value=closure.WordResult({}, {})):
+                    proof.check_arguments(0x08000400, {}, [], {}, frozenset())
+                self.assertEqual(closure.capture_close(proof, capture), {})
+
+    def test_every_core_check_is_given_its_own_call_s_capture(self):
+        tree = ast.parse((ROOT / "tools" / "match.py").read_text())
+        checks = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and
+                  isinstance(node.func, ast.Attribute) and node.func.attr == "core_check"]
+        self.assertEqual(len(checks), 2)
+        for node in checks:
+            values = [keyword.value for keyword in node.keywords if keyword.arg == "slot_targets"]
+            self.assertEqual(len(values), 1)
+            self.assertIsInstance(values[0], ast.Name)
+            self.assertEqual(values[0].id, "slot_targets")
+
+
+@unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
+class RootPlumbingNativeTests(unittest.TestCase):
+    """The report's root reaches the closure-slot retry on three entries rv-k6 named (F2), each run end to
+    end: the plain stack-buffer replay (match_evidence.buffer_report_matches), the function-thunk replay
+    (function_thunk_profile.verify_source) and the owner-switch data-buffer issue in match.py.  A call
+    there passing any other root is refused by K6's keep (NO_ROOT), so each test records the root each
+    call actually passes and calls through."""
+
+    PLAIN_STACK = """typedef unsigned short u16;
+extern void func_08000400(u16 value, u16 *out);
+u16 func_08000200(u16 value)
+{
+    u16 buffer[4];
+
+    func_08000400(value, buffer);
+    return buffer[0] + buffer[3];
+}
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        import test_owner_switch_buffers as switch_tests
+        import test_owner_switch_frame as frame_tests
+        scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        cls.temporary = tempfile.TemporaryDirectory(prefix="closure_roots_", dir=scratch)
+        cls.base = Path(cls.temporary.name)
+        cls.plain = build(cls.base / "plain", cls.PLAIN_STACK, [("func_08000400", STORES)], objects={})
+        cls.switch = frame_tests.build_owner(cls.base / "switch", switch_tests.DATA_SWITCH,
+                                             [("func_08000400", STORES)])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def spy(self, module, name, calls):
+        """``module.name``, recording each call's root keyword (and whether it passed a switch link)."""
+        real = getattr(module, name)
+
+        def wrapper(*args, **kwargs):
+            calls.append((kwargs.get("root", "absent"), "switch_relocations" in kwargs))
+            return real(*args, **kwargs)
+        return patch.object(module, name, wrapper)
+
+    def assertRoots(self, calls, root):
+        self.assertTrue(calls)
+        for passed, _ in calls:
+            self.assertIsNot(passed, None)
+            self.assertNotEqual(passed, "absent")
+            self.assertEqual(Path(passed).resolve(), Path(root).resolve())
+
+    def test_the_plain_stack_buffer_replay_passes_its_root(self):
+        import store_bound_premise_profile as store_bound
+        code, output, report = run(self.plain)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f"* buffer calls: {evidence.STACK_BUFFER_SUMMARY}", report)
+        calls = []
+        with self.spy(store_bound, "walk", calls), patch.dict(os.environ, FFTA_ROM=str(self.plain / "baserom.bin")):
+            self.assertTrue(evidence.report_matches(report, self.plain, A))
+        self.assertRoots(calls, self.plain)
+
+    def test_the_function_thunk_replay_passes_its_root(self):
+        import function_thunk_profile as function_thunk
+        import store_bound_premise_profile as store_bound
+        (entry,) = [entry for entry in json.loads((self.plain / "config/functions.json").read_text())
+                    if int(entry["rom"], 16) == A]
+        rom = (self.plain / "baserom.bin").read_bytes()
+        data = rom[A - match.ROM_BASE:int(entry["end"], 16) - match.ROM_BASE]
+        calls = []
+        with self.spy(store_bound, "walk", calls), patch.dict(os.environ, FFTA_ROM=str(self.plain / "baserom.bin")):
+            self.assertTrue(function_thunk.legacy_absence(self.plain, A, data, rom, evidence.mapping_snapshot(self.plain),
+                                                          buffer_stack_arguments=True))
+        self.assertRoots(calls, self.plain)
+
+    def test_the_owner_switch_data_buffer_issue_passes_its_root(self):
+        import contextlib
+        import io
+        calls = []
+        with self.spy(match.data_buffer, "prove", calls), \
+                patch.dict(os.environ, FFTA_ROM=str(self.switch / "baserom.bin")), \
+                patch.object(sys, "argv", ["match.py", "--root", str(self.switch), "--no-write", "0x08000200"]), \
+                contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(match.main(), 0, printed.getvalue())
+        self.assertIn(True, [switch for _, switch in calls])       # the owner's own table, linked
+        self.assertRoots(calls, self.switch)
 
 
 class RootPlumbingTests(unittest.TestCase):
