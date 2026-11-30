@@ -247,6 +247,7 @@ class DeadRegisterPreferenceTests(unittest.TestCase):
             dependencies=lambda: proof.dependencies.update({site: b""}),
             call_via_records=lambda: proof.call_via_records.setdefault((site, site + 1), {"premises": []}),
             forward_slot_records=lambda: proof.forward_slot_records.add((site, site, 0, 0)),
+            forward_reserved_records=lambda: proof.forward_reserved_records.add((site, (-8,))),
             split_joins=lambda: proof.split_joins.update({(site, site, 0, 0, 0): None}),
             dead=lambda: proof.dead_registers.calls.update({(site, site, ()): {}}),
             copies=lambda: proof.copy_summaries.observations.update({"site": {}}),

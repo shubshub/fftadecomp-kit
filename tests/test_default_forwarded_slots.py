@@ -160,10 +160,16 @@ class DefaultForwardingTests(unittest.TestCase):
     def test_a_callee_that_re_covers_a_released_word_may_not_read_it_through_a_materialised_sp(self):
         # READER: push {lr}; sub sp,#4 (re-covers the released word); mov r1,sp; ldr r2,[r1] (would read the owner
         # pointer as a scalar); movs r0,#0; str r0,[r2]; movs r1,#0; movs r2,#0; add sp,#4; pop {r0}; bx r0.
+        # The word is reserved for READER, whose own load through mov r1, sp refuses (test_forwarded_reserved_words);
+        # without that rule the re-cover itself refuses.
         reader = OTHER + 0x200
         code = bodies(after=(0xa800, reader))
         code[reader] = [0xb500, 0xb081, 0x4669, 0x680a, 0x2000, 0x6010, 0x2100, 0x2200, 0xb001, 0xbc01, 0x4700]
-        with self.assertRaisesRegex(ValueError, "re-covered by a callee with non-immediate SP uses"):
+        with self.assertRaisesRegex(ValueError, "reachable through the callee's own frame addresses: an own frame "
+                                    "address ldr reaches a reserved forwarded pointer word"):
+            walk(code)
+        with unittest.mock.patch.object(forwarded, "RESERVED_RECHECK", False), \
+                self.assertRaisesRegex(ValueError, "re-covered by a callee with non-immediate SP uses"):
             walk(code)
 
     def test_a_nested_callee_given_no_pointer_still_inherits_a_word_at_its_sp(self):
@@ -209,10 +215,14 @@ class DefaultForwardingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside the tracked frame'):
             walk(bodies(leaf=[0x2000, 0x9000, 0x4770]))
 
-    def test_a_forwarder_that_materialises_sp_refuses(self):
-        # FWD: push {lr}; sub sp,#4; str r1,[sp]; mov r2,sp; bl LEAF; movs r2,#0; add sp,#4; pop {r0}; bx r0
+    def test_a_forwarder_that_materialises_sp(self):
+        # FWD: push {lr}; sub sp,#4; str r1,[sp]; mov r2,sp; bl LEAF; movs r2,#0; add sp,#4; pop {r0}; bx r0.
+        # Admitted with the slot reserved, LEAF never reading R2 (test_forwarded_reserved_words); without that
+        # rule the store refuses.
         fwd = [0xb500, 0xb081, 0x9100, base.MOV_R2_SP, LEAF, base.MOVS_R2_0, 0xb001, 0xbc01, 0x4700]
-        with self.assertRaisesRegex(ValueError, 'needs a callee with only immediate SP uses'):
+        self.assertEqual(walk(bodies(fwd=fwd)).forward_slot_records, {(FWD, STORE, -8, -8)})
+        with unittest.mock.patch.object(forwarded, "RESERVED_RECHECK", False), \
+                self.assertRaisesRegex(ValueError, 'needs a callee with only immediate SP uses'):
             walk(bodies(fwd=fwd))
 
     def test_the_ledgers_of_a_replaced_inspection_are_restored(self):
