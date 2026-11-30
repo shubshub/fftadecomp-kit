@@ -3592,6 +3592,17 @@ store, a frame address as its index or value). The finished retry then calls
 `standing_premise.require` for the owner's bytes under the report's root, so a
 walk without a root, or whose report would not print the premise line, refuses.
 
+A frame address a walked callee inherits in R4-R11 is the callee-saved watch's,
+which cannot read a closure word. So the buffer walk of each call notes how its
+own subtree resolved call-via calls, by the chain of call sites below the call,
+and that call's callee-saved check walks a call it cannot resolve itself at the
+one target every visit there resolved to through a closure word, instead of
+premising it; another visit, a second target or a replaced inspection leaves the
+premise. A keep is refused while the check premised any call the walk resolved
+through a closure word. The report states each call so walked:
+
+    * buffer closure slot: the callee-saved check walked the call at 0x<site> in 0x<function> at its closure-word target 0x<target>
+
 While a word is live every call is walked: the owner's pointer slots are
 incoming stack words of every callee, so no call is left unwalked; summaries
 refuse calls made with words; the dead-register rule does not replace a call

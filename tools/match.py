@@ -4467,9 +4467,11 @@ class BufferCallProof:
                     released_scratch.keeps_refusal(self, released_before, refused) or \
                     self.dead_registers.call(address, arguments, incoming, protected, context, saved) is None:
                 raise
+            closure.capture_abort(self)       # the inspection's records are discarded: so are its captures
             return self.word_result({}, {})
         # An admitted inspection that needed a premise gives way to the same proof, which needs none.
         if self.dead_registers.prefer(address, arguments, incoming, protected, context, saved, begun, result):
+            closure.capture_abort(self)
             return self.word_result({}, {})
         return result
 
@@ -4752,14 +4754,21 @@ class BufferCallProof:
                     if passed or nested:
                         # A walked call-via call with an exact target is that target's call.
                         callee = call_via.resolve(self, callee, constants, current) or callee
+                    # How this visit resolved a call-via call, for every enclosing call's check (closure_slot_profile).
+                    closure.capture_call(self, current, operands[0].imm, callee, constants)
                     released_callee = released_scratch.call_key(self, callee, constants, current)
-                    result = self.check_arguments(callee, passed, stack, nested, protected,
-                        constants=self.argument_constants(constants), site=current,
-                        **self.word_context(words, frame_base-4*depth if frame_base is not None else None, root_frame,
-                            tuple(sorted(set(watched) | {register for register in aliases if register not in CALLER_CLOBBERED}))))
+                    capture = closure.capture_open(self, current)
+                    try:
+                        result = self.check_arguments(callee, passed, stack, nested, protected,
+                            constants=self.argument_constants(constants), site=current,
+                            **self.word_context(words, frame_base-4*depth if frame_base is not None else None, root_frame,
+                                tuple(sorted(set(watched) | {register for register in aliases if register not in CALLER_CLOBBERED}))))
+                    finally:
+                        slot_targets = closure.capture_close(self, capture)
                     # R4-R11 aliases are not passed to the walk; the callee must not use them (#350).
                     import callee_saved_watch
-                    callee_saved_watch.core_check(self, address, current, callee, aliases, constants)
+                    callee_saved_watch.core_check(self, address, current, callee, aliases, constants,
+                                                  slot_targets=slot_targets)
                     call_alternatives = getattr(result, 'alternatives', None)
                     if self.word_provenance:
                         words = dict(result.words)
@@ -6367,6 +6376,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     raise ValueError("indirect target carries tracked stack or return provenance")
             returned_aliases = {}
             forward_inspected = False
+            slot_targets = None      # this call's own closure-word targets (closure_slot_profile.capture_close)
             if bounded_output_proof is not None and (current in bounded_output_proof.output_calls or
                     pointer_slots or any(register in aliases for register in caller_clobbered)):
                 returned_aliases = bounded_output_proof.check_call(operands[0].imm,aliases,stack,
@@ -6384,9 +6394,13 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     # Only the default forwarding proofs (plain BufferCallProof.check_call) take released words.
                     inherited = dict(released=forwarded_slots_profile.inherited(aliases, len(stack))) \
                         if forwarding else {}
-                    returned_aliases = buffer_proof.check_call(operands[0].imm, aliases, stack,
-                                                              pointer_slots, constants=constants,
-                                                              site=current, words=words, **inherited)
+                    capture = closure.capture_open(buffer_proof, current)
+                    try:
+                        returned_aliases = buffer_proof.check_call(operands[0].imm, aliases, stack,
+                                                                  pointer_slots, constants=constants,
+                                                                  site=current, words=words, **inherited)
+                    finally:
+                        slot_targets = closure.capture_close(buffer_proof, capture)
                     if forwarding:
                         returned_aliases = forwarded_slots_profile.import_released(
                             buffer_proof, aliases, returned_aliases, len(stack), current, inspected=True)
@@ -6409,7 +6423,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 # A call-via call the buffer proof checked as its exact target is that target's call.
                 checked_target = getattr(buffer_proof, "call_via_effective", {}).get(current, operands[0].imm)
                 callee_saved_watch.core_check(buffer_proof if buffer_proof is not None else callee_watch,
-                                              address, current, checked_target, aliases, constants)
+                                              address, current, checked_target, aliases, constants,
+                                              slot_targets=slot_targets)
             # The callee a release is keyed by (released_scratch_profile.call_key), named before the
             # call's clobbers drop the thunk register's value.  A resolved call is keyed by the target
             # it was walked as: call_key would name the same one from the same value, but the marker
