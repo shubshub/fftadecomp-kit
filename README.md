@@ -2202,10 +2202,12 @@ Every summarised call must meet these obligations; each refusal names the wrappe
    (`scalar BIOS wrapper refuses a tracked local pointer in R0-R3, R12 or LR`).
    Pointer-bearing frame words are checked to be allocated local words and left
    as they are.
-4. Memory wrappers, only at the owner's own call (`BIOS memory wrapper is
-   summarised only at the owner's own call`), with local pointers only in R0, the
-   source, and R1, the destination (`BIOS memory wrapper refuses a local pointer
-   outside R0 and R1`).
+4. Memory wrappers, only at the owner's own call or at a walked callee's own call
+   with its own locals ("A walked callee's own memory-wrapper calls" below);
+   anywhere else, for example a callee handed an address of the owner's frame,
+   `BIOS memory wrapper is summarised only at the owner's own call`. Local
+   pointers only in R0, the source, and R1, the destination (`BIOS memory wrapper
+   refuses a local pointer outside R0 and R1`).
 5. The memory obligations are discharged when the owner's CFG is complete. R2 is
    known only from `bios_cpuset_fill_profile.prove_bits` over the verifier's own
    owner CFG, with the zero-extension rules of "Zero-extended CpuSet fill
@@ -2293,6 +2295,58 @@ recomputes the five lines and the fingerprint; a proof that applied no summary
 has none of them and keeps its earlier fingerprint, so no existing report
 changes. The report checks that refuse `* buffer loop replay` lines also refuse
 `* buffer BIOS` lines.
+
+#### A walked callee's own memory-wrapper calls
+
+The stack-argument walk inspects a callee that receives a local address: it walks
+the callee's own frame with `verify_leaf_instructions(callee,
+buffer_proof=proof)`, and then the callee's uses of the owner's addresses. In the
+first walk a call that receives one of the callee's own locals goes to the proof
+like an owner's call, so a memory wrapper there is reached at walk depth 1 or
+more although no address of the owner is involved. agbcc's `CpuFill16(v, dst, n)`
+is that shape: it passes `&v` of a stack halfword. In the ROM, 0810EF0C's child
+callback 0810EC04 (run by the scheduler 08005B6C -> 08005954 when 0810EF0C
+creates it) fills its gradient that way at 0x0810ECEA.
+
+Such a call is summarised as an owner's own call, with the callee as the owner of
+its own frame (`NESTED_OWN_POLICY`):
+
+* identity: the site lies inside the callee whose own frame walk is running, the
+  innermost entry of the proof's `inspected_frames`, which `BufferCallProof.inspect`
+  pushes around that walk only. The walk of the callee's uses of the owner's
+  addresses runs after the inspection has ended, so a wrapper reached there with an
+  address of the owner's frame keeps the refusal; so does a wrapper call while no
+  frame walk is running, and every call when the summaries are bound to a
+  restoring owner;
+* the call is pending, tagged with the callee, until that callee's own walk ends;
+  `verify_leaf_instructions` then discharges it over the callee's complete CFG with
+  obligations 4-6 unchanged: R2's bits from `prove_bits` over that CFG, the spans in
+  the callee's allocated local words (offsets from its entry SP), and the kill of
+  each carried register over the callee's bytes, with the call-kill policy;
+* a tagged call still pending when its callee's walk ends refuses (`BIOS nested call
+  frame is not its callee's complete span` when the frame does not match), and so
+  does taking the manifest with one pending (`BIOS memory-wrapper summary in a walked
+  callee was not discharged over that callee's CFG`). The pending calls live in the
+  bios ledger the proof snapshots, so an aborted pass (a loop replay, or a refused
+  inspection the dead-register rule turns into an alias-free call) leaves no record.
+
+No premise is added: the routine sees the callee's frame as an owner's call sees
+the owner's. The memory-site record gains `nested` (the callee, its span end and
+the walk depth), and the report states each such call on its own line after the
+manifest, since the contract says "memory wrappers only at the owner's own
+calls":
+
+```
+* buffer BIOS nested call: CpuSet at 0x0810ECEA is the own call of walked callee 0x0810EC04 (span end 0x0810EF0C, walk depth 3): every local address it receives is in that callee's own frame (offsets from its entry SP), and the call is discharged over that callee's complete CFG by the owner rule's control-word, span and kill proofs, with the callee as the owner of its frame
+```
+
+A record without such a call has no such key and no such line, so every other
+manifest, report and fingerprint is unchanged. With the policy disabled every
+memory wrapper at walk depth 1 or more refuses as before. An owner-frame address
+handed down to a callee's wrapper call is not covered (it would need the spans
+checked against the owner's frame and the carried register tracked back through
+the callee's return), and neither is the restoring owner, whose callee walks have
+no buffer proof.
 
 ### The pinned copy helper in the default stack buffer walk
 
@@ -8500,8 +8554,10 @@ same report lines. Two differences follow from the frame proof:
   `bios_cpuset_fill_profile.prove_bits` over the owner's inventory graph, where
   a same-owner `bl` jump counts as a call and so only loses facts; the bit proof
   runs only once a memory call needs it;
-* a memory wrapper is summarised only at the owner's own call, as on the plain
-  path: a stack address that reaches one inside a walked callee stays refused,
+* a memory wrapper is summarised only at the owner's own call: a stack address
+  that reaches one inside a walked callee stays refused (the plain path's
+  walked-callee own calls do not apply: the owner walks its callees without a
+  buffer proof, and its summaries are bound to the owner),
   now with `BIOS memory wrapper is summarised only at the owner's own call`, and
   a scalar wrapper given a stack address anywhere with `scalar BIOS wrapper
   refuses a tracked local pointer in R0-R3, R12 or LR`. Both were refused before

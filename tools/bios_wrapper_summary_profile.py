@@ -22,7 +22,9 @@ walk depth: no tracked local pointer in R0-R3, R12 or LR.  Pointer-bearing
 frame words are validated and left as they are.  No alias is returned.
 
 Memory wrappers (CpuSet, CpuFastSet, BgAffineSet), at the owner's own call
-only (walk depth 0), with local pointers only in R0 (source) and R1
+(walk depth 0) or at a walked callee's own call with its own locals (below; an
+owner-frame address handed down to a callee's wrapper call still refuses), with
+local pointers only in R0 (source) and R1
 (destination), or in R3 or R12, which no memory routine takes as an argument
 (GBATEK: R0-R2 only; a stale address left by an earlier call, as 0801DD00
 leaves one in R3 for 080E0824's CpuSet).  The call is recorded with the walk's
@@ -70,6 +72,42 @@ called by `verify_leaf_instructions` for the owner):
   such a register, so every other report is unchanged.  The rule sits behind
   one policy object (`NON_ARGUMENT_POLICY`): disabled, every local pointer
   outside R0 and R1 refuses as before.
+
+A walked callee's own memory-wrapper calls (`NESTED_OWN_POLICY`).  A callee the
+default stack-argument walk inspects has its own frame walked by
+`verify_leaf_instructions(callee, buffer_proof=proof)`, which hands each call that
+receives a callee-frame address to the proof, so a memory wrapper there is reached
+at walk depth 1 or more although the addresses it gets are the callee's own locals
+(agbcc's `CpuFill16(v, dst, n)` passes `&v` of a stack halfword; 0810EC04, the
+callback 0810EF0C's scheduler runs).  Such a call is summarised exactly as an
+owner's own call, with the callee as the owner of its own frame:
+
+* identity: the site lies inside the callee whose own frame walk is running (the
+  top of the proof's `inspected_frames`, pushed by `BufferCallProof.inspect`
+  around that walk only).  The walk of a callee that tracks the owner's frame
+  (`_check_arguments`) runs after that callee's inspection has ended, so a wrapper
+  reached there, which may receive an OWNER-frame address, never qualifies and
+  keeps the refusal below; so does any call while no frame walk is running, and
+  every call when the summaries are bound to a restoring owner (`bind_owner`);
+* the call is recorded as pending, tagged with the callee, and discharged when that
+  callee's own walk ends (`finish_nested`, called by `verify_leaf_instructions`
+  for every walk under an active proof): R2 from `prove_bits` over the callee's
+  complete CFG, the spans inside the callee's allocated local words, and the kill
+  of each carried register over the callee's own bytes, with the call-kill policy
+  above; every check is the owner rule's (`_discharge`), on the callee's frame at
+  the call;
+* a key still pending when its callee's walk ends, or when the manifest is taken,
+  refuses: nothing is dropped.  The pending keys live in the ledger the proof
+  snapshots (`copy`/`restore`), so an aborted pass (a loop replay, a refused
+  inspection the dead-register rule turns into an alias-free call) leaves no record.
+
+Each such record carries `nested` (the callee, its span end and the walk depth),
+and the report states each on a `* buffer BIOS nested call:` line after the
+manifest, since the contract says "memory wrappers only at the owner's own
+calls".  No other premise is involved: the routine sees the callee's frame as an
+owner's call sees the owner's.  A manifest without such a record has no such key
+and no such line, so every other report is unchanged.  With the policy disabled
+every memory wrapper at walk depth 1 or more refuses as before.
 
 After every summarised call R0-R3, R12 and the flags are unknown scalars and
 the frame keeps its facts (no span reaches a word the walk holds a fact
@@ -142,6 +180,15 @@ class NonArgumentPolicy:
 
 
 NON_ARGUMENT_POLICY = NonArgumentPolicy()
+
+
+class NestedOwnPolicy:
+    """The one policy object of the walked callee's own memory-wrapper calls: ``enabled = False``
+    restores the refusal of every memory wrapper reached at walk depth 1 or more."""
+    enabled = True
+
+
+NESTED_OWN_POLICY = NestedOwnPolicy()
 CONTRACT = (
     'conditional returning GBA BIOS SWI wrapper summaries: exact indexed wrappers reached by a '
     'direct BL (ArcTan2 0x0A, Div 0x06, Div remainder 0x06, DivArm remainder 0x07, Sqrt 0x08, '
@@ -217,6 +264,9 @@ class BiosWrapperSummaries:
         self.scalar = {}
         self.pending = {}
         self.memory = {}
+        # A walked callee's own memory-wrapper calls awaiting the end of that callee's own frame walk:
+        # key (as in pending) -> the callee's (address, span end, walk depth) (NESTED_OWN_POLICY).
+        self.nested_pending = {}
         # (data, address, instructions, edges) of a complete owner CFG known before the
         # walk (bind_owner), with R2's bit states once a memory call needs them; None
         # leaves every memory call pending until finish.
@@ -234,7 +284,8 @@ class BiosWrapperSummaries:
         frame proof), whose CFG is complete before the walk starts.  The checks are
         finish's, on the frame the walk has at the call.
         """
-        if self.owner is not None or self.pending or self.memory or type(data) is not bytes or \
+        if self.owner is not None or self.pending or self.nested_pending or self.memory or \
+                type(data) is not bytes or \
                 address not in instructions or set(edges) != set(instructions):
             raise ValueError('BIOS wrapper summaries bind one complete owner CFG before any call')
         self.owner = (data, address, instructions, edges)
@@ -244,12 +295,24 @@ class BiosWrapperSummaries:
         return covers(address)
 
     def copy(self):
-        return dict(self.scalar), dict(self.pending), dict(self.memory)
+        return dict(self.scalar), dict(self.pending), dict(self.memory), dict(self.nested_pending)
 
     def restore(self, state):
-        for ledger, saved in zip((self.scalar, self.pending, self.memory), state):
+        ledgers = (self.scalar, self.pending, self.memory, self.nested_pending)
+        if len(state) != len(ledgers):
+            raise ValueError('BIOS wrapper summary ledgers restore from a snapshot of all four')
+        for ledger, saved in zip(ledgers, state):
             ledger.clear()
             ledger.update(saved)
+
+    def nested_frame(self, proof, site):
+        """The walked callee whose own frame walk makes the memory-wrapper call at ``site``, as
+        (callee, span end), or None: the call is then not one NESTED_OWN_POLICY summarises."""
+        frames = getattr(proof, 'inspected_frames', None)
+        if not NESTED_OWN_POLICY.enabled or self.owner is not None or not frames:
+            return None
+        callee, end = frames[-1]
+        return (callee, end) if callee <= site < end else None
 
     def call(self, proof, address, arguments, stack, incoming, protected, *, site=None,
              constants=None, words=None, **context):
@@ -293,8 +356,12 @@ class BiosWrapperSummaries:
                           pointer_words=sorted(protected))
             self.scalar[canonical(record)] = record
         else:
+            nested = None
             if depth:
-                raise ValueError("BIOS memory wrapper is summarised only at the owner's own call")
+                # Only a walked callee's own call with its own locals (NESTED_OWN_POLICY).
+                nested = self.nested_frame(proof, site)
+                if nested is None:
+                    raise ValueError("BIOS memory wrapper is summarised only at the owner's own call")
             if not NON_ARGUMENT_POLICY.enabled and set(arguments) - {match.ARM_REG_R0, match.ARM_REG_R0 + 1}:
                 raise ValueError('BIOS memory wrapper refuses a local pointer outside R0 and R1')
             others = {register_id(number): number for number in NON_ARGUMENT_REGISTERS}
@@ -307,7 +374,10 @@ class BiosWrapperSummaries:
                                         if register in others))
             key = (site, address, arguments.get(match.ARM_REG_R0), arguments.get(match.ARM_REG_R0 + 1),
                    tuple(tuple(word) for word in stack), tuple(sorted(protected)), non_argument)
-            if self.owner is None:
+            if nested is not None:
+                # Discharged over the callee's own CFG when its own frame walk ends (finish_nested).
+                self.nested_pending[key] = (*nested, depth)
+            elif self.owner is None:
                 self.pending[key] = key
             else:
                 code, owner, instructions, edges = self.owner
@@ -333,8 +403,26 @@ class BiosWrapperSummaries:
                 raise ValueError(f'buffer callee 0x{key[1]:08X}: {error}') from error
             del self.pending[key]
 
-    def _discharge(self, key, data, address, instructions, states):
-        """Prove one memory call's spans and kills, then record it."""
+    def finish_nested(self, data, address, instructions, edges):
+        """Discharge a walked callee's own memory-wrapper calls (NESTED_OWN_POLICY) over its complete
+        CFG when its own frame walk ends; a call of that callee that stays pending refuses."""
+        pending = sorted((key for key, frame in self.nested_pending.items() if frame[0] == address), key=repr)
+        if not pending:
+            return
+        if any(self.nested_pending[key][1] != address + len(data) for key in pending):
+            raise ValueError(f'buffer callee 0x{pending[0][1]:08X}: BIOS nested call frame is not its '
+                             'callee\'s complete span')
+        states = cpuset.prove_bits(instructions, edges, address, data, zero_extension=True)
+        for key in pending:
+            try:
+                self._discharge(key, data, address, instructions, states, nested=self.nested_pending[key])
+            except ValueError as error:
+                raise ValueError(f'buffer callee 0x{key[1]:08X}: {error}') from error
+            del self.nested_pending[key]
+
+    def _discharge(self, key, data, address, instructions, states, nested=None):
+        """Prove one memory call's spans and kills, then record it (``nested``: the walked callee's
+        (address, span end, walk depth) when the call is that callee's own, NESTED_OWN_POLICY)."""
         import match
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
@@ -343,7 +431,8 @@ class BiosWrapperSummaries:
         instruction = instructions.get(site)
         if instruction is None or instruction.id != match.ARM_INS_BL or instruction.size != 4 or \
                 len(instruction.operands) != 1 or instruction.operands[0].imm != target:
-            raise ValueError(f'BIOS {name} site is not its direct BL in the owner CFG')
+            raise ValueError(f'BIOS {name} site is not its direct BL in the '
+                             f'{"walked callee" if nested is not None else "owner"} CFG')
         ones, zeros = states[site].get(match.ARM_REG_R0 + 2, (0, 0))
         spans = control_spans(target, source, destination, ones, zeros)
         if spans[0] is not None:
@@ -381,6 +470,10 @@ class BiosWrapperSummaries:
         if call_kills:
             # Only a record that relies on a callee carries the key, so every other manifest is unchanged.
             record['call_kills'] = sorted(call_kills, key=lambda kill: (kill['site'], kill['register']))
+        if nested is not None:
+            # Only a walked callee's own call carries the key, so every other manifest is unchanged.
+            callee, end, depth = nested
+            record['nested'] = dict(callee=callee, end=end, depth=depth)
         self.memory[canonical(record)] = record
 
     def callee_entry(self, callee, register):
@@ -406,11 +499,14 @@ class BiosWrapperSummaries:
         return self.callee_entries[key]
 
     def observed(self):
-        return bool(self.scalar or self.pending or self.memory)
+        return bool(self.scalar or self.pending or self.memory or self.nested_pending)
 
     def manifest(self):
         if self.pending:
             raise ValueError('BIOS memory-wrapper summary was not discharged over its owner CFG')
+        if self.nested_pending:
+            raise ValueError("BIOS memory-wrapper summary in a walked callee was not discharged over that "
+                             "callee's CFG")
         used = sorted({record['target'] for record in (*self.scalar.values(), *self.memory.values())})
         weaker = any('non_argument' in record for record in self.memory.values())
         manifest = dict(schema=SCHEMA, contract=CONTRACT,
@@ -442,7 +538,8 @@ def manifest_lines(manifest):
             *(f'* buffer BIOS premise: {premise}' for premise in manifest['premises']),
             f'* buffer BIOS manifest: `{canonical(sites)}`',
             *non_argument_lines(manifest),
-            *call_kill_lines(manifest)]
+            *call_kill_lines(manifest),
+            *nested_lines(manifest)]
 
 
 def register_id(number):
@@ -487,4 +584,25 @@ def call_kill_lines(manifest):
                          f"kills r{kill['register']} (left by {site['routine']} at 0x{site['site']:08X}): the "
                          f"callee writes {writes} before any read, call, interrupt, return or cycle on every "
                          f"path from its entry ({kill['states']} states)")
+    return lines
+
+
+def nested_lines(manifest):
+    """One line per memory call a walked callee made with its own locals; none for a manifest without one.
+
+    The contract above says memory wrappers are summarised only at the owner's own calls.  Where the call is
+    a walked callee's own (NESTED_OWN_POLICY), the line states whose frame the addresses are in and over which
+    CFG the call was discharged, so no report reads as if the contract held as worded.
+    """
+    lines = []
+    for site in manifest.get('memory_sites', ()):
+        nested = site.get('nested')
+        if nested is None:
+            continue
+        lines.append(f"* buffer BIOS nested call: {site['routine']} at 0x{site['site']:08X} is the own call of "
+                     f"walked callee 0x{nested['callee']:08X} (span end 0x{nested['end']:08X}, walk depth "
+                     f"{nested['depth']}): every local address it receives is in that callee's own frame "
+                     f"(offsets from its entry SP), and the call is discharged over that callee's complete CFG "
+                     f"by the owner rule's control-word, span and kill proofs, with the callee as the owner of "
+                     f"its frame")
     return lines
