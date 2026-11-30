@@ -2098,16 +2098,16 @@ buffer callee 0x03005E78: unsupported buffer pointer use or escape
 such a call where the pinned copy helper is summarised: in the default path's
 plain and function-literal stack-argument proofs built with a copy-helper
 index, in every walk of a function's own frame (the owner's, and each
-inspected callee's), at a call E's resolver answered with the clear's or the
-copy's canonical address, while R0 (or the copy's R0 or R1) holds a tracked
+inspected callee's), at a call `iwram_image_profile` resolved to the clear's or
+the copy's canonical address, while R0 (or the copy's R0 or R1) holds a tracked
 frame address. The alias pass that follows a caller's pointer into a callee
 does not carry the count, so a callee that forwards the caller's pointer to a
 routine is walked and refused as before; the fill routine (`0x03005EAC`) is
 not summarised. Each obligation refuses with `buffer callee 0x0300....: ...`:
 
-1. The bytes E maps at the address start with the pinned routine: 50 bytes for
-   the clear and 62 for the copy, each with its SHA-256 (`mapped image routine
-   differs from the pinned routine`).
+1. The bytes `iwram_image_profile` maps at the address start with the pinned
+   routine: 50 bytes for the clear and 62 for the copy, each with its SHA-256
+   (`mapped image routine differs from the pinned routine`).
 2. The count (the clear's R1, the copy's R2) is an exact constant from 1 to 256
    (`image summary count must be an exact constant from 1 to 256`).
 3. No alias is in the count register or LR, and every alias argument and
@@ -2142,9 +2142,9 @@ treats R0 after a summarised call as the link register.
 Each distinct observation is one `* buffer image routine summary:` line (the
 routine, site, count, ranges, returned, kept and dropped registers, the number
 of pointer words and the contract digest), bound into the buffer fingerprint
-and recomputed by replay; E's `* buffer IWRAM image:` line and its premise
-`iwram-boot-image-unmodified-v1` stay as they are. A report without a
-summarised call keeps its lines and fingerprint.
+and recomputed by replay; the `* buffer IWRAM image:` line of
+`iwram_image_profile` and its premise `iwram-boot-image-unmodified-v1` stay as
+they are. A report without a summarised call keeps its lines and fingerprint.
 `iwram_image_summary_profile.POLICY` gates the rule; boundaries are in
 `tests/test_iwram_image_summary.py`.
 

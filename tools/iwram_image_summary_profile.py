@@ -1,7 +1,7 @@
 """The boot IWRAM image's clear and copy routines as summarised calls in the default buffer walk.
 
-FFTA's boot copy (iwram_image_profile, rule E) places three routines in IWRAM, reached through the
-function table at 0x0836D4B8 and `_call_via_rN`: clear(dst, n) at 0x03005E78, fill(dst, n, byte) at
+FFTA's boot copy (iwram_image_profile, the image rule) places three routines in IWRAM, reached through
+the function table at 0x0836D4B8 and `_call_via_rN`: clear(dst, n) at 0x03005E78, fill(dst, n, byte) at
 0x03005EAC and copy(dst, src, n) at 0x03005EE8.  A frame address passed as clear's or copy's
 destination, or copy's source, makes the buffer walk enter the routine and refuse at its alignment
 test (`ands` of the pointer with 3, which reads the pointer's value).
@@ -9,12 +9,12 @@ test (`ands` of the pointer with 3, which reads the pointer's value).
 This module summarises such a call where the pinned copy helper is summarised
 (copy_helper_summary_profile): the plain stack-argument buffer proof of the default path and its
 function-literal twin, built with a copy-helper index, in every walk of a function's own frame (the
-owner's and each inspected callee's core walk), at a call whose target E's resolver answered on this
-proof with the clear's or the copy's canonical address, while R0 (or, for copy, R0 or R1) holds a
-tracked frame address:
+owner's and each inspected callee's core walk), at a call whose target the image rule's resolver
+answered on this proof with the clear's or the copy's canonical address, while R0 (or, for copy, R0
+or R1) holds a tracked frame address:
 
-1. the routine's bytes, as E maps them (the image bytes from its address), start with the pinned
-   bytes: 50 for clear, 62 for copy, each with its SHA-256;
+1. the routine's bytes, as the image rule maps them (the image bytes from its address), start with
+   the pinned bytes: 50 for clear, 62 for copy, each with its SHA-256;
 2. the count (clear R1, copy R2) is an exact constant n, 1 <= n <= MAX_COUNT;
 3. no alias is in the count register or LR, and every alias argument and stack-passed pointer word is
    a valid local pointer;
@@ -52,7 +52,7 @@ The fill routine is not summarised (its R3 at the return depends on the path); a
 walked and refused as before.  Every distinct observation is one report line, bound into the buffer
 fingerprint and recomputed by replay.
 
-Not proved: that IWRAM still holds the boot copy at the call (E's premise
+Not proved: that IWRAM still holds the boot copy at the call (the image rule's premise
 `iwram-boot-image-unmodified-v1`, which every report whose walk calls into the image already
 states), the physical stack, that a range that is not local misses the live frame (the standing
 premise of the buffer walk for every untracked pointer), or termination beyond the bounded run.
@@ -201,7 +201,7 @@ class ImageSummaries:
 
     @staticmethod
     def covers(proof, address, arguments):
-        """A call E resolved to the clear or the copy, with a local alias in R0 (or the copy's R1),
+        """A call the image rule resolved to the clear or the copy, with a local alias in R0 (or the copy's R1),
         which the walk always refuses."""
         canonical = iwram_image.canonical(address) if isinstance(address, int) else address
         routine = ROUTINES.get(canonical)
