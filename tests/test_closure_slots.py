@@ -850,8 +850,70 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(closure.capture_close(proof, after), {((), 0x08000604): 0x08000700})
         self.assertEqual(closure.capture_close(proof, outer), {})
 
+    def test_a_restore_drops_later_visits_and_never_revives_a_voided_capture(self):
+        slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("slot", 0x08000210)})}
+        proof = self.proof()
+        outer = closure.capture_open(proof, 0x08000300)
+        closure.capture_call(proof, 0x08000502, R2T, 0x08000700, slot)
+        saved = closure.capture_snapshot(proof)
+        closure.capture_call(proof, 0x08000502, R2T, 0x08000800, slot)       # a second target there
+        closure.capture_call(proof, 0x08000504, R2T, 0x08000700, slot)
+        closure.capture_restore(proof, saved)
+        self.assertEqual(closure.capture_close(proof, outer), {((), 0x08000502): 0x08000700})
+        # Voided after the snapshot: the restore keeps it void.
+        proof = self.proof()
+        outer = closure.capture_open(proof, 0x08000300)
+        closure.capture_call(proof, 0x08000502, R2T, 0x08000700, slot)
+        saved = closure.capture_snapshot(proof)
+        closure.capture_abort(proof)
+        closure.capture_restore(proof, saved)
+        self.assertEqual(closure.capture_close(proof, outer), {})
+        # Only the captures open at the snapshot can be restored.
+        proof = self.proof()
+        outer = closure.capture_open(proof, 0x08000300)
+        saved = closure.capture_snapshot(proof)
+        inner = closure.capture_open(proof, 0x08000310)
+        with self.assertRaisesRegex(ValueError, "restored out of order"):
+            closure.capture_restore(proof, saved)
+        closure.capture_close(proof, inner)
+        closure.capture_close(proof, outer)
+        with self.assertRaisesRegex(ValueError, "restored out of order"):
+            closure.capture_restore(proof, saved)
+
+    def test_a_loop_replay_keeps_only_the_replayed_pass_s_visits(self):
+        # The joined pass is aborted (_LoopReplayRequired) and the callee walked again: its ledgers are restored,
+        # and with them the open captures, so its visit at 0x08000506 goes; the replay's own stands.
+        slot = {match.ARM_REG_R2: call_via.CallTarget(0x08000701, {("slot", 0x08000210)})}
+        proof = self.proof()
+        outer = closure.capture_open(proof, 0x08000300)
+        closure.capture_call(proof, 0x08000502, R2T, 0x08000700, slot)
+        passes = []
+
+        import callee_saved_watch as watch
+        walked = watch.checker_for(proof).slot_walked
+        walked.add((0x08000500, 0x08000502, 0x08000700))            # before the inspection: stands
+
+        def walk(address, arguments, stack, incoming, protected, *, replay, **context):
+            passes.append(replay)
+            if not replay:
+                closure.capture_call(proof, 0x08000506, R2T, 0x08000700, slot)
+                walked.add((0x08000500, 0x08000506, 0x08000700))
+                raise match._LoopReplayRequired()
+            closure.capture_call(proof, 0x08000508, R2T, 0x08000800, slot)
+            walked.add((0x08000500, 0x08000508, 0x08000800))
+            return closure.WordResult({}, {})
+        with patch.object(proof, "_check_arguments", side_effect=walk):
+            proof._replayed_arguments(0x08000400, {}, [], {}, frozenset())
+        self.assertEqual(passes, [False, True])
+        self.assertEqual(closure.capture_close(proof, outer), {((), 0x08000502): 0x08000700,
+                                                               ((), 0x08000508): 0x08000800})
+        self.assertEqual(walked, {(0x08000500, 0x08000502, 0x08000700), (0x08000500, 0x08000508, 0x08000800)})
+        self.assertIs(watch.checker_for(proof).slot_walked, walked)       # restored in place
+
     def test_outside_this_rule_nothing_is_captured(self):
         plain = match.BufferCallProof(bytes(0x1000), b"[]", stack_arguments=True, call_via_targets=True)
+        self.assertIsNone(closure.capture_snapshot(plain))
+        closure.capture_restore(plain, None)
         self.assertIsNone(closure.capture_open(plain, 0x08000300))
         self.assertIsNone(closure.capture_close(plain, None))
         closure.capture_call(plain, 0x08000506, R2T, 0x08000700, {})
