@@ -190,13 +190,13 @@ class AssembledTablesTests(unittest.TestCase):
         # A guard that admits index 2 into a two-entry table is no table at all.
         self.assertTablesRefused("structural inventory is not closed", second_guard="cmp r0, #2\nbhi default\n")
 
-    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, the far-jump rule on the owner walk) take
     # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
     @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_a_local_bl_beside_two_tables_refuses(self):
         self.assertTablesRefused("owner switch excludes local BL control", arm1="bl done")
 
-    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, the far-jump rule on the owner walk) take
     # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
     @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_a_far_default_arm_beside_two_tables_refuses(self):

@@ -2782,10 +2782,11 @@ def selected_switch_layout(data, address, relocations, data_relocations=None,
                 pass
         if not owner_switch_tables:
             raise error from None
-        # Only where one table refuses, and only for the links that main and the data-buffer replay
-        # make on the default path: several tables, each checked exactly as this function checks a
-        # lone table (owner_switch_buffer_profile.TABLES, which refuses here when disabled). Only the
-        # owner-switch data-buffer proof takes them, re-derived from the ROM bytes.
+        # Only where one table refuses, and only where a caller opts in with owner_switch_tables=True
+        # (main's own link and switch evidence, whatever selector the run names, and the data-buffer
+        # replay's link): several tables, each checked exactly as this function checks a lone table
+        # (owner_switch_buffer_profile.TABLES, which refuses here when disabled). Only the owner-switch
+        # data-buffer proof takes them, re-derived from the ROM bytes.
         try:
             return owner_switch_buffer.link_layout(relocations, lambda words: selected_switch_layout(
                 data, address, words, data_relocations))
@@ -4234,7 +4235,7 @@ class BufferCallProof:
         if not isinstance(self.entries, list):
             raise ValueError("buffer calls require a function mapping")
         self.dependencies = {}
-        self.far_jumps = {}           # X1: an inspected callee's far jumps (far_jump_profile.observe)
+        self.far_jumps = {}           # an inspected callee's far jumps (far_jump_profile.observe)
         self.active = set()
         self.stack_arguments = stack_arguments
         # (return site, entry-SP offset) of the root's frame address left in R12, under the stated
@@ -4698,7 +4699,7 @@ class BufferCallProof:
                         else:
                             del stack[:adjustment]
                 elif getattr(instruction, "far_jump_target", None) is not None:
-                    # X1 (far_jump_profile): a far jump the callee's core walk took writes PC and LR
+                    # The far-jump rule (far_jump_profile): a far jump the callee's core walk took writes PC and LR
                     # only; no callee, no clobber.
                     aliases.pop(ARM_REG_LR, None)
                     constants.pop(ARM_REG_LR, None)
@@ -5480,7 +5481,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 value is not None and value is not False
                 for name, value in locals().items() if name not in SELF_CALL_PARAMETERS):
             raise ValueError("self calls require the plain direct-call path and a nonempty site set")
-    # X1 (far_jump_profile): agbcc far jumps, on the default path's walks only.
+    # The far-jump rule (far_jump_profile): agbcc far jumps, on the default path's walks only.
     far_jump_walk = far_jump.default_walk(locals(), VERIFY_LEAF_PARAMETERS)
     if type(switch_interposed_pool) is not bool or switch_interposed_pool and (
             switch_relocations is None or switch_data_relocations is None or
@@ -5910,7 +5911,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     cursor = None
     # The owner switch's own far default arm (owner_switch_buffer_profile.far_default).
     owner_switch_branches = {}
-    # The owner switch's X1 far jumps (owner_switch_buffer_profile.far_jumps), authenticated from its graph.
+    # The owner switch's far jumps (owner_switch_buffer_profile.far_jumps), authenticated from its graph.
     owner_switch_far_jumps = {}
     # A several-table owner switch: every table's layout and {transfer: successors}.
     switch_layouts, owner_switch_transfers = None, {}
@@ -6974,7 +6975,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
         if local_branches != owner_switch_branches:
             raise ValueError("owner switch walk took a local BL other than its far default arm")
     elif far_jumps:
-        # X1: the walk proved every return from the entry LR with a balanced frame, as after any
+        # Far jumps: the walk proved every return from the entry LR with a balanced frame, as after any
         # external BL; what is left is that no path reads the continuation a far jump left in LR.
         if set(local_branches) != far_jumps:
             raise ValueError("far jumps combine with no other local-branch context")
@@ -7214,7 +7215,7 @@ def render_report(*, addr, src_rel, schema, fingerprint, compiler, want, span, g
     for line in scratch_lines:
         out.append(line + "\n")
     if far_jumps:
-        # X1: the root walk's far jumps (far_jump_profile), from its verified instructions.
+        # The root walk's far jumps (far_jump_profile), from its verified instructions.
         out.append(far_jump.report_line(far_jumps) + "\n")
     owner_switch_frame = schema in data_buffer.FRAME_SCHEMAS
     if buffer_proof is not None and (buffer_proof.buffer_evidence() or owner_switch_frame):
