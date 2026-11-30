@@ -2611,6 +2611,14 @@ summary on a typed report, or an object added to the manifest is refused.
 `OWNER_SWITCH_UNTYPED.enabled = False` restores the gate and the buffer-free
 walk's refusal. Every typed owner's report is unchanged.
 
+The owner without typed objects is the one this rule was reviewed for: one
+guarded table and no far jump, as the owner switch frame schema keeps its one
+table. Several tables (`guarded-switch-owner-tables-v1`) and owner switch far
+jumps stand only beside a typed object; an untyped owner with either refuses
+with `data-buffer evidence without typed objects requires one guarded table and
+no far jump`. A far default arm is no far jump: an untyped one-table owner keeps
+it.
+
 An owner switch beside an untyped literal in the hardware window is classified
 by the numeric hardware class, as an owner without a table is. The class runs
 over the exact complete owner graph, which may now carry a table only when it is
