@@ -151,12 +151,13 @@ class DefaultControls:
 DEFAULT_CONTROLS = DefaultControls()
 # The default path's BIOS scalar control class (bios_controls): a manifest without such a word has no key.
 CONTROL_SCHEMA = "bios-scalar-control-words-v1"
-CONTROL_CONTRACT = ("an otherwise untyped reached word is a CpuSet control, a number and not an address, when the "
-                    "BIOS scalar control recognisers (bios_cpuset_fill_profile.scalar_control_words, "
+CONTROL_CONTRACT = ("an otherwise untyped reached word is a CpuSet control, a number and not an address, when it is "
+                    "a well-formed fill control (bit 24 set, no bit outside the count bits 0-20, bit 24 and bit "
+                    "26), the BIOS scalar control recognisers (bios_cpuset_fill_profile.scalar_control_words, "
                     "saved_scalar_control_words) accept each of its loads on its own over the exact complete "
                     "owner graph (straight-line register copies only, read only as R2 of a direct call of the "
-                    "pinned CpuSet wrapper, no copy in R0, R1 or R3 at any call, bit 24 set) and the BIOS wrapper "
-                    "summary recorded each of those calls at the owner's own call site with exactly that R2")
+                    "pinned CpuSet wrapper, no copy in R0, R1 or R3 at any call) and the BIOS wrapper summary "
+                    "recorded each of those calls at the owner's own call site with exactly that R2")
 
 
 def calls_field(schema):
@@ -310,7 +311,12 @@ def bios_controls(data, address, mapping, instructions, calls, words, untyped, p
     keeps the untyped-word refusal.
     """
     from bios_cpuset_fill_profile import ADDRESS as CPUSET, saved_scalar_control_words, scalar_control_words
-    candidates = [offset for offset in untyped if words[offset][0] & 1 << 24 and words[offset][1]]
+    from bios_wrapper_summary_profile import COUNT_MASK, FILL, WORDS
+    # A well-formed fill control only: bit 24 and no bit the summary calls reserved.  In the address domain
+    # that is 0x05000000-0x051FFFFF, inside the numeric hardware window; an IWRAM, OAM or other value keeps
+    # its typed-provenance refusal.
+    candidates = [offset for offset in untyped if words[offset][0] & FILL and
+                  not words[offset][0] & ~(COUNT_MASK | FILL | WORDS) and words[offset][1]]
     summaries = getattr(proof, "bios_summaries", None)
     if not DEFAULT_CONTROLS.enabled or not candidates or summaries is None:
         return []
