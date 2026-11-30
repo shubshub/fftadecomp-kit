@@ -40,7 +40,9 @@ OWNER_SWITCH_UNTYPED``) takes the plain, frame or frame-thunks schema too: the
 coverage rule above is unchanged, so its every reached RAM or ROM address word
 must be the switch's own table pointer or a bound read-only initialiser word.
 Its data field states that claim (``UNTYPED_SUMMARIES``) and prints no
-named-object premise, which has no subject without objects.
+named-object premise, which has no subject without objects.  Such an owner has
+one guarded table and no far jump (``UNTYPED_SHAPE``): several tables and far
+jumps stand only beside a typed object.
 """
 import argparse
 from contextvars import ContextVar
@@ -95,6 +97,9 @@ UNTYPED_SUMMARIES = {
                                       "call-via thunk calls under the owner switch's recorded call-via provenance "
                                       "proof; " + UNTYPED_WORDS,
 }
+
+# The owner without typed objects is the one-table owner without far jumps: anything else refuses with this.
+UNTYPED_SHAPE = "data-buffer evidence without typed objects requires one guarded table and no far jump"
 
 
 def summary(schema, manifest):
@@ -408,6 +413,14 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
                 # The caller keeps this recorder: either retry's walk starts it afresh.
                 reset = (lambda: dma_fills.__init__(dma_fills.rom, dma_fills.premises)) if dma_fills is not None else None
                 instructions, proof = closure.retry(error, run, rebuild, data, address, premises, reset=reset)
+    if not data_relocations:
+        # An owner without typed objects is the one-table owner without far jumps that the untyped rule was
+        # reviewed for, as the owner switch frame schema is (owner_switch_frame): several tables
+        # (owner_switch_buffer_profile.TABLES) and far jumps (FAR_JUMPS) stand only beside a typed object.
+        # The proof gate above requires the owner's own table, so the walk has built its owner switch.
+        owner = proof.owner_switch
+        if len(owner.layouts()) != 1 or owner.far_jumps:
+            raise ValueError(UNTYPED_SHAPE)
     import owner_switch_thunk_profile as owner_thunks
     if not proof.buffer_evidence():
         # Only the plain proof's owner switch walk, with no function literal and with any thunk call under

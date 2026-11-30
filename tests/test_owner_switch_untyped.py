@@ -6,6 +6,8 @@ depends on there being an object.  With no object every reached RAM or ROM addre
 switch's own table pointer or a bound read-only initialiser word, so an untyped address keeps its refusal.  Such an
 owner is admitted under the same schemas, with a data field whose summary states that there are no object literals
 (data_buffer_profile.UNTYPED_SUMMARIES) and no named-object premise, which has no subject without objects.
+It is the one-table owner without far jumps this was reviewed for: several tables and far jumps stand only beside
+a typed object (data_buffer_profile.UNTYPED_SHAPE).
 """
 import argparse
 import json
@@ -26,7 +28,13 @@ import owner_switch_buffer_profile as owner_switch
 # Modules, not their classes: importing a TestCase class would make it run here again.
 import test_data_buffer_calls as data_calls
 import test_owner_switch_buffers as switch_tests
+import test_owner_switch_far_default as far_default
+import test_owner_switch_far_jumps as far_jumps
 import test_owner_switch_frame_thunks as frame_thunk_tests
+import test_owner_switch_tables as tables
+import test_owner_switch_thunks as thunks
+import test_quotient_switch_retry as quotient
+import test_signed_remainder_leaf as leaf_base
 
 A = switch_tests.A
 GATE = 'data-buffer evidence requires typed named object relocations'
@@ -59,6 +67,57 @@ UNTYPED_THUNK_FRAME = UNTYPED_FRAME.replace(
     'u32 func_08000200(u32 phase, u32 value)',
     'u32 func_08000200(u32 phase, u32 value, void (*hook)(u32 value, u32 more))').replace(
     'case 3:\n        return 7;', 'case 3:\n        hook(7, 0);\n        return 7;')
+
+
+# Two guarded tables and no object: buffer calls in the first switch, numbers only.
+UNTYPED_TWO_TABLES = """typedef unsigned short u16;
+typedef unsigned int u32;
+extern void func_08000400(u16 value, u16 *out);
+u32 func_08000200(u32 phase, u32 value)
+{
+    u16 buffer[4];
+    u32 result = 0;
+
+    switch (phase) {
+    case 0:
+        func_08000400(1, buffer);
+        result = buffer[0];
+        break;
+    case 1:
+        result = value + 1;
+        break;
+    case 2:
+        func_08000400(2, buffer);
+        result = buffer[3];
+        break;
+    case 3:
+        result = 3;
+        break;
+    case 4:
+        result = value - 2;
+        break;
+    }
+    switch (value) {
+    case 0: return result + 7;
+    case 1: return 9;
+    case 2: return result + 11;
+    case 3: return 12;
+    case 4: return 13;
+    }
+    return result;
+}
+"""
+# test_quotient_switch_retry's framed table owner, which the division leaf retry hands to the owner switch, with a
+# second guarded table inside its case 3 (an independent review's probe).
+FRAMED_TWO_TABLES = quotient.FRAMED.replace(
+    "case 3:\n        return 7;",
+    "case 3:\n        switch (value) {\n        case 0: return 11;\n        case 1: return value / 7;\n"
+    "        case 2: return 13;\n        case 3: return 17;\n        case 4: return 19;\n        }\n        return 7;")
+# test_owner_switch_far_default's owner past a narrow branch's reach, with its two object stores taken out: one
+# table whose guard reaches the default by a far BL (the far default arm), and buffer calls.
+UNTYPED_FAR = (far_default.FAR_SWITCH % dict(parameters='', before='')).replace(
+    'extern u16 data_02000000[];\n', '').replace('        data_02000000[0] = 5;\n', '').replace(
+    '        data_02000000[1] = 3;\n', '')
 
 
 class Rule(unittest.TestCase):
@@ -159,6 +218,83 @@ class Rule(unittest.TestCase):
         for schema in (data_buffer.FUNCTION_SCHEMA, data_buffer.MENU_LIST_SCHEMA):
             with self.subTest(schema=schema):
                 self.assertEqual(data_buffer.summary(schema, {'data': []}), data_buffer.SUMMARIES[schema])
+
+
+class Shape(unittest.TestCase):
+    """The untyped owner's shape on assembled owners: one table and no far jump (data_buffer_profile.UNTYPED_SHAPE)."""
+
+    setUp = thunks.AssembledProvenanceTests.setUp
+    fixture = thunks.AssembledProvenanceTests.fixture
+    plain = thunks.AssembledProvenanceTests.plain
+    linked = tables.AssembledTablesTests.linked
+    OBJECT = '.balign 4, 0\nobjword: .word 0x02001000\n'
+    READ = 'ldr r3, objword\nldr r3, [r3]\nstr r3, [r4]'
+
+    def shape(self, f):
+        """(tables, far jumps, buffer evidence) of the owner the plain walk builds."""
+        calls, words = self.linked(f)
+        proof = self.plain(f)
+        owner_switch.walk(proof, f['data'], A, calls, words)
+        return len(proof.owner_switch.layouts()), len(proof.owner_switch.far_jumps), proof.buffer_evidence()
+
+    def proved(self, f, typed=False):
+        calls, words = self.linked(f)
+        objects, literals = NO_OBJECTS, {}
+        if typed:
+            import struct
+            offset = max(at for at in range(0, len(f['data']) - 3, 4)
+                         if struct.unpack_from('<I', f['data'], at)[0] == 0x02001000)
+            objects, literals = b'{"gObj": "0x02001000"}', {offset: ('gObj', 0x02001000)}
+        return data_buffer.prove(f['data'], A, f['rom'], f['mapping'], objects, calls, literals, None,
+                                 index=f['index'], switch_relocations=words)
+
+    def assertShapeRefused(self, f):
+        with self.assertRaises(ValueError) as caught:
+            self.proved(f)
+        self.assertEqual(str(caught.exception), data_buffer.UNTYPED_SHAPE)
+
+    def test_an_untyped_owner_with_two_tables_refuses(self):
+        f = self.fixture(body=tables.caller())
+        self.assertEqual(self.shape(f), (2, 0, True))
+        self.assertShapeRefused(f)
+        # The same two-table owner beside one typed object is the several-table rule's, and admitted.
+        typed = self.fixture(body=tables.caller(arm1=self.READ) + self.OBJECT)
+        self.assertEqual(self.shape(typed), (2, 0, True))
+        self.assertEqual(self.proved(typed, typed=True)[2], data_buffer.SCHEMA)
+
+    def test_an_untyped_owner_with_far_jumps_refuses(self):
+        f = self.fixture(body=far_jumps.caller())
+        self.assertEqual(self.shape(f), (1, 3, True))
+        self.assertShapeRefused(f)
+        typed = self.fixture(body=far_jumps.caller(case1=self.READ + '\nbl tail',
+                                                   tail=far_jumps.EPILOGUE + self.OBJECT))
+        self.assertEqual(self.shape(typed), (1, 3, True))
+        self.assertEqual(self.proved(typed, typed=True)[2], data_buffer.SCHEMA)
+
+    def test_an_untyped_owner_with_two_tables_and_far_jumps_refuses(self):
+        f = self.fixture(body=tables.caller(arm1='bl done'))
+        self.assertEqual(self.shape(f), (2, 1, True))
+        self.assertShapeRefused(f)
+
+    def test_the_shape_is_checked_before_the_frame_schema(self):
+        # No buffer call: the owner switch frame schema's own check would refuse several tables too, with its own
+        # text; an untyped owner refuses at the shape first.
+        f = self.fixture(body=tables.caller(first='movs r0, #0\nmovs r1, #0\nbl callee')
+                         .replace('case2: add r0, sp, #4\n', 'case2: movs r0, #1\n'))
+        self.assertEqual(self.shape(f), (2, 0, False))
+        self.assertShapeRefused(f)
+
+    def test_an_untyped_one_table_owner_is_admitted(self):
+        cases = dict(case0='mov r0, sp\nmovs r1, #0\nbl callee\nb tail', case1='movs r0, #2\nb tail',
+                     case2='add r0, sp, #4\nmovs r1, #0\nbl callee\nb tail')
+        for name, guard, far in (('no local BL', 'cmp r0, #2\nbhi default\n', False),
+                                 ('its far default arm', 'cmp r0, #2\nbls dispatch\nbl default\n', True)):
+            with self.subTest(name=name):
+                f = self.fixture(body=far_jumps.caller(guard=guard, **cases))
+                self.assertEqual(self.shape(f), (1, 0, True))
+                _, proof, schema, manifest = self.proved(f)
+                self.assertEqual((schema, manifest['data']), (data_buffer.SCHEMA, []))
+                self.assertEqual(bool(proof.owner_switch.branches), far)
 
 
 @unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
@@ -263,6 +399,93 @@ class Native(unittest.TestCase):
         self.assertIsNone(refused)
         self.assertIn('stack aliases cannot cross calls in caller-clobbered registers', str(code))
         self.assertNotIn('owner-switch data-buffer proof', str(code))
+
+
+def shapes(root, patches=()):
+    """forced_main on root with patches, recording (tables, far jumps) of every owner switch it builds."""
+    built = []
+    real = owner_switch.OwnerSwitch.__init__
+
+    def spy(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        built.append((len(self.layouts()), len(self.far_jumps)))
+    code, report = switch_tests.forced_main(root, [(owner_switch.OwnerSwitch, '__init__', spy), *patches])
+    return code, report, built
+
+
+@unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
+class NativeShape(unittest.TestCase):
+    """match.py's default path on compiled untyped owners: two tables or X1 far jumps refuse with UNTYPED_SHAPE;
+    one table with its far default arm is admitted."""
+
+    @classmethod
+    def setUpClass(cls):
+        runtime = leaf_base.approved_rom()
+        if runtime is None:
+            raise unittest.SkipTest('FFTA_ROM must reference the approved ROM')
+        scratch = Path(os.environ.get('FFTA_TEST_SCRATCH', ROOT / 'build'))
+        scratch.mkdir(parents=True, exist_ok=True)
+        cls.temporary = tempfile.TemporaryDirectory(prefix='owner_switch_untyped_shape_', dir=scratch)
+        for name, source in (('tables', UNTYPED_TWO_TABLES), ('far', UNTYPED_FAR)):
+            if 'data_0' in source:
+                raise AssertionError(f'{name}: the fixture names an object')
+        cls.tables = leaf_base.build(Path(cls.temporary.name) / 'tables', UNTYPED_TWO_TABLES,
+                                     [('func_08000400', leaf_base.STORES)], runtime=runtime, objects=data_calls.OBJECTS)
+        cls.far = far_default.build_far(Path(cls.temporary.name) / 'far', UNTYPED_FAR)
+        assert FRAMED_TWO_TABLES != quotient.FRAMED and 'data_0' not in FRAMED_TWO_TABLES.replace(
+            'extern u16 data_02000000[];', '')
+        cls.framed = {name: leaf_base.build(Path(cls.temporary.name) / name, source,
+                                            [('func_08000400', leaf_base.STORES)], runtime=runtime)
+                      for name, source in (('framed', quotient.FRAMED), ('framed_two', FRAMED_TWO_TABLES))}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temporary.cleanup()
+
+    def assertShapeRefused(self, code, report):
+        self.assertIsNone(report)
+        self.assertIn('; owner-switch data-buffer proof: ' + data_buffer.UNTYPED_SHAPE, str(code))
+
+    def test_an_untyped_owner_with_two_tables_refuses(self):
+        code, report, built = shapes(self.tables)
+        self.assertIn((2, 0), built)
+        self.assertShapeRefused(code, report)
+
+    def test_an_untyped_owner_with_far_jumps_refuses(self):
+        # Without the far default rule, X1 takes the guard's far BL and every other same-owner BL as far jumps.
+        code, report, built = shapes(self.far, [(owner_switch.FAR_DEFAULT, 'enabled', False)])
+        self.assertTrue(any(count == 1 and jumps for count, jumps in built), built)
+        self.assertShapeRefused(code, report)
+
+    def test_an_untyped_one_table_owner_with_its_far_default_is_admitted(self):
+        code, report, built = shapes(self.far)
+        self.assertIn(code, (0, None), report)
+        self.assertEqual(set(built), {(1, 0)})
+        self.assertEqual(data_calls.verification(report), data_buffer.SCHEMA)
+        lines = report.splitlines()
+        self.assertIn(data_buffer.calls_field(data_buffer.SCHEMA) + data_buffer.UNTYPED_SUMMARIES[data_buffer.SCHEMA],
+                      lines)
+        owner_line, = [line for line in lines if line.startswith(owner_switch.LINE + ':')]
+        self.assertIn(owner_switch.FAR_DEFAULT_NAME, owner_line)
+        with patch.dict(os.environ, FFTA_ROM=str(self.far / 'baserom.bin')):
+            self.assertTrue(evidence.report_matches(report, self.far, data_calls.A))
+
+    def test_from_the_division_leaf_retry_a_framed_owner_with_two_tables_refuses(self):
+        # The signed-quotient branch's prefixed refusal starts the division leaf retry, whose owner switch takes the
+        # framed owner without typed objects: with one table it is admitted, with two it refuses at the shape.
+        code, report, built = shapes(self.framed['framed_two'])
+        self.assertIn((2, 0), built)
+        self.assertShapeRefused(code, report)
+        # The branch refuses the two tables' layout, the retry's switch walk their descriptor, and the owner switch
+        # the shape.
+        self.assertEqual(code, f'compile failed:\n{quotient.PREFIX}switch words must describe an adjacent table '
+                               f'and forward local cases{quotient.leaf.DIVISION_RETRY}invalid switch descriptor; '
+                               f'owner-switch data-buffer proof: {data_buffer.UNTYPED_SHAPE}')
+        code, report, built = shapes(self.framed['framed'])
+        self.assertIn(code, (0, None), report)
+        self.assertEqual(set(built), {(1, 0)})
+        self.assertIn(data_buffer.calls_field(data_buffer.SCHEMA) + data_buffer.UNTYPED_SUMMARIES[data_buffer.SCHEMA],
+                      report.splitlines())
 
 
 if __name__ == '__main__':
