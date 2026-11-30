@@ -27,6 +27,11 @@ is passed), rN's value C is taken from:
   source at all, so a word whose address a callee was given cannot hand back a stale
   value).
 
+When neither gives a value, a reviewed per-address premise row of the decomp's
+config/call_via_premises.json may name the one ROM-proved callback for this site in the callee walk
+its entering call began (call_via_premise_profile): kind "premise", origin the entering call.  It is
+never consulted when a fact or a strict value exists.
+
 C resolves when C is odd and ``C & ~1`` is a unique indexed Thumb ROM entry that is
 not a thunk, a pinned runtime or inside the calling function; otherwise each resolver
 in ``proof.call_via_resolvers`` (``resolver(proof, site, register, C) -> address |
@@ -460,13 +465,22 @@ def resolve(proof, thunk, constants, site):
     if caller is None:
         return None
     fact = (constants or {}).get(match.ARM_REG_R0 + number)
+    origins = set()
     if isinstance(fact, CallTarget):
         value, kind = int(fact), "fact"
+        origins = set(fact.origins)
     else:
         value = strict_known(proof, caller, site).get(number)
-        if type(value) is not int:
-            return None
         fact, kind = None, "in-function"
+        if type(value) is not int:
+            # Neither a fact nor the calling function's own value: a reviewed per-address premise row
+            # (call_via_premise_profile), consulted only here, may name the one proved callback.
+            import call_via_premise_profile as call_via_premise
+            premised = call_via_premise.value(proof, site, number)
+            if premised is None:
+                return None
+            value, origin = premised
+            kind, origins = "premise", {origin}
     target = entry(proof, value)
     if target is not None and caller[0] <= target < caller[1]:
         return None
@@ -493,8 +507,7 @@ def resolve(proof, thunk, constants, site):
     if record["value"] != value:
         raise ValueError("call-via site reaches one target through two values")
     record["kinds"] = sorted(set(record["kinds"]) | {kind})
-    record["origins"] = sorted({tuple(origin) for origin in record["origins"]} |
-                               (set(fact.origins) if fact is not None else set()))
+    record["origins"] = sorted({tuple(origin) for origin in record["origins"]} | origins)
     record["crossed"] = sorted({tuple(item) for item in record["crossed"]} | set(crossed))
     record["origins"] = [list(origin) for origin in record["origins"]]
     record["crossed"] = [list(item) for item in record["crossed"]]
