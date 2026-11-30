@@ -283,8 +283,11 @@ class ClosureNativeTests(unittest.TestCase):
             with patch.object(closure.UNPLACED, "enabled", False):
                 self.assertFalse(evidence.report_matches(report, root, A))
 
-    def test_k6_escape_after_a_kept_store_refuses(self):
-        # The store the walk cannot place keeps the words; the callback then stores &found to a global.
+    def test_k6_frame_address_stored_after_a_kept_store_refuses_at_that_store(self):
+        # The store the walk cannot place (in 0x08000900) keeps the words; the callback then stores &found, a
+        # tracked frame address, through a global's address.  That store is not kept (its value is a frame
+        # address), so the selector's step refuses it at 0x08000700, while a pointer word is live; finish's
+        # escape check is not what refuses here.
         self.refused("k6_escape", r"0x08000700: unknown store can invalidate a live pointer word",
                      callback=UNPLACED_THEN_ESCAPE, ninth=UNPLACED)
 
@@ -692,7 +695,11 @@ class RootPlumbingTests(unittest.TestCase):
                 if isinstance(node, ast.Call) and self.name(node.func) in names:
                     found.setdefault(path, []).append(self.name(node.func))
                     with self.subTest(path=path, line=node.lineno):
-                        self.assertIn("root", {keyword.arg for keyword in node.keywords})
+                        # The report's own root, never a literal (root=None fails closed, but is not the root).
+                        values = [keyword.value for keyword in node.keywords if keyword.arg == "root"]
+                        self.assertEqual(len(values), 1)
+                        self.assertIsInstance(values[0], ast.Name)
+                        self.assertIn(values[0].id, ("root", "ROOT"))
         self.assertEqual({path: sorted(calls) for path, calls in found.items()}, self.EXPECTED)
 
 

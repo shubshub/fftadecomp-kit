@@ -194,7 +194,8 @@ def kept_store(instruction, aliases, words):
     Only where the selector's step refuses it ("unknown store can invalidate a live pointer word"): a
     frame address is live in a word, and the store is a plain single STR, STRH or STRB, without
     writeback, whose base, index and value registers are none of SP, PC and a tracked frame address.
-    Every other store keeps the selector's step."""
+    Every other store keeps the selector's step.  (No 16-bit ARMv4T Thumb store has writeback, a PC
+    register or other than two operands; those terms are defensive.)"""
     import match
     if not UNPLACED.enabled or not any(kind == "pointer" for kind, _ in words.values()):
         return False
