@@ -5218,8 +5218,8 @@ class BufferCallProof:
         try:
             self.inspect(address, data, reserved=frozenset(words), **entry)
         except ValueError as error:
-            raise ValueError("forwarded buffer pointer word is reachable through the callee's own frame "
-                             f"addresses: {error}") from error
+            # A neutral prefix: the re-run refuses for its own reasons too (nesting, budgets, summaries).
+            raise ValueError(f"core walk re-run with reserved forwarded words refused: {error}") from error
         finally:
             self._restore_ledgers(saved)
             self.loop_replay_states = states

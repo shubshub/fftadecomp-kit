@@ -1895,7 +1895,8 @@ scalar store ends the slot, and a call made while it is live walks the callee
 with it as an incoming stack argument, whose own proof refuses writing that
 word. ADD SP over a live slot leaves the pointer in memory below SP: the word
 becomes a released word, tracked until it is written, and any read of it
-refuses. `tools/forwarded_slot_profile.py` carries released words to the owner:
+refuses, by an immediate SP load or by a POP (`released forwarded pointer word
+is popped into a register`). `tools/forwarded_slot_profile.py` carries released words to the owner:
 
 * a released word a call hands back is kept by the owner walk at its owner
   entry-SP offset; a later owner call the walk inspects (it passes stack
@@ -1930,15 +1931,16 @@ refused (`forwarded_slot_profile.RESERVED_RECHECK`): when the callee's
 alias-path walk ends with reserved words, its core walk runs once more with
 them (`match.BufferCallProof.check_reserved_words`). There every load, store,
 LDM or STM through its own frame addresses refuses when it touches a reserved
-word (`forwarded buffer pointer word is reachable through the callee's own
-frame addresses: ... reaches a reserved forwarded pointer word`), and so does
-every access in the walk of a callee given one of those addresses, at any
-depth; a copy-helper, motion-wrapper, boot-image routine, BIOS or runtime
-summary that would take one refuses outright (none checks its extent against
-the words), and so does a variable stack index in the callee. Incoming-word reads by SP stay the
-alias-path walk's. The re-run only refuses: its records are dropped, no
-premise is added, and the callee's own addresses kept in R4-R11 across a call
-are trusted as before.
+word (`core walk re-run with reserved forwarded words refused: ... reaches a
+reserved forwarded pointer word`), and so does every access in the walk of a
+callee given one of those addresses, at any depth; a copy-helper,
+motion-wrapper, boot-image routine, BIOS or runtime summary that would take one
+refuses outright (none checks its extent against the words), and so does a
+variable stack index in the callee. Incoming-word reads by SP stay the
+alias-path walk's. The re-run only refuses: its records are dropped and no
+premise is added. The callee's own addresses kept in R4-R11 across a call are
+checked by the callee-saved watch (kit #350) as before: a callee that uses one
+refuses.
 
 A report that uses the rule states one `* buffer forwarded slots:` line (each
 slot's callee, store site, word and owner offset, each ADD SP inside a callee
