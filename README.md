@@ -1887,8 +1887,9 @@ agbcc's coordinate wrappers pass their output pointers on (`0x080DBDC8`:
 `str r2, [sp]`, then the call), or as a spill of an incoming pointer it reloads.
 They use the slot rules of `named-data-buffer-stack-index-v2`
 (`match.BufferCallProof.forwarded_slot_step`): the store must be an aligned
-word of the callee's own allocated frame in a callee whose every SP use is
-PUSH, POP, ADD/SUB SP,#imm or an immediate-offset load or store; a reload
+word of the callee's own allocated frame, and in a callee that uses SP other
+than by PUSH, POP, ADD/SUB SP,#imm or an immediate-offset load or store the
+word is reserved (below); a reload
 yields the pointer again, a partial access or a pop of the word refuses, a
 scalar store ends the slot, and a call made while it is live walks the callee
 with it as an incoming stack argument, whose own proof refuses writing that
@@ -1919,9 +1920,31 @@ that overwrites one only makes the record conservative. The opt-in
 on it, and only there, the copy and BIOS summaries still exclude forwarded
 contexts.
 
+A callee that also forms its own frame addresses (`mov rX, sp`, `add rX, sp,
+#imm`: agbcc's halfword or byte read of a frame word, Thumb having no `ldrh` or
+`ldrb [sp,#imm]`, or the address of an output local passed on, as `0x0803CEF8`
+and `0x080D8C58` do) could reach a forwarded word through one of them, which
+its alias-path walk, tracking the owner's pointers, does not see. Such a
+callee's slot, or a released word its SUB SP re-covers, is reserved instead of
+refused (`forwarded_slot_profile.RESERVED_RECHECK`): when the callee's
+alias-path walk ends with reserved words, its core walk runs once more with
+them (`match.BufferCallProof.check_reserved_words`). There every load, store,
+LDM or STM through its own frame addresses refuses when it touches a reserved
+word (`forwarded buffer pointer word is reachable through the callee's own
+frame addresses: ... reaches a reserved forwarded pointer word`), and so does
+every access in the walk of a callee given one of those addresses, at any
+depth; a copy-helper, motion-wrapper, BIOS or runtime summary that would take
+one refuses outright (it proves no extent against the words), and so does a
+variable stack index in the callee. Incoming-word reads by SP stay the
+alias-path walk's. The re-run only refuses: its records are dropped, no
+premise is added, and the callee's own addresses kept in R4-R11 across a call
+are trusted as before.
+
 A report that uses the rule states one `* buffer forwarded slots:` line (each
 slot's callee, store site, word and owner offset, each ADD SP inside a callee
-that released a slot, the released words per owner call and the trusted calls)
+that released a slot, the released words per owner call, the trusted calls
+and, only when words were reserved, each checked callee with its words:
+`words entry_SP-0x10 of 0x08000400 checked against its own frame addresses`)
 and, whenever a word was released (in the owner or inside a callee, even when
 a later PUSH there ends it) or a call was trusted, the premise line
 `* buffer forwarded slot premise:`: a trusted call,
@@ -1930,7 +1953,8 @@ the owner returns do not read a stack word below their entry SP before writing
 it. Both are bound into the
 buffer proof fingerprint only when something was forwarded, so every other
 report keeps its fingerprint. `tests/test_default_forwarded_slots.py` covers
-each rule with assembled bodies.
+each rule with assembled bodies, `tests/test_forwarded_reserved_words.py` the
+reserved words, with assembled bodies and two forwarders compiled by agbcc.
 
 ### Dead stack-address registers at calls
 

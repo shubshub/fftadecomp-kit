@@ -4082,6 +4082,18 @@ def plain_stack_use(instruction):
         sp_immediate_access(instruction) is not None
 
 
+def reserved_overlap(reserved, offset, width):
+    """True when the bytes [offset, offset + width) touch one of the ``reserved`` words (entry-SP
+    offsets of aligned words): forwarded_slot_profile's reserved forwarded words."""
+    return any(word < offset + width and offset < word + 4 for word in reserved)
+
+
+def reserved_reach(offset, width, what):
+    """The refusal of an access through a frame address that touches a reserved forwarded word."""
+    start = f"entry_SP-0x{-offset:X}" if offset < 0 else f"entry_SP+0x{offset:X}"
+    return ValueError(f"{what} reaches a reserved forwarded pointer word ({width} bytes at {start})")
+
+
 # Every ledger an inspection writes (BufferCallProof._snapshot_ledgers), by name.  The forwarded-slot ledgers are
 # None on a proof without the default forwarding, the store-bound and motion ledgers on one without those rules.
 Ledgers = collections.namedtuple("Ledgers", (
@@ -4089,7 +4101,7 @@ Ledgers = collections.namedtuple("Ledgers", (
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
     "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
-    "closure_captures"))
+    "closure_captures", "forward_reserved_records"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
@@ -4112,7 +4124,7 @@ LEDGER_KINDS = dict(
     forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
     store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
-    image_summaries="premise", closure_captures="evidence")
+    image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence")
 
 
 def _ledger_premised(name, before, after):
@@ -4137,6 +4149,13 @@ class BufferCallProof:
     forwarded_stack_arguments = False
     default_forwarding = False      # forwarded_slot_profile: set only by forward_slots=True
     forward_slot_records = forward_trusted_calls = forward_callee_releases = frozenset()
+    # Reserved forwarded words (forwarded_slot_profile.RESERVED_RECHECK), on the default forwarding proofs
+    # only: {callee: its reserved words} while the callee's alias-path walk runs, and the words of the
+    # callee whose core walk re-run is in progress, while that re-run walks the callees given its own
+    # frame addresses (None everywhere else).
+    forward_reserved = None
+    forward_reserved_scope = None
+    forward_reserved_records = frozenset()    # (callee, its reserved words) of every re-run that passed
     # Opt-in per class (read from the class's own __dict__, never inherited): a
     # subclass's hooks and ledgers have not been reviewed against per-state exploration.
     _loop_replay_opt_in = True
@@ -4243,6 +4262,8 @@ class BufferCallProof:
             self.forward_slot_records, self.forward_trusted_calls = set(), set()
             self.forward_releases = {}          # owner call site -> owner entry-SP offsets released there
             self.forward_callee_releases = set()  # (inspected callee, its ADD SP) that released a live slot
+            self.forward_reserved = {}
+            self.forward_reserved_records = set()
         if fresh_blocks is not None:
             # fresh_block_profile: the decomp's reviewed config/fresh_block_premises.json bytes, on
             # exactly the default route's proofs that take call-via targets (it forwards their facts).
@@ -4397,7 +4418,16 @@ class BufferCallProof:
                                    root_frame=root_frame)
 
     def check_call(self, address, aliases, stack, slots=None, *, constants=None, site=None, words=None,
-                   released=None):
+                   released=None, forwarded_reserved=None):
+        if forwarded_reserved:
+            # A call from a forwarder's core walk re-run (check_reserved_words): the walks it starts
+            # see the forwarder's frame, so its reserved words are in scope until it returns.
+            scope, self.forward_reserved_scope = self.forward_reserved_scope, frozenset(forwarded_reserved)
+            try:
+                return self.check_call(address, aliases, stack, slots, constants=constants, site=site,
+                                       words=words, released=released)
+            finally:
+                self.forward_reserved_scope = scope
         resolved = call_via.resolve(self, address, constants, site)
         if resolved is not None:
             address = resolved
@@ -4408,6 +4438,7 @@ class BufferCallProof:
             arguments.update(released)
         slots = slots or {}
         if self.bios_fill_proof is not None and address == self.bios_fill_proof.calls.get(site) == 0x0814186C:
+            self.refuse_reserved_summary("a BIOS fill")
             if slots or words:
                 raise ValueError("BIOS fill excludes local pointer slots")
             result = self.bios_fill_proof.check_call(site, arguments, stack)
@@ -4419,9 +4450,11 @@ class BufferCallProof:
             self.access(offset, 4, stack)
         incoming = {offset + 4 * len(stack): target for offset, target in slots.items()}
         if self.copy_summaries is not None and self.copy_summaries.covers(address, arguments):
+            self.refuse_reserved_summary("a copy helper")
             return self.copy_summaries.call(self, arguments, stack, incoming, frozenset(slots),
                                             constants=constants or {}, site=site, words=words)
         if self.motion_summaries is not None and self.motion_summaries.covers(address, arguments):
+            self.refuse_reserved_summary("a motion wrapper")
             return self.motion_summaries.call(self, address, arguments, stack, incoming, frozenset(slots),
                                               aliases, site=site, words=words)
         if self.image_summaries is not None and self.image_summaries.covers(self, address, arguments):
@@ -4438,28 +4471,38 @@ class BufferCallProof:
             return None  # summarised by verify_leaf_instructions, never inspected as a callee
         return self.target(address)
 
-    def inspect(self, address, data, entry_constants=None):
-        if self.switch_callees is not None and \
-                (delegated := self.switch_callees.inspect(self, address, data)) is not None:
-            return delegated
-        # The caller's exact call-target facts in R0-R3 (call_via_target_profile), only when there are any.
-        entry = {"entry_constants": entry_constants} if entry_constants else {}
-        frames = getattr(self, "inspected_frames", None)
-        if frames is None:              # a proof built without BufferCallProof.__init__
-            frames = self.inspected_frames = []
-        frames.append((address, address + len(data)))
+    def inspect(self, address, data, entry_constants=None, reserved=None):
+        # A core walk is in the callee's own frame: no reserved words of another frame apply in it
+        # (``reserved`` are its own, from check_reserved_words).
+        scope, self.forward_reserved_scope = self.forward_reserved_scope, None
         try:
-            instructions = verify_leaf_instructions(data, address, True,
-                                                    buffer_proof=self if self.stack_arguments else None,
-                                                    call_resolver=self.resolve_call,
-                                                    runtime_summaries=self.runtime_summaries, **entry)
+            if self.switch_callees is not None and \
+                    (delegated := self.switch_callees.inspect(self, address, data)) is not None:
+                if reserved:
+                    raise ValueError("a jump-table callee is not walked against reserved forwarded words")
+                return delegated
+            # The caller's exact call-target facts in R0-R3 (call_via_target_profile), only when there are any.
+            entry = {"entry_constants": entry_constants} if entry_constants else {}
+            if reserved:
+                entry["forwarded_reserved"] = reserved
+            frames = getattr(self, "inspected_frames", None)
+            if frames is None:              # a proof built without BufferCallProof.__init__
+                frames = self.inspected_frames = []
+            frames.append((address, address + len(data)))
+            try:
+                instructions = verify_leaf_instructions(data, address, True,
+                                                        buffer_proof=self if self.stack_arguments else None,
+                                                        call_resolver=self.resolve_call,
+                                                        runtime_summaries=self.runtime_summaries, **entry)
+            finally:
+                frames.pop()
+            far_jump.observe(self, address, instructions)
+            if closure.active(self):
+                # K5: no walked callee allocates frame after releasing it (the selector's lifetime check).
+                closure.check_lifetime(self, data, address, instructions)
+            return instructions, {}
         finally:
-            frames.pop()
-        far_jump.observe(self, address, instructions)
-        if closure.active(self):
-            # K5: no walked callee allocates frame after releasing it (the selector's lifetime check).
-            closure.check_lifetime(self, data, address, instructions)
-        return instructions, {}
+            self.forward_reserved_scope = scope
 
     def loop_replay_eligible(self):
         return self.loop_replay and type(self).__dict__.get("_loop_replay_opt_in", False) is True and \
@@ -4498,8 +4541,8 @@ class BufferCallProof:
         """Every ledger an inspection writes (``Ledgers``), so an aborted or replaced pass leaves no record."""
         forward = (set(self.forward_slot_records), set(self.forward_trusted_calls),
                    {site: set(words) for site, words in self.forward_releases.items()},
-                   set(self.forward_callee_releases)) \
-            if self.default_forwarding else (None,) * 4
+                   set(self.forward_callee_releases), set(self.forward_reserved_records)) \
+            if self.default_forwarding else (None,) * 5
         # Only the default forwarding proofs: the opt-in forwarding policies keep their ledgers as before.
         return Ledgers(
             loop_replays={callee: set(records) for callee, records in self.loop_replays.items()},
@@ -4514,7 +4557,7 @@ class BufferCallProof:
             call_via_records={key: dict(record) for key, record in self.call_via_records.items()},
             call_via_effective=dict(self.call_via_effective),
             forward_slot_records=forward[0], forward_trusted_calls=forward[1], forward_releases=forward[2],
-            forward_callee_releases=forward[3],
+            forward_callee_releases=forward[3], forward_reserved_records=forward[4],
             store_bounds=self.store_bounds.snapshot() if self.store_bounds is not None else None,
             motion=self.motion_summaries.snapshot() if self.motion_summaries is not None else None,
             released_rows=set(self.released_scratch), released_kills=set(self.released_kills),
@@ -4558,7 +4601,8 @@ class BufferCallProof:
             for ledger, values in ((self.forward_slot_records, saved.forward_slot_records),
                                    (self.forward_trusted_calls, saved.forward_trusted_calls),
                                    (self.forward_releases, saved.forward_releases),
-                                   (self.forward_callee_releases, saved.forward_callee_releases)):
+                                   (self.forward_callee_releases, saved.forward_callee_releases),
+                                   (self.forward_reserved_records, saved.forward_reserved_records)):
                 ledger.clear()
                 ledger.update(values)
         self.split_joins.clear()
@@ -4596,10 +4640,13 @@ class BufferCallProof:
 
     def _replayed_arguments(self, address, arguments, stack, incoming, protected, **context):
         if self.runtime_summaries is not None and self.runtime_summaries.covers(address):
+            if arguments or incoming:
+                self.refuse_reserved_summary("a runtime")
             return self.runtime_summaries.call(self, address, arguments, stack, incoming,
                                                protected, **context)
         if self.bios_summaries is not None and self.bios_summaries.covers(address) and (arguments or incoming):
             # The calls the plain walk would otherwise inspect; the rest stay ordinary.
+            self.refuse_reserved_summary("a BIOS wrapper")
             return self.bios_summaries.call(self, address, arguments, stack, incoming,
                                             protected, **context)
         saved = self._snapshot_ledgers()
@@ -4625,6 +4672,8 @@ class BufferCallProof:
         if address in self.active or len(self.active) >= 16:
             raise ValueError("recursive or excessively nested buffer calls are unsupported")
         self.active.add(address)
+        if self.forward_reserved is not None:
+            self.forward_reserved[address] = set()
         # No entry survives from an earlier pass: an early return below records none.
         self.callee_clobbers.pop(address, None)
         self.callee_trusted.pop(address, None)
@@ -4632,7 +4681,8 @@ class BufferCallProof:
             if self.callee_frames and frame_base != -4 * len(stack):
                 raise ValueError("callee frame origin differs from the exact incoming live stack")
             data = self.span(address)
-            instructions, finite_transfers = self.inspect(address, data, **call_via.entry_facts(self, constants))
+            entry = call_via.entry_facts(self, constants)
+            instructions, finite_transfers = self.inspect(address, data, **entry)
             self.dependencies[address] = data
             by_address = {instruction.address: instruction for instruction in instructions}
             trusted_targets = set()
@@ -4671,6 +4721,8 @@ class BufferCallProof:
                 replay_count = 1
             pending = [(address, states[address])] if path_states is not None or replay else [address]
             current = None
+            if bounded and self.forward_reserved_scope:
+                raise ValueError("a store-bound premise walk is not checked against reserved forwarded words")
             path_state_count = 1
             path_context = None
             if path_states is not None:
@@ -4838,6 +4890,7 @@ class BufferCallProof:
                         for index in range(len(destinations)):
                             source = offset + 4 * index
                             self.access(source, 4, stack)
+                            self.reach_reserved(source, 4)
                             if any(source < slot + 4 and source + 4 > slot for slot in protected):
                                 raise ValueError("buffer access overlaps a pointer-bearing argument slot")
                         assignment = (base, offset + 4 * len(destinations), base)
@@ -4886,6 +4939,7 @@ class BufferCallProof:
                                 replay_writes.add((offset + 4 * len(stack), width))
                         else:
                             self.access(offset, width, stack)
+                        self.reach_reserved(offset, width)
                         if any(offset < slot + 4 and offset + width > slot for slot in protected) and not word_load:
                             raise ValueError("buffer access overlaps a pointer-bearing argument slot")
                         if instruction.mnemonic.startswith("str") and registers[0] in aliases and not pointer_store:
@@ -5054,6 +5108,9 @@ class BufferCallProof:
             if bound_call is not None:
                 current = None      # a refusal here is about the whole walk, not one instruction
                 bound_call.finish()
+            if self.forward_reserved is not None and self.forward_reserved.get(address):
+                current = None      # about the whole walk, too
+                self.check_reserved_words(address, data, entry, self.forward_reserved[address])
             if self.callee_frames:
                 self.complete_frame(address, data, instructions)
             if path_states is not None:
@@ -5076,14 +5133,18 @@ class BufferCallProof:
             raise ValueError(f"buffer callee 0x{address:08X}: {error}") from error
         finally:
             self.active.remove(address)
+            if self.forward_reserved is not None:
+                self.forward_reserved.pop(address, None)
 
     def forwarded_frame_change(self, aliases, before, after, by_address, *, writes, site=None):
         """Apply an SP move from ``before`` to ``after`` words to forwarded slots and released words.
 
         Releasing a live slot (ADD SP) leaves the pointer in memory below SP, so the word
         becomes a released word that is tracked until it is written. Re-covering a released
-        word without writing it (SUB SP) is admitted only in a function whose every SP use is
-        immediate. This function can then reach the word only by an immediate SP load or
+        word without writing it (SUB SP) is admitted in a function whose every SP use is
+        immediate, or in any other with the word reserved (``reserve_forwarded_word``), so that
+        its core walk re-run refuses any access through its own frame addresses that touches
+        it. This function can then reach the word only by an immediate SP load or
         store, which ``forwarded_slot_step`` checks. A callee can reach it only through its
         incoming area, and a callee called while a released word is at or above SP is always
         walked and inherits the word, so its reads are checked the same way. A callee called
@@ -5102,7 +5163,8 @@ class BufferCallProof:
             if position in covered:
                 if writes:
                     del aliases[key]
-                elif any(not plain_stack_use(item) for item in by_address.values()):
+                elif any(not plain_stack_use(item) for item in by_address.values()) and \
+                        not self.reserve_forwarded_word(site[0] if site is not None else None, position):
                     raise ValueError("released forwarded pointer word is re-covered by a callee "
                                      "with non-immediate SP uses")
 
@@ -5118,6 +5180,55 @@ class BufferCallProof:
                 raise ValueError("inconsistent released forwarded pointer words after a call")
         return kept
 
+    def reserve_forwarded_word(self, function, position):
+        """Reserve a forwarded word of ``function``'s frame for its core walk re-run (forwarded_slot_profile).
+
+        Called where a word would refuse only because ``function`` also uses SP other than by
+        PUSH/POP, ADD/SUB SP,#imm or [sp,#imm]: a live slot it stores, or a released word its SUB SP
+        re-covers.  The word stays tracked exactly as before (immediate SP accesses to it are
+        ``forwarded_slot_step``'s); ``check_reserved_words`` then proves that no access through
+        the function's own frame addresses touches it.  False when the rule does not apply, and the
+        caller refuses as before.
+        """
+        # forward_reserved is a dict on the default forwarding proofs only (forward_slots=True).
+        if not forwarded_slots_profile.RESERVED_RECHECK or self.forward_reserved is None or \
+                function not in self.forward_reserved:
+            return False
+        self.forward_reserved[function].add(position)
+        return True
+
+    def check_reserved_words(self, address, data, entry, words):
+        """Re-run ``address``'s core walk with its reserved forwarded words, then restore the ledgers.
+
+        Its own frame addresses are exact in that walk, every access through one is checked there,
+        and every callee given one is walked with the words in scope (``reach_reserved``), so an
+        access that overlaps a reserved word refuses wherever it is made.  The re-run proves only
+        that: its records are dropped, the first walk's records stand, and one record states the
+        check (``forward_reserved_records``: the callee and its reserved words).
+        """
+        saved = self._snapshot_ledgers()
+        states = self.loop_replay_states
+        try:
+            self.inspect(address, data, reserved=frozenset(words), **entry)
+        except ValueError as error:
+            raise ValueError("forwarded buffer pointer word is reachable through the callee's own frame "
+                             f"addresses: {error}") from error
+        finally:
+            self._restore_ledgers(saved)
+            self.loop_replay_states = states
+        self.forward_reserved_records.add((address, tuple(sorted(words))))
+
+    def reach_reserved(self, offset, width):
+        """Refuse an access through a walked pointer into the re-run function's frame that touches
+        one of its reserved forwarded words."""
+        if self.forward_reserved_scope and reserved_overlap(self.forward_reserved_scope, offset, width):
+            raise reserved_reach(offset, width, "an access through the forwarder's own frame address")
+
+    def refuse_reserved_summary(self, kind):
+        """A summary proves no extent against reserved words: refused while a re-run's scope is open."""
+        if self.forward_reserved_scope:
+            raise ValueError(f"{kind} summary takes the forwarder's own frame address while words are reserved")
+
     def forwarded_slot_step(self, address, instruction, aliases, constants, depth, by_address, replay):
         """Track buffer pointers an inspected callee stores in its own frame for its own callees.
 
@@ -5125,8 +5236,11 @@ class BufferCallProof:
         by its negative entry-SP-relative offset (register keys are never negative), so the
         ordinary join, call and return rules carry it: joins require equal offsets, calls keep
         it, and a slot still live at a return refuses as an unrestored alias. The store is
-        admitted only in a callee whose every SP use is PUSH, POP, ADD/SUB SP,#imm or an
-        immediate-offset SP load/store, so nothing reads the slot without being seen here. A
+        admitted in a callee whose every SP use is PUSH, POP, ADD/SUB SP,#imm or an
+        immediate-offset SP load/store, so nothing reads the slot without being seen here, and
+        in any other callee only with the word reserved (``reserve_forwarded_word``): its core
+        walk then runs again and refuses any access through its own frame addresses that
+        touches the word (``check_reserved_words``). A
         word reload yields the alias again, a word store kills the slot, any other overlapping
         access refuses, and popping it into a register refuses. Releasing its word with ADD SP
         turns it into a released word (see ``forwarded_frame_change``): the pointer is still in
@@ -5154,7 +5268,8 @@ class BufferCallProof:
             if width == 4 and instruction.mnemonic == "str" and register in aliases:
                 if position % 4 or not -4 * depth <= position < 0:
                     raise ValueError("forwarded buffer pointer slot lies outside the callee's own frame")
-                if any(not plain_stack_use(item) for item in by_address.values()):
+                if any(not plain_stack_use(item) for item in by_address.values()) and \
+                        not self.reserve_forwarded_word(address, position):
                     raise ValueError("forwarded buffer pointer slot needs a callee with only immediate SP uses")
                 aliases[position] = aliases[register]
                 aliases.pop(FORWARD_STALE_BASE + position, None)
@@ -5426,6 +5541,9 @@ def _ordinary_call_replay(proof, address=None):
 # the only verify_leaf_instructions parameters a self-calling function may set
 SELF_CALL_PARAMETERS = ("data", "address", "thumb", "validated_calls", "call_resolver", "self_calls",
                         "callee_watch", "return_scratch")
+# the only verify_leaf_instructions parameters a forwarder's core walk re-run sets (BufferCallProof.inspect)
+FORWARDED_RESERVED_PARAMETERS = ("data", "address", "thumb", "buffer_proof", "call_resolver", "runtime_summaries",
+                                 "entry_constants", "forwarded_reserved")
 INCOMING_NARROW_READ_PARAMETERS = ("data", "address", "thumb", "validated_calls", "call_resolver",
                                    "buffer_proof", "incoming_narrow_reads", "dma_fills", "callee_watch",
                                    "return_scratch")
@@ -5458,12 +5576,18 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                              switch_outgoing_stack_fixed_pool=False, switch_thunks=None,
                              incoming_narrow_reads=False, engine_track_rom=None, masked_argument_proof=None, resource_arguments=None,
                              switch_thunk_premises=None, dma_fills=None, menu_list_frame=None,
-                             callee_watch=None, return_scratch=None, entry_constants=None):
+                             callee_watch=None, return_scratch=None, entry_constants=None,
+                             forwarded_reserved=None):
     """Verify a local CFG, optionally applying validated direct-call ABI summaries.
 
     entry_constants holds exact call-target facts (call_via_target_profile.CallTarget) in
     R0-R3 at entry, which BufferCallProof.inspect passes from a walked callee's caller; it is
     accepted only with an exact-target buffer proof.
+
+    forwarded_reserved holds a forwarder's reserved forwarded words (entry-SP offsets), from
+    BufferCallProof.check_reserved_words: an access through an own frame address that touches
+    one refuses, and so does one in a walk of a callee given such an address.  It is accepted only
+    on the walk BufferCallProof.inspect starts on a default forwarding proof.
 
     self_calls is a frozenset of call-site addresses that may `bl` the exact
     entry of this very function.  Such a call is an ordinary ARM ABI call to
@@ -5481,6 +5605,12 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     admits R2/R3 there under the discarded-exit-scratch premise; only the root
     walks of the plain framed schemas pass one.
     """
+    if forwarded_reserved is not None and (
+            type(forwarded_reserved) is not frozenset or not forwarded_reserved or thumb is not True or
+            buffer_proof is None or not buffer_proof.default_forwarding or any(
+                value is not None and value is not False for name, value in locals().items()
+                if name not in FORWARDED_RESERVED_PARAMETERS)):
+        raise ValueError("reserved forwarded words are checked only on the default forwarding core walk")
     if dma_fills is not None and (type(dma_fills) is not dma_fill.Fills or incoming_narrow_reads is not True):
         raise ValueError("DMA fills require the plain Thumb direct-call path")
     if return_scratch is not None and (type(return_scratch) is not return_scratch_profile.ReturnScratch or
@@ -6059,6 +6189,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     # Variable stack indices are deferred only in the owner a selector's policy names.
     bounded_index = buffer_proof.index_policy if buffer_proof is not None and thumb and \
         buffer_proof.index_policy is not None and buffer_proof.index_policy.applies(address, data) else None
+    if forwarded_reserved and bounded_index is not None:
+        # A deferred variable index has no extent here to check against the reserved words.
+        raise ValueError("a variable stack index in the forwarder excludes reserved forwarded words")
+    reserved_context = {"forwarded_reserved": forwarded_reserved} if forwarded_reserved else {}
     from named_data_buffer_profile import (GuardedAliasBufferProof,
         ConditionalThunkSelectiveScratchBufferProof)
     from nested_formal_output_buffer_profile import NestedSelectiveOutputBufferProof
@@ -6419,7 +6553,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     try:
                         returned_aliases = buffer_proof.check_call(operands[0].imm, aliases, stack,
                                                                   pointer_slots, constants=constants,
-                                                                  site=current, words=words, **inherited)
+                                                                  site=current, words=words, **inherited,
+                                                                  **reserved_context)
                     finally:
                         slot_targets = closure.capture_close(buffer_proof, capture)
                     if forwarding:
@@ -6539,6 +6674,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 stm = thumb_stack_alias_stm(instruction, aliases, len(stack)) if thumb else None
                 if stm is not None:
                     base, offset, stored_registers = stm
+                    if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, 4 * len(stored_registers)):
+                        raise reserved_reach(offset, 4 * len(stored_registers), "an own frame address STM")
                     for index, register in enumerate(stored_registers):
                         if guarded_live_aliases:
                             buffer_proof.access(offset + 4 * index, 4, stack)
@@ -6550,6 +6687,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 loaded_constant = None
                 if ldm is not None:
                     base, offset, destination = ldm
+                    if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, 4):
+                        raise reserved_reach(offset, 4, "an own frame address LDM")
                     if guarded_live_aliases:
                         buffer_proof.access(offset, 4, stack)
                     slot = (offset + 4 * len(stack)) // 4
@@ -6621,6 +6760,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                             offset += constants[operand.mem.index]
                         if offset % width or not -4 * len(stack) <= offset or offset + width > 0:
                             raise ValueError("stack-alias access is unaligned or outside the tracked frame")
+                        if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, width):
+                            raise reserved_reach(offset, width, f"an own frame address {instruction.mnemonic}")
                         if guarded_live_aliases:
                             buffer_proof.access(offset, width, stack)
                         allowed_aliases.add(operand.mem.base)

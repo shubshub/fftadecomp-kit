@@ -21,6 +21,19 @@ the owner:
 * moving SP down over released words without writing them refuses (``sp_down``);
 * at the owner's return the released words lie below SP and are dropped (``at_return``).
 
+A callee that also forms its own frame addresses (``mov rX, sp``, ``add rX, sp, #imm``: agbcc's
+sub-word access to a frame word, Thumb having no ``ldrh/ldrb [sp,#imm]``, or the address of its own
+output local passed on) could reach a forwarded word through one of them, which the alias-path walk
+does not see: that walk tracks the owner's pointers, not the callee's own.  Such a callee may still
+store a slot, or re-cover a released word with SUB SP, when the word is *reserved*
+(``RESERVED_RECHECK``): at the end of its alias-path walk its core walk runs again with the reserved
+words (``match.BufferCallProof.check_reserved_words``), in which every access through its own frame
+addresses - its own loads, stores, LDM and STM, and those of every callee walked with one of its
+addresses - refuses when it touches a reserved word, and every summary that would take one of its
+addresses refuses outright (no extent is proved against the words).  Immediate ``[sp,#imm]``
+accesses to the word are ``forwarded_slot_step``'s, as before.  The rule only refuses: nothing is
+assumed and nothing is dropped, so no report line or premise comes with it.
+
 Every report whose walk released a word, in the owner or inside an inspected callee (even one a later
 PUSH there ends), or trusted a call states ``PREMISE``: trusted calls, interrupt handlers and the code
 after the owner's return are not inspected, and none of them may read the word before writing it.
@@ -40,6 +53,11 @@ PREMISE = ("unproved runtime premise: a trusted call (a callee called without st
            "returns, so no released forwarded pointer word is read")
 SLOTS_FIELD = "* buffer forwarded slots: "
 PREMISE_FIELD = "* buffer forwarded slot premise: "
+# A callee with non-immediate SP uses may hold a forwarded word when its core walk, re-run with the word
+# reserved, never reaches it through its own frame addresses (see the module text).  False restores the
+# syntactic refusals ("needs a callee with only immediate SP uses", "re-covered by a callee with
+# non-immediate SP uses").
+RESERVED_RECHECK = True
 
 
 def _match():
@@ -119,7 +137,10 @@ def evidence(proof):
                 # Any release or trusted call relies on the premise, wherever the word ends.
                 premise=PREMISE if proof.forward_releases or proof.forward_trusted_calls or
                 proof.forward_callee_releases else None,
-                premise_proved=False)
+                premise_proved=False,
+                # Present only when a callee's words were reserved: every other payload is unchanged.
+                **({"reserved": sorted([callee, list(words)] for callee, words in proof.forward_reserved_records)}
+                   if proof.forward_reserved_records else {}))
 
 
 def fingerprint_payload(proof):
@@ -139,9 +160,12 @@ def lines(proof):
                               for site, positions in found["released"]) or "none"
     trusted = ", ".join(f"0x{site:08X} to 0x{target:08X}" for _, site, target in found["trusted"]) or "none"
     inside = ", ".join(f"0x{site:08X} in 0x{callee:08X}" for callee, site in found["callee_released"]) or "none"
+    reserved = "".join(f"; words " + " ".join(f"entry_SP{position:+#x}" for position in words) +
+                       f" of 0x{callee:08X} checked against its own frame addresses"
+                       for callee, words in found.get("reserved", ()))
     out = [f"{SLOTS_FIELD}`{SCHEMA}` inspected callees store owner frame pointers in their own frames, tracked "
            f"word by word: {slots}; released inside callees at {inside}; released below the owner's SP after "
-           f"{released_text}; trusted calls while released words exist: {trusted}"]
+           f"{released_text}; trusted calls while released words exist: {trusted}{reserved}"]
     if found["premise"] is not None:
         out.append(PREMISE_FIELD + found["premise"])
     return out
