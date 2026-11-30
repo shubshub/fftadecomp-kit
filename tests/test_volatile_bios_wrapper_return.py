@@ -131,6 +131,41 @@ class WrapperReturnTests(limits.BiosBase):
             first = self.refused_bios(body, "relational loop induction (kit#137)")
         self.assertEqual(self.refused_bios(body, "relational loop induction (kit#137)"), first)
 
+    def test_a_second_refusal_in_the_retry_keeps_the_first(self):
+        # inside bios-call-inputs-v1's retry: the first run refuses on the wrapper's site-named result, the
+        # rerun (its result named by the callee) on r3, which ObjAffineSet reads and the compiles set apart;
+        # the retry's own refusal is the first run's
+        body = FRAME + LONGER + loop("mov\tr0, r6", "mov\tr1, r7", "bl\tfunc_08000270", "str\tr0, [r6, #4]",
+                                     ("real", "mov\tr3, #5"), ("stripped", "mov\tr3, #6"), "mov\tr0, r6",
+                                     "mov\tr1, r7", "bl\tfunc_08000274", start="r5") + END
+        real, stripped, perturbed = T.compiles(body)
+        arguments = (real, stripped, limits.BIOS_PREPROCESSED, T.SYMBOL, T.DECLARATION, perturbed)
+
+        def refusal():
+            with self.assertRaises(semantics.SemanticError) as caught:
+                semantics._compare_bounded(*arguments, self.interfaces().with_bios())
+            return str(caught.exception)
+        with mock.patch.object(induction.POLICY, "bios_wrapper_returns", False):
+            first = refusal()
+        original = induction.LoopInduction._compare
+
+        def eager(self, *rest, wrappers, met):
+            return original(self, *rest, wrappers=True, met=met)
+        with mock.patch.object(induction.LoopInduction, "_compare", eager):
+            rerun = refusal()
+        self.assertNotEqual(first, rerun)
+        self.assertEqual(refusal(), first)
+
+    def test_other_callees_beside_an_exact_wrapper(self):
+        # the retry runs because the exact LZ77 wrapper was met; a callee beside it that is not an exact
+        # wrapper of the table keeps its site-named result, and the unit stays refused
+        for other in ("08000278", "0800027C"):
+            body = FRAME + LONGER + loop("mov\tr0, r6", "mov\tr1, r7", "bl\tfunc_08000270", "str\tr0, [r6, #4]",
+                                         "mov\tr0, r6", "mov\tr1, r7", f"bl\tfunc_{other}", "str\tr0, [r6, #8]",
+                                         start="r5") + END
+            with self.subTest(other=other):
+                self.refused_bios(body, "relational loop induction (kit#137)")
+
     def test_an_svc_outside_the_table(self):
         self.refused_bios(stored("08000278"), "relational loop induction (kit#137)")
 
