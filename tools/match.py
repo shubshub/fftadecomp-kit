@@ -4760,6 +4760,11 @@ class BufferCallProof:
         # No entry survives from an earlier pass: an early return below records none.
         self.callee_clobbers.pop(address, None)
         self.callee_trusted.pop(address, None)
+        # The walk's call chain, for an owner-frame address this walk hands to a BIOS memory wrapper
+        # (bios_wrapper_summary_profile.NESTED_OWNER_POLICY).
+        bios = self.bios_summaries
+        if bios is not None:
+            bios.enter(self, address, site)
         try:
             if self.callee_frames and frame_base != -4 * len(stack):
                 raise ValueError("callee frame origin differs from the exact incoming live stack")
@@ -4767,6 +4772,8 @@ class BufferCallProof:
             entry = call_via.entry_facts(self, constants)
             instructions, finite_transfers = self.inspect(address, data, **entry,
                                                           **callee_index.inspect_context(self, arguments))
+            if bios is not None:
+                bios.inspected(address, data, instructions)
             self.dependencies[address] = data
             by_address = {instruction.address: instruction for instruction in instructions}
             trusted_targets = set()
@@ -5226,6 +5233,8 @@ class BufferCallProof:
             if self.forward_reserved is not None:
                 self.forward_reserved.pop(address, None)
             self.call_via_entered.pop()
+            if bios is not None:
+                bios.leave(address)
 
     def forwarded_frame_change(self, aliases, before, after, by_address, *, writes, site=None):
         """Apply an SP move from ``before`` to ``after`` words to forwarded slots and released words.
@@ -7357,8 +7366,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     if getattr(buffer_proof, "bios_summaries", None) is not None and not buffer_proof.active:
         buffer_proof.bios_summaries.finish(data, address, instructions, edges)
     elif getattr(buffer_proof, "bios_summaries", None) is not None:
-        # A walked callee's own memory-wrapper calls, over its own complete CFG (NESTED_OWN_POLICY).
-        buffer_proof.bios_summaries.finish_nested(data, address, instructions, edges)
+        # A walked callee's own memory-wrapper calls, over its own complete CFG (NESTED_OWN_POLICY); the CFG
+        # and its proved returns stay for an owner-frame address the callee hands down (NESTED_OWNER_POLICY).
+        buffer_proof.bios_summaries.finish_nested(data, address, instructions, edges, returns=returns)
     if dma_fills is not None:
         dma_fills.finish(data, address, instructions, edges, predecessors)
     if cursor_records:

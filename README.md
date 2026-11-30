@@ -2393,10 +2393,12 @@ Every summarised call must meet these obligations; each refusal names the wrappe
    (`scalar BIOS wrapper refuses a tracked local pointer in R0-R3, R12 or LR`).
    Pointer-bearing frame words are checked to be allocated local words and left
    as they are.
-4. Memory wrappers, only at the owner's own call or at a walked callee's own call
-   with its own locals ("A walked callee's own memory-wrapper calls" below);
-   anywhere else, for example a callee handed an address of the owner's frame,
-   `BIOS memory wrapper is summarised only at the owner's own call`. Local
+4. Memory wrappers, only at the owner's own call, at a walked callee's own call
+   with its own locals ("A walked callee's own memory-wrapper calls" below), or
+   at a walked callee's call with an address of the owner's frame handed down to
+   it ("An owner-frame address handed down to a walked callee's memory-wrapper
+   call" below); anywhere else `BIOS memory wrapper is summarised only at the
+   owner's own call`. Local
    pointers only in R0, the source, and R1, the destination (`BIOS memory wrapper
    refuses a local pointer outside R0 and R1`).
 5. The memory obligations are discharged when the owner's CFG is complete. R2 is
@@ -2533,11 +2535,79 @@ calls":
 
 A record without such a call has no such key and no such line, so every other
 manifest, report and fingerprint is unchanged. With the policy disabled every
-memory wrapper at walk depth 1 or more refuses as before. An owner-frame address
-handed down to a callee's wrapper call is not covered (it would need the spans
-checked against the owner's frame and the carried register tracked back through
-the callee's return), and neither is the restoring owner, whose callee walks have
-no buffer proof.
+memory wrapper at walk depth 1 or more refuses as before, except the calls of the
+next section. The restoring owner is not covered: its callee walks have no
+buffer proof.
+
+#### An owner-frame address handed down to a walked callee's memory-wrapper call
+
+After a callee's own frame walk, the stack-argument walk follows the owner's
+addresses through the callee (`_check_arguments`), and a memory wrapper called
+there receives an address of the owner's frame, at walk depth 1 or more. In the
+ROM, 0813C0EC hands its `u16 position[4]` (entry-SP offset -44) to 0813EC64,
+which copies four halfwords into it (`movs r2, #4; bl CpuSet`, R1 the
+destination), and then to 0813EF38, which copies them out (R0 the source).
+
+Such a call is summarised with the owner as the owner of the frame
+(`NESTED_OWNER_POLICY`), discharging obligations 4-6 with these differences:
+
+* identity: no own-frame walk is running (the proof's `inspected_frames` is
+  empty), so every address the call receives is in the depth-0 owner's frame,
+  the frame the walk carries; the summaries are not bound to a restoring owner;
+  and every callee on the walk's call chain was inspected with the proof, so
+  its verified CFG is known. The chain is kept by `_check_arguments`, which
+  pushes (callee, BL site) around each walk; `verify_leaf_instructions` hands
+  each callee's CFG and its proved returns to the summaries when the callee's
+  own frame walk ends, and the walk that started that frame walk takes them
+  (a CFG from any other walk is dropped). Its length must be the walk depth,
+  every entry must have an exact BL site, and none may start inside an own-frame
+  walk (`BIOS owner-frame call chain is not the exact walk from the owner`).
+  Where any of this fails short of a malformed chain, the call keeps the
+  refusal of obligation 4;
+* R2's bits from `prove_bits` over the innermost callee's verified CFG, from an
+  unknown entry state (it only loses facts); the site must be the wrapper's
+  direct BL in that CFG;
+* the spans in the owner's allocated local words, off its pointer-bearing and
+  (for a destination) return-carrying words, as the walk carries them;
+* each register that carried an owner address in is written before any read
+  or call on every path from the call, as in obligation 6. A return of the
+  callee with the register unwritten is allowed when the same proof holds from
+  the instruction after the BL that entered that callee, in its caller: each of
+  the callee's returns is one its own frame walk proved to return to its entry
+  LR, and every link of the chain must be entered at a BL of its caller
+  (`BIOS owner-frame call chain enters a callee at no BL of its caller`). The
+  proof goes up the chain to the owner, where it must end before any return.
+  No register is ever dropped as an unknown scalar: a read anywhere on the way
+  refuses (`R1 carried an owner-frame pointer into BIOS CpuSet and is not
+  written before any read or call on every path from ...`). The owner's part
+  runs when the owner's walk ends (`finish`), once the chain is checked to enter
+  at a BL of the owner's verified CFG (`BIOS owner-frame call chain does not
+  enter at a BL of the owner`); until then the call is pending in the bios
+  ledger the proof snapshots, so an aborted pass leaves no record, and taking
+  the manifest with one pending refuses (`BIOS memory-wrapper summary with an
+  owner-frame address was not discharged in the owner`).
+
+In 0813EC64 the call is followed by `pop {r0}; bx r0`, so R1 is unwritten at the
+callee's return; from the return site 0x0813C9DC the owner reads no R1 and
+writes it at 0x0813C9FA (`adds r1, r4, #0`). In 0813EF38 the `pop {r0}` after
+the call writes R0, and the proof ends in the callee.
+
+No premise is added: the routine sees the owner's frame as an owner's own call
+does. The memory-site record's `nested` gains `frame: "owner"`, the chain of
+(callee, BL site) pairs, the owner and, for each carried register, the walks its
+proof made (function and start, innermost first). Each such call has its own
+line on the same `* buffer BIOS nested call:` field:
+
+```
+* buffer BIOS nested call: CpuSet at 0x0813EC6A in walked callee 0x0813EC64 (span end 0x0813EC72, walk depth 1) receives addresses of the frame of the owner 0x0813C0EC (offsets from its entry SP), handed down by the BLs 0x0813C9D8 to 0x0813EC64: the control word is proved over that callee's complete CFG and the spans in the owner's allocated local words by the owner rule's proofs, and r1 is written before any read or call on every path from 0x0813EC6E in 0x0813EC64 up to its returns, then from 0x0813C9DC in 0x0813C0EC with no return first, each return of a callee going on after the BL that entered it
+```
+
+A record without such a call has no such key and no such line, so every other
+manifest, report and fingerprint is unchanged. With the policy disabled each
+such call refuses as before (`BIOS memory wrapper is summarised only at the
+owner's own call`), and so does an address of a frame other than the depth-0
+owner's: a callee's own address handed to a further callee while the first
+callee's own frame walk is running.
 
 ### The pinned copy helper in the default stack buffer walk
 
