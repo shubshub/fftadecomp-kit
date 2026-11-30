@@ -80,6 +80,23 @@ def fill(control="movs r2, #1\nlsls r2, r2, #24\nadds r2, #16", source="mov r0, 
                  f"bl {target}", frame=frame, after=after)
 
 
+# rv-nbown's probes of a callee with a pending nested call while a later pass restores the ledgers (F1) and with
+# two nested calls (F2).  The callee's own fill of 0x06000000 from its halfword at entry-SP -16, and a local copy
+# of 16 halfwords (32 bytes) INTO its frame from -16: past its 8 allocated bytes, over its saved R4/LR and into
+# the caller's frame.
+NESTED_PROLOGUE = "push {r4, lr}\nsub sp, #8\nmovs r1, #0\nstrh r1, [r0]\n"
+NESTED_EPILOGUE = "add sp, #8\npop {r4}\npop {r1}\nbx r1"
+NESTED_GOOD_FILL = ("mov r0, sp\nmovs r1, #5\nstrh r1, [r0]\nmovs r1, #6\nlsls r1, r1, #24\nmovs r2, #1\n"
+                    "lsls r2, r2, #24\nadds r2, #16\nbl CpuSet\nmovs r0, #0\n")
+NESTED_BAD_COPY = "mov r1, sp\nmovs r0, #6\nlsls r0, r0, #24\nmovs r2, #16\nbl CpuSet\nmovs r0, #0\nmovs r1, #0\n"
+# The callee then hands its own local to INNER.
+NESTED_PASS_INNER = "mov r0, sp\nbl inner\nmovs r0, #0\n"
+INNER_READS = "ldrh r1, [r0]\nbx lr"
+# Overwrites R0 unread, then lets its own SP escape to memory: refused, then alias-free (the dead-register rule).
+INNER_ESCAPES = "movs r0, #0\nmov r1, sp\nstr r1, [r4]\nbx lr"
+OUTSIDE = "buffer access is unaligned or outside allocated local words"
+
+
 class BiosWrapperSummaryTests(unittest.TestCase):
     def setUp(self):
         scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
@@ -416,7 +433,27 @@ class BiosWrapperSummaryTests(unittest.TestCase):
                  "R0 carried a local pointer into BIOS CpuSet and is not written before any read, call or "
                  "return"),
                 ("local in R2", own_fill(control="mov r2, sp"),
-                 "BIOS memory wrapper refuses a local pointer outside R0, R1 and the non-argument R3 and R12")):
+                 "BIOS memory wrapper refuses a local pointer outside R0, R1 and the non-argument R3 and R12"),
+                # The span checks the depth-0 test_spans_refuse_pointer_words_return_words_and_overlap makes, on
+                # the callee's own frame (8 local bytes at entry-SP -16..-9, then its saved R4 and LR).
+                ("source span past the callee's frame",
+                 own_fill(source="mov r0, sp\nmovs r1, #6\nlsls r1, r1, #24\n", control="movs r2, #16",
+                          stored=False), "buffer access is unaligned or outside allocated local words"),
+                ("source span over a pointer-bearing word",
+                 own_fill(source="add r0, sp, #4\nstr r0, [sp]\nmov r0, sp\nmovs r1, #6\nlsls r1, r1, #24\n",
+                          stored=False), "BIOS source span overlaps a pointer-bearing local word"),
+                ("destination over a pointer-bearing word",
+                 own_fill(source="add r1, sp, #4\nstr r1, [sp]\nmovs r0, #6\nlsls r0, r0, #24\nmov r1, sp\n",
+                          control="movs r2, #2", after="movs r1, #0", stored=False),
+                 "BIOS destination span overlaps a pointer-bearing local word"),
+                ("destination over a return-carrying word",
+                 own_fill(source="mov r0, lr\nstr r0, [sp]\nmovs r0, #6\nlsls r0, r0, #24\nmov r1, sp\n",
+                          control="movs r2, #2", after="movs r1, #0", stored=False),
+                 "BIOS destination span overlaps a return-carrying local word"),
+                ("source and destination overlap",
+                 own_fill(source="mov r0, sp\nmov r1, sp\nadds r1, #2\n", control="movs r2, #2",
+                          after="movs r0, #0\nmovs r1, #0", stored=False),
+                 "BIOS local source and destination overlap")):
             with self.subTest(name=name):
                 self.refused(prefix + pattern, OWNER_PASSES_LOCAL, callee, stack_arguments=True)
 
@@ -494,6 +531,84 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         # Without the dead-register rule the same callee refuses outright.
         self.refused(r"buffer callee 0x08000100: unsupported stack-alias use or escape", OWNER_PASSES_LOCAL,
                      callee, stack_arguments=True)
+
+    # A pending nested call across a restore of the ledgers (F1, rv-nbown) ------------------------
+
+    def replayed_inner(self):
+        """A patch that makes the first pass over INNER require a loop replay, and the calls it saw."""
+        original = match.BufferCallProof._check_arguments
+        seen = []
+
+        def aborted(proof, address, *args, replay, **context):
+            seen.append((address, replay))
+            if address == INNER and not replay:
+                raise match._LoopReplayRequired()
+            return original(proof, address, *args, replay=replay, **context)
+        return patch.object(match.BufferCallProof, "_check_arguments", aborted), seen
+
+    def dead_register_walk(self, callee, inner):
+        self.build(OWNER_PASSES_LOCAL, callee, inner=inner)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True, dead_registers=True)
+        match.verify_leaf_instructions(self.body, BASE, True, buffer_proof=proof, call_resolver=proof.target,
+                                       incoming_narrow_reads=True)
+        return proof
+
+    def test_a_pending_nested_call_survives_a_loop_replay_restore(self):
+        # The callee's own fill is pending when INNER's first pass restores the ledgers for its replay: the fill
+        # is still discharged (and recorded) when the callee's walk ends, and a bad copy still refuses.
+        patcher, seen = self.replayed_inner()
+        with patcher:
+            proof = self.walk(OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_GOOD_FILL + NESTED_PASS_INNER +
+                              NESTED_EPILOGUE, inner=INNER_READS, stack_arguments=True)
+        self.assertIn((INNER, True), seen)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["callee"], CALLEE)
+        patcher, seen = self.replayed_inner()
+        with patcher, self.assertRaisesRegex(ValueError, OUTSIDE):
+            self.walk(OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_BAD_COPY + NESTED_PASS_INNER + NESTED_EPILOGUE,
+                      inner=INNER_READS, stack_arguments=True)
+        self.assertIn((INNER, True), seen)
+        # Without the replay the same bad copy refuses too.
+        self.refused(OUTSIDE, OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_BAD_COPY + NESTED_PASS_INNER +
+                     NESTED_EPILOGUE, inner=INNER_READS, stack_arguments=True)
+
+    def test_a_pending_nested_call_survives_a_dead_register_restore(self):
+        # No mock: INNER's refused inspection is replaced by the dead-register rule, which restores the ledgers to
+        # the snapshot taken at that call; the callee's own pending CpuSet must survive it.
+        proof = self.dead_register_walk(NESTED_PROLOGUE + NESTED_GOOD_FILL + NESTED_PASS_INNER + NESTED_EPILOGUE,
+                                        INNER_ESCAPES)
+        self.assertTrue(proof.dead_registers.calls)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["callee"], CALLEE)
+        with self.assertRaisesRegex(ValueError, OUTSIDE):
+            self.dead_register_walk(NESTED_PROLOGUE + NESTED_BAD_COPY + NESTED_PASS_INNER + NESTED_EPILOGUE,
+                                    INNER_ESCAPES)
+
+    # Two nested calls in one callee (F2, rv-nbown) ------------------------------------------------
+
+    def test_every_nested_call_of_one_callee_is_discharged(self):
+        proof = self.walk(OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_GOOD_FILL + NESTED_GOOD_FILL +
+                          NESTED_EPILOGUE, stack_arguments=True)
+        sites = self.memory(proof)
+        self.assertEqual(len(sites), 2)
+        self.assertEqual(len({site["site"] for site in sites}), 2)
+        self.assertEqual({site["nested"]["callee"] for site in sites}, {CALLEE})
+        # A good fill then a copy past the frame: the second call is proved too, and refuses.
+        self.refused(OUTSIDE, OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_GOOD_FILL + NESTED_BAD_COPY +
+                     NESTED_EPILOGUE, stack_arguments=True)
+        # The bad copy first, then a good fill.
+        self.refused(OUTSIDE, OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_BAD_COPY + NESTED_GOOD_FILL +
+                     NESTED_EPILOGUE, stack_arguments=True)
+
+    def test_a_nested_call_inside_an_enclosing_frame_walk_belongs_to_the_innermost(self):
+        # The callee hands its own local to INNER, which fills from ITS OWN halfword: the frame stack holds
+        # [callee, inner] at the call, and the innermost is the owner of the call.
+        inner = "push {r4, lr}\nsub sp, #8\nldrh r1, [r0]\n" + NESTED_GOOD_FILL + NESTED_EPILOGUE
+        proof = self.walk(OWNER_PASSES_LOCAL, NESTED_PROLOGUE + NESTED_PASS_INNER + NESTED_EPILOGUE, inner=inner,
+                          stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["nested"]["callee"], site["nested"]["depth"]), (INNER, 2))
 
     def test_report_replay_binds_the_nested_call(self):
         proof = self.walk(OWNER_PASSES_LOCAL, own_fill(), stack_arguments=True)
