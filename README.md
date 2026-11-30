@@ -3713,14 +3713,29 @@ canonical address, with one exception. An untyped word in `[0x04000000,0x0800000
 classes as a numeric hardware word (`reached-numeric-hardware-literals-v1`,
 see "Fixed hardware addresses as numbers in BIOS fill owners") is a number;
 it is computed over the exact complete owner graph, which must agree with the
-reached instructions. These schemas compute no BIOS scalar controls, so a
-hardware-window word with bit 24 set (a CpuSet fill control such as
-`0x05000080`) any one of whose loads reaches the CpuSet call solely as its R2
-argument (directly, or through R4-R7) on a straight fall-through run still
-needs typed provenance and is refused. A control reaching R2 any other way is
-a numeric hardware word, a label only, as in BIOS fill owners. A word none of
-whose loads is such a control (one only stored as a number, say) is recorded
-as a numeric hardware word. The rule refuses an
+reached instructions. A second exception is the BIOS scalar control class
+(`bios-scalar-control-words-v1`, `data_buffer_profile.bios_controls`). An
+untyped address-domain word with bit 24 set (a CpuSet fill control such as
+`0x05000080`) is that control, a number, when each of its loads, taken on its
+own, is accepted by one of the BIOS scalar control recognisers
+(`bios_cpuset_fill_profile.scalar_control_words`,
+`saved_scalar_control_words`: the load reaches the CpuSet call solely as its R2
+argument, directly or through R4-R7, on a straight fall-through run, with no
+copy in R0, R1 or R3 at any call), and the BIOS wrapper summary recorded each
+of those calls at the owner's own call site with exactly that R2. It is
+computed over the same exact complete owner graph. Without that graph, at a
+CpuSet call the summary did not record (one that receives no local address,
+so the summary never sees it), with one load that is not such a control, or
+with `DEFAULT_CONTROLS` off, the word still needs typed provenance and is
+refused. The words go to the data buffer manifest's
+`bios_scalar_control_words` record (schema, each word with its loads and the
+calls each reaches, contract), as numeric hardware words go to
+`numeric_hardware_words`; there is no separate report line, and replay
+re-derives the record and requires it to be equal. A manifest without such a
+word has no such key, so no other report changes. A word none of whose loads
+is such a control (one only stored as a number, say, or reaching R2 any other
+way) is recorded as a numeric hardware word, a label only, as in BIOS fill
+owners. The rule refuses an
 untyped reached IWRAM, EWRAM or ROM literal-pool word, so such a number cannot
 reach a buffer callee as an untracked pointer. It covers literal-pool words
 only: an address materialised from immediates (`movs` then `lsls`) is not a
