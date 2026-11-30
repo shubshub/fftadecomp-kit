@@ -354,7 +354,7 @@ def bios_controls(data, address, mapping, instructions, calls, words, untyped, p
 
 def prove(data, address, rom, mapping, objects, calls, data_relocations, function_relocations=None, *,
           index=None, switch_relocations=None, dma_fills=None, premises=None, store_bound_premises=False,
-          fresh_blocks=None, readonly_initializer=None, frame_thunks=False):
+          fresh_blocks=None, readonly_initializer=None, frame_thunks=False, root=None):
     """The composed proof for linked bytes; returns (instructions, buffer proof, schema, manifest).
 
     calls maps each BL site to its target, data_relocations each typed object word
@@ -470,7 +470,7 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
                 instructions = run(proof)
             except ValueError as error:
                 # The default retries: a variable stack index or closure words (closure_slot_profile).
-                instructions, proof = closure.retry(error, run, rebuild, data, address, premises)
+                instructions, proof = closure.retry(error, run, rebuild, data, address, premises, root=root)
         if frame is not None:
             schema = MENU_LIST_SCHEMA
             manifest["restoring_menu_frame"] = frame.evidence
@@ -496,7 +496,8 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
             else:
                 # The caller keeps this recorder: either retry's walk starts it afresh.
                 reset = (lambda: dma_fills.__init__(dma_fills.rom, dma_fills.premises)) if dma_fills is not None else None
-                instructions, proof = closure.retry(error, run, rebuild, data, address, premises, reset=reset)
+                instructions, proof = closure.retry(error, run, rebuild, data, address, premises, reset=reset,
+                                                    root=root)
     if not data_relocations:
         # An owner without typed objects is the one-table owner without far jumps that the untyped rule was
         # reviewed for, as the owner switch frame schema is (owner_switch_frame): several tables
@@ -635,7 +636,7 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                            premises=default_index.snapshot(root),
                            store_bound_premises=store_bound.snapshot(root),
                            fresh_blocks=fresh_block.snapshot(root), readonly_initializer=binding or None,
-                           frame_thunks=frame_thunks)
+                           frame_thunks=frame_thunks, root=root)
             checker = Path(__file__).with_name("plausible.py")
             checked = _run_replay_process([sys.executable, str(checker), "--quiet", "--addr",
                                            f"0x{address:08X}", "--json"] +

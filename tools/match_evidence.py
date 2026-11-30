@@ -569,7 +569,7 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
             # owner's reviewed callee store bounds.
             import store_bound_premise_profile as store_bound
             instructions, proof = store_bound.walk(make_proof, run, data, address, default_index.snapshot(root),
-                                                   store_bound.snapshot(root))
+                                                   store_bound.snapshot(root), root=root)
         else:
             instructions = run(proof)
         from callee_saved_watch import LINE_PREFIX, premise_lines
@@ -691,7 +691,7 @@ def function_address_report_matches(lines, root, address, buffer_profile=False, 
             import fresh_block_profile as fresh_block
             instructions, proof = verify_function_buffers(data, address, rom, functions, manifest,
                                                           default_index.snapshot(root),
-                                                          fresh_block.snapshot(root))
+                                                          fresh_block.snapshot(root), root=root)
             if single("* buffer calls: ") != STACK_BUFFER_SUMMARY or \
                     unquote("* buffer proof SHA-256: ") != proof.fingerprint() or \
                     unquote("* function buffer proof SHA-256: ") != function_buffer_fingerprint(

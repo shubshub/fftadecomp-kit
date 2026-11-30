@@ -48,15 +48,26 @@ refused, never read as a scalar; a constant word's load without a value is an un
 * K5, frames.  Only the owner's own stores (its span, depth 0) make words; a word outside the live
   frame is dropped at every frame change, and no frame is allocated after one is released (the
   selector's lifetime check, on the owner and on every walked callee).
-* K6, stores the walk cannot place.  A store through an address the walk cannot place refuses while
-  a frame address is live in a word, and removes every word's value otherwise.
+* K6, stores the walk cannot place.  While a frame address is live in a word, a plain single store
+  (STR, STRH, STRB) whose base is not SP, PC or a tracked frame address, and whose index and value
+  are not SP, PC or a tracked frame address either, keeps every word's value, under the walk's
+  standing frame premise (`standing_premise`, `untracked-pointer-frame-v1`): the frame proof already
+  relies on it for the saved return address and registers, and every framed report states it.  Inside
+  walked code such a base is not derived from SP: an alias cannot reach an untracked register (any
+  other read of one refuses), R4-R11 frame addresses a callee inherits are the #350 callee watch's,
+  and a callee's own frame addresses are bounded by its own frame proof; an escape is refused, or
+  premised, and a premised escape refuses this rule (below).  Every other store the walk cannot place
+  refuses while a frame address is live in a word (a block store, a frame address as its index or
+  value), and an unplaced store removes every word's value when none is.  The finished walk then
+  requires the premise line in the report (``standing_premise.require``) and records the kept sites.
+  ``UNPLACED.enabled = False`` restores the refusal.
 * K7, call targets.  A call-target fact loaded from a word keeps the calls the stored fact had
   crossed before the store, and gains the origin ("slot", owner store site), so `call_via` checks
   those crossings when it resolves a call through it and names the slot in its target line.
 
 A walk the retry admits records, in the buffer proof's report lines and fingerprint: the trigger,
 and for every reloaded word the owner offset, the values it was reloaded with, the owner store
-sites and the reload sites.
+sites and the reload sites; and, only when K6 kept words, the premise and the kept store sites.
 """
 import json
 import re
@@ -67,7 +78,15 @@ LINE = "* buffer closure slot: "
 SUMMARY = ("exact aligned frame words the owner stored, a frame address or a call-target fact, reloaded by "
            "exact word loads while every call is walked; any other store to a word, a store the walk cannot "
            "place, a block store and a dead-register call remove values; owner stores on a loop excluded")
+# The summary of a walk in which K6 kept words across a store the walk cannot place (``UNPLACED``).
+SUMMARY_KEPT = ("exact aligned frame words the owner stored, a frame address or a call-target fact, reloaded by "
+                "exact word loads while every call is walked; any other store to a word, a block store and a "
+                "dead-register call remove values, and a store the walk cannot place keeps every value while a "
+                "frame address is live in a word, under the frame premise, and removes them otherwise; owner "
+                "stores on a loop excluded")
+NO_ROOT = "closure slots: a store the walk cannot place keeps words only where the report's root is known"
 _CHAIN = re.compile(r"(?:buffer callee 0x[0-9A-F]{8}: )*")
+_PLAIN_STORES = frozenset({"str", "strh", "strb"})
 
 
 class RetryPolicy:
@@ -86,6 +105,17 @@ class RetryPolicy:
 POLICY = RetryPolicy(True)
 
 
+class UnplacedPolicy:
+    """K6's one policy object: ``enabled = False`` restores the refusal of every store the walk cannot
+    place while a frame address is live in a word."""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+
+
+UNPLACED = UnplacedPolicy(True)
+
+
 class WordResult(dict):
     """A walked callee's returned aliases, with the words it leaves (``words``)."""
 
@@ -95,13 +125,16 @@ class WordResult(dict):
 
 
 class Slots:
-    """The retried walk's closure words: the owner span, its store sites and the observed reloads."""
+    """The retried walk's closure words: the owner span, its store sites, the observed reloads and the
+    stores the walk cannot place that kept every word (K6), with the decomp root the report is for."""
 
-    def __init__(self, address, data, trigger):
+    def __init__(self, address, data, trigger, root=None):
         self.address, self.end, self.data = address, address + len(data), data
         self.trigger = trigger
+        self.root = root
         self.stores = {}      # offset -> {owner store site}
         self.reloads = {}     # offset -> {(site, kind, value)}
+        self.kept = set()     # {site of a store the walk cannot place that kept every word}
 
     def owned(self, site):
         return self.address <= site < self.end
@@ -155,11 +188,39 @@ def _same(previous, fact):
                               (previous[1].origins, previous[1].crossed) == (fact[1].origins, fact[1].crossed))
 
 
+def kept_store(instruction, aliases, words):
+    """K6: whether this step is a store the walk cannot place that keeps every word.
+
+    Only where the selector's step refuses it ("unknown store can invalidate a live pointer word"): a
+    frame address is live in a word, and the store is a plain single STR, STRH or STRB, without
+    writeback, whose base, index and value registers are none of SP, PC and a tracked frame address.
+    Every other store keeps the selector's step."""
+    import match
+    if not UNPLACED.enabled or not any(kind == "pointer" for kind, _ in words.values()):
+        return False
+    operands = instruction.operands
+    memories = [operand for operand in operands if operand.type == match.ARM_OP_MEM]
+    values = [operand.reg for operand in operands if operand.type == match.ARM_OP_REG]
+    if instruction.mnemonic not in _PLAIN_STORES or instruction.writeback or \
+            len(operands) != 2 or len(memories) != 1 or len(values) != 1:
+        return False
+    memory = memories[0].mem
+    named = (memory.base, *values) + ((memory.index,) if memory.index else ())
+    return all(register not in (match.ARM_REG_SP, match.ARM_REG_PC) and register not in aliases
+               for register in named)
+
+
 def word_memory(proof, instruction, aliases, constants, stack, words, sp_offset, protected, *, root_frame=None):
-    """The selector's exact-word step, with K5 (owner-only words) and K7 (slot call targets)."""
+    """The selector's exact-word step, with K5 (owner-only words), K6 (stores the walk cannot place)
+    and K7 (slot call targets)."""
     import protected_descriptor_word_profile as descriptor
     import call_via_target_profile as call_via
     slots = proof.closure_slots
+    if kept_store(instruction, aliases, words):
+        # K6: every word keeps its value under the standing frame premise; finish requires the
+        # premise line and records the site.
+        slots.kept.add(instruction.address)
+        return None, None, False, False
     before = dict(words)
     # Every alias this step can name is read before the step: the destination may overwrite it.
     offset = _offset(instruction, aliases, sp_offset)
@@ -222,8 +283,10 @@ def _cyclic_sites(instructions):
 
 
 def finish(proof, instructions):
-    """The retried walk's own checks (K2 escapes, K3 owner loops, K5 owner lifetime) and its record."""
+    """The retried walk's own checks (K2 escapes, K3 owner loops, K5 owner lifetime, K6 the frame
+    premise) and its record."""
     import callee_saved_watch as watch
+    import standing_premise
     slots = proof.closure_slots
     items = list(instructions.values()) if isinstance(instructions, dict) else list(instructions)
     if not slots.reloads:
@@ -236,22 +299,31 @@ def finish(proof, instructions):
     if any(site in cyclic for offset in slots.reloads for site in slots.stores.get(offset, ())):
         raise ValueError("closure slot reloaded from an owner store on a loop")
     check_lifetime(proof, slots.data, slots.address, items)
+    if slots.kept:
+        # K6 kept words across stores the walk cannot place: the report must state the premise.
+        if slots.root is None:
+            raise ValueError(NO_ROOT)
+        standing_premise.require(slots.data, slots.root, slots.address)
     proof.closure_retry = {
         "policy": NAME, "address": slots.address, "trigger": slots.trigger,
         "slots": [[offset, sorted(slots.stores.get(offset, ())),
                    [list(row) for row in sorted(slots.reloads[offset])]]
                   for offset in sorted(slots.reloads)]}
+    if slots.kept:
+        # Only then: every other record, and so its fingerprint and lines, is unchanged.
+        proof.closure_retry["unplaced"] = {"premise": standing_premise.POLICY, "sites": sorted(slots.kept)}
 
 
-def activate(proof, address, data, trigger):
-    proof.closure_slots = Slots(address, data, trigger)
+def activate(proof, address, data, trigger, root=None):
+    proof.closure_slots = Slots(address, data, trigger, root)
     proof.word_provenance = True
     proof.word_reads = {}
 
 
-def retry(error, walk, make_proof, data, address, premises=None, *, reset=None):
+def retry(error, walk, make_proof, data, address, premises=None, *, reset=None, root=None):
     """The default path's retries of a refused walk: this rule's on its trigger, else the stack-index
     retry (default_stack_index_profile) on its own.  ``reset()`` runs before either fresh walk.
+    ``root`` is the decomp root the report is for: K6 keeps words only where it is given.
 
     Returns (instructions, proof); a refused retry raises the plain refusal with its reason."""
     import default_stack_index_profile as default_index
@@ -266,7 +338,7 @@ def retry(error, walk, make_proof, data, address, premises=None, *, reset=None):
         raise error           # only the default route's exact-target proofs take this retry
     if reset is not None:
         reset()
-    activate(proof, address, data, TRIGGER)
+    activate(proof, address, data, TRIGGER, root=root)
     try:
         instructions = walk(proof)
         finish(proof, instructions)
@@ -275,13 +347,13 @@ def retry(error, walk, make_proof, data, address, premises=None, *, reset=None):
     return instructions, proof
 
 
-def walk(make_proof, run, data, address, premises, *, reset=None):
+def walk(make_proof, run, data, address, premises, *, reset=None, root=None):
     """``run(make_proof())``, and on a trigger of either default retry that retry; (instructions, proof)."""
     proof = make_proof()
     try:
         return run(proof), proof
     except ValueError as error:
-        return retry(error, run, make_proof, data, address, premises, reset=reset)
+        return retry(error, run, make_proof, data, address, premises, reset=reset, root=root)
 
 
 def _value(kind, value):
@@ -292,13 +364,18 @@ def lines(proof):
     record = getattr(proof, "closure_retry", None)
     if record is None:
         return []
-    out = [f"{LINE}`{record['policy']}` after `{record['trigger']}`: {SUMMARY}"]
+    unplaced = record.get("unplaced")
+    out = [f"{LINE}`{record['policy']}` after `{record['trigger']}`: {SUMMARY_KEPT if unplaced else SUMMARY}"]
     for offset, stores, reloads in record["slots"]:
         values = sorted({(kind, value) for _, kind, value in reloads})
         out.append(f"{LINE}0x{record['address']:08X} sp{offset:+d} = "
                    f"{', '.join(f'{kind} {_value(kind, value)}' for kind, value in values)}; "
                    f"stored at {', '.join(f'0x{site:08X}' for site in stores) or 'none'}; "
                    f"reloaded at {', '.join(sorted({f'0x{site:08X}' for site, _, _ in reloads}))}")
+    if unplaced:
+        out.append(f"{LINE}0x{record['address']:08X} keeps every word across the stores the walk cannot place "
+                   f"at {', '.join(f'0x{site:08X}' for site in unplaced['sites'])}, under "
+                   f"`{unplaced['premise']}` (the frame premise line)")
     return out
 
 
