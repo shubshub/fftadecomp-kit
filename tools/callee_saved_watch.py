@@ -200,6 +200,12 @@ STALE = frozenset({SFV, -2})   # an unwritten word below the checked call's SP: 
 EARLY = STALE | frozenset({("E", 0xF)})
 _ENGINE = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
 _ENGINE.detail = True
+
+
+class _ImageBytes(bytes):
+    """A span's bytes read from the boot IWRAM image (``Checker.span``), not the ROM: the source a decoded
+    instruction is cached under (``Checker.decode``)."""
+    __slots__ = ()
 _REGISTERS = None
 ROOT, CONT, PROBE, KNOWN = "root", "continuation", "probe", "known"
 
@@ -801,6 +807,10 @@ class Checker:
         self.limits = {}
         self.leaves = {}
         self.heads = {}
+        # (address, the bytes decoded there, engine mode, whether they came from the boot image) -> the
+        # instruction they decode to, once it passed decode's checks (``decode``).  Only bytes: no record, mode
+        # or proof state, so no rollback touches it.
+        self.decoded = {}
         # Where a walk may skip a callee with its summary: (callee, the functions on the walked
         # chain) -> bool; None everywhere.  The summary test walks recursion only with them.
         self.summarised = None
@@ -835,8 +845,29 @@ class Checker:
     def span(self, target):
         if target not in self.spans:
             image = self.image_span(target) if self.image_span is not None else None
-            self.spans[target] = image if image is not None else span(self.rom, self.entries, target)
+            self.spans[target] = (_ImageBytes(image[0]), image[1]) if image is not None else \
+                span(self.rom, self.entries, target)
         return self.spans[target]
+
+    def decode(self, function, site):
+        """The instruction at ``site`` in ``function``'s span; refused outside the span, where nothing decodes
+        and where it is no ARMv4T Thumb instruction.  Decoded once per checker for the same bytes at the same
+        address in the same engine mode from the same source (image or ROM); a refusal is decided afresh."""
+        data, end = self.span(function)
+        offset = site - function
+        if not 0 <= offset <= len(data) - 2:
+            refuse(function, f"control leaves the indexed span at 0x{site:08X}")
+        window = data[offset:offset + 4]
+        key = (site, window, _ENGINE.mode, type(data) is _ImageBytes)
+        found = self.decoded.get(key)
+        if found is None:
+            found = next(_ENGINE.disasm(window, site, 1), None)
+            if found is None:
+                refuse(function, f"undecodable instruction at 0x{site:08X}")
+            if CS_GRP_INT not in found.groups and not armv4t.instruction(found):
+                refuse(function, f"0x{site:08X} is not an ARMv4T Thumb instruction")
+            self.decoded[key] = found
+        return found
 
     def loop_heads(self, function):
         """The targets of backward branches in ``function``'s span: where its loops start."""
@@ -1361,17 +1392,7 @@ class Checker:
                         out[WIDE - number] = True
             return tuple(sorted(out.items()))
 
-        def decode(function, site):
-            data, end = self.span(function)
-            offset = site - function
-            if not 0 <= offset <= len(data) - 2:
-                refuse(function, f"control leaves the indexed span at 0x{site:08X}")
-            found = next(_ENGINE.disasm(data[offset:offset + 4], site, 1), None)
-            if found is None:
-                refuse(function, f"undecodable instruction at 0x{site:08X}")
-            if CS_GRP_INT not in found.groups and not armv4t.instruction(found):
-                refuse(function, f"0x{site:08X} is not an ARMv4T Thumb instruction")
-            return found
+        decode = self.decode
 
         def decodable(function, site):
             try:
