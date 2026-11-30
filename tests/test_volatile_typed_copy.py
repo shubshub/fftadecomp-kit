@@ -190,8 +190,20 @@ class SemanticTests(unittest.TestCase):
     def test_a_read_at_a_fixed_offset_does_not_follow(self):
         self.refused(body(), "does not follow its member", perturbed=body())
 
-    def test_memcpy_stays_untyped_without_the_binding(self):
-        self.refused(body(), "no prototype", binding=None)
+    def test_the_save_is_refused_without_the_binding(self):
+        # kit#410 models the compiler's memcpy without the binding too, but with no void-pointer
+        # parameter, so the object's address is no whole-object argument
+        self.refused(body(), "real compile of func_08028C34: the address of " + SYMBOL + " is passed to a call at "
+                     "`bl\tmemcpy`", binding=None)
+        # a unit that spells memcpy, without a prototype, has none
+        with self.assertRaises(semantics.SemanticError) as caught:
+            token = semantics.COMPILER_COPY.set(None)
+            try:
+                semantics._compare_compiles(body(), body(), PREPROCESSED + "extern void *memcpy();\n", SYMBOL,
+                                            fixtures.DECLARATION, body(read="ldrb\tr0, [r4, #161]"))
+            finally:
+                semantics.COMPILER_COPY.reset(token)
+        self.assertIn("the callee has no prototype with a fixed argument list", str(caught.exception))
 
     def test_the_copy_is_read_only_at_constant_offsets_by_member(self):
         self.refused(body("strb\tr2, [r4, #161]"), "writes the typed copy",

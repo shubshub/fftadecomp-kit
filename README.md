@@ -6941,6 +6941,33 @@ declaration, and no other function (and no pointer this function does not
 derive from its base) reads it. The volatile census admits that one typeof.
 08125A5C saves the block this way and restores five members from the copy.
 
+agbcc also calls `memcpy` for copies the source never writes as a call to
+`memcpy` (kit#410). In gcc 2.9's `expr.c`, `emit_block_move` copies any
+block it cannot move by pieces that way: a struct assignment, an aggregate
+initialiser, a block-valued expression, and builtins agbcc expands as a
+block move, such as `strcpy` of a string of known length. `emit_push_insn`
+copies the stack part of a struct argument, and `expand_assignment` a struct
+result. Each call passes C's three arguments, destination, source and byte
+count, in r0-r2. agbcc's `expr.c` and `optabs.c` name `memcpy`
+unconditionally, with no `bcopy` form, and its `thumb.h` defines
+`TARGET_MEM_FUNCTIONS`, the macro stock GCC uses to choose `memcpy` over
+`bcopy`. When the real compile calls `memcpy`, nothing has given it an
+arity, and the preprocessed text never contains `memcpy` (so no declaration,
+definition, call, `__builtin_memcpy`, macro, token paste, attribute or
+pragma names it), every such call is the compiler's. The check then models
+it as C's `void *memcpy(void *, const void *, size_t)`, with three
+arguments. The call is untrusted, so r3 still counts as read (ROM interfaces
+resolve only `func_` callees), and it gets nothing a declared `memcpy` would
+not: escaped-local extents apply `memcpy`'s copy contract only against the
+pinned ROM helper. It has no void-pointer parameter, so passing the object's
+own address to it still refuses: rule T is the only route for that copy.
+Each call must pass a nonzero constant count in r2; any other count refuses
+(`a compiler memcpy the source never names copies a non-constant count`).
+The record lists the calls and their counts, and says how they were
+modelled. A unit that spells `memcpy` anywhere after preprocessing keeps its
+own declaration, or none. Rule T fills the prototype first, and the
+overwritten-store composition route never applies this model.
+
 Everything else stays refused, as before:
 - `&symbol + k`, `&symbol.member`, `(&symbol)`, `p = &symbol`;
 - a typed or missing parameter;
