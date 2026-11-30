@@ -565,17 +565,33 @@ def _allowlisted_volatile_compiles(root, address, args, runner, used, source, in
                 variants = volatile_semantics.OPERAND_READ_COMPILE.set(compile_variant)
                 try:
                     try:
-                        results, extents = check(), None
-                    except volatile_semantics.SemanticError as refusal:
+                        try:
+                            results, extents = check(), None
+                        except volatile_semantics.SemanticError as refusal:
+                            if conditional_interfaces:
+                                raise
+                            import escaped_local_extents
+                            results, extents = escaped_local_extents.retry(refusal, {"real": real,
+                                "stripped": stripped, "layout-perturbed": perturbed}, lambda label: debug_compile(
+                                runner, workspace, args, str(root), address, source, declaration, label,
+                                {"real": real_image, "stripped": stripped_image,
+                                 "layout-perturbed": perturbed_image}[label]), check,
+                                objects=lambda: parse_data_symbols(data_snapshot(root)), rom=rom)
+                    except volatile_semantics.SemanticError:
+                        # identical-compile-v1, only where every rule above refused, and not under the
+                        # CpuSet selectors, whose refusals stay final: the qualifier changed nothing in
+                        # the unit (volatile_semantics module docstring)
                         if conditional_interfaces:
                             raise
-                        import escaped_local_extents
-                        results, extents = escaped_local_extents.retry(refusal, {"real": real,
-                            "stripped": stripped, "layout-perturbed": perturbed}, lambda label: debug_compile(
-                            runner, workspace, args, str(root), address, source, declaration, label,
-                            {"real": real_image, "stripped": stripped_image,
-                             "layout-perturbed": perturbed_image}[label]), check,
-                            objects=lambda: parse_data_symbols(data_snapshot(root)), rom=rom)
+                        try:
+                            location = parse_data_symbols(data_snapshot(root)).get(entry["symbol"])
+                        except ValueError:      # an unreadable mapping places nothing, which refuses
+                            location = None
+                        identical = volatile_semantics.identical_compiles(real, stripped, preprocessed,
+                                                                          entry["symbol"], declaration, location)
+                        if identical is None:
+                            raise
+                        results, extents = identical, None
                 finally:
                     volatile_semantics.OPERAND_READ_COMPILE.reset(variants)
                 records.append(volatile_semantics.record(entry["symbol"], results, perturbed=True))

@@ -206,6 +206,44 @@ Without the permuted compile, an alias store paired with a planted read
 shape of a read-modify-write store and passes the real/stripped rules; the
 permutation is its only guard (the lexical provenance rules are defence in
 depth).
+
+Identical compiles (identical_compiles, IDENTICAL_NAME).  When the rules
+above refuse a translation unit (a bound, or anything else), it is admitted
+after all if the qualifier changed nothing in it: the stripped compile is the
+real one character for character, and the source names the object only by
+its members and writes no pinned member.  Every load and store of the real
+compile is then one the stripped compile makes, so the qualifier added, kept
+or moved no access, which is everything rules 1-5 compare.  The permuted
+compile guards one thing more: an access that reaches a pinned byte without
+its name, such as an alias store, which an identical pair does not exclude
+(the alias is not qualified, so it compiles the same either way).  Here the
+lexical rules are the only guard against it, so there are two independent
+passes over every use of the object.  plausible's: member_provenance and
+whole_object_uses with nothing admitted, and kit#357's access walk
+(access_context), which must find every use a plain access.  And
+unnamed_routes, which lists what is allowed instead of what is not: walking
+outward from `symbol.member` past parentheses, casts (a GNU C cast lvalue,
+`&(u16)sym.m`) and any comma or conditional group it stands in (`&__real__
+(v, sym.m)`), it must reach an operator or keyword in VALUE_CONTEXTS or a
+called function's name, so no `&`, `sizeof`, `__typeof__`, `__extension__`,
+`__real__` or any other word; a member array must be indexed by one
+in-bounds literal, and nothing may be taken from a non-pointer member but its
+value.  No assignment, compound assignment, `++` or `--` may write a pinned
+member (pinned_member_writes: directly, through a parenthesised GNU C lvalue
+around it, or as the middle operand of a conditional an assignment follows),
+so no all-ones store, whose load agbcc's combine drops even under the
+qualifier, can stand in for one; writes to members that are not volatile stay
+ordinary code.  No number may be an address inside the object either
+(numbered_addresses: a literal of the source, or a literal word of the
+compile, where agbcc has folded any constant arithmetic): no rule of this
+check follows an address that names no symbol.  A numbered base plus an
+offset (`base[0x19]`, with the base outside the object) and an address
+computed at run time are, here as on every route of this check, unknown
+memory.  What translation_unit fails closed on refuses too: an assembler
+label (`__asm__("g_control_flags_03000940")` on another declaration names the
+object without its token), a digraph, unbalanced braces.  Under the CpuSet
+selectors a refusal stays final.  The record names the rule; a unit the rules
+above admit never gets it, so no existing report changes.
 """
 
 import contextvars
@@ -4587,8 +4625,230 @@ def _compare_compiles(real_assembly, stripped_assembly, preprocessed, symbol, de
             for name in sorted(real)]
 
 
+IDENTICAL_NAME = "identical-compile-v1"
+# the assignment operators a write to a member can follow (C_TOKEN spells each as one token)
+MEMBER_WRITES = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--"}
+# what may come before `symbol.member` in a unit identical_compiles admits, once unnamed_routes has walked
+# outward past parentheses, casts and any comma or conditional group around it (a GNU C lvalue): an
+# operator or keyword after which the member is read as a value or assigned, or the name of a called
+# function before its `(`.  Everything else refuses: `&` in either use, and every word but a call's
+# name, so `sizeof`, `__typeof__`, `__alignof__`, `__extension__`, `__real__`, `__imag__`, `asm` and the
+# builtins (NOT_CALLS), each of which can precede a parenthesis without calling anything.
+VALUE_CONTEXTS = MEMBER_WRITES | {",", ";", "{", "}", "?", ":", "!", "~", "-", "+", "*", "/", "%", "<<", ">>",
+                                  "<", ">", "<=", ">=", "==", "!=", "|", "^", "&&", "||", "[",
+                                  "return", "if", "while", "for", "switch", "else", "do", "case"}
+NOT_CALLS = {"sizeof", "typeof", "__typeof", "__typeof__", "alignof", "_Alignof", "__alignof", "__alignof__",
+             "__extension__", "__real", "__real__", "__imag", "__imag__", "asm", "__asm", "__asm__",
+             "__attribute__", "__attribute", "offsetof"}
+
+
+class IdenticalCompiles:
+    """the one switch a maintainer needs: enabled = False keeps every refusal of the rules"""
+
+    name = IDENTICAL_NAME
+    enabled = True
+
+
+IDENTICAL_COMPILES = IdenticalCompiles()
+
+
+class IdenticalResults(list):
+    """the function names identical_compiles admitted, as compare() results stand in record()"""
+
+
+def _uses(code, symbol, declaration):
+    """(tokens, [(index of `symbol`, index after its member access, member row or None, offset of `symbol`
+    in code)]) for each use of symbol but the first `} symbol ;` (its declaration); the row is members()'s,
+    None when no `.member` follows"""
+    from plausible import C_TOKEN
+    layout, _ = members(declaration)
+    rows = {row[1]: row for row in layout}
+    found = list(C_TOKEN.finditer(code))
+    tokens = [match[0] for match in found]
+    uses, declared = [], False
+    for index, token in enumerate(tokens):
+        if token != symbol:
+            continue
+        if not declared and index and tokens[index - 1] == "}" and tokens[index + 1:index + 2] == [";"]:
+            declared = True     # the pinned declaration's own `} symbol ;`, as whole_object_uses reads it
+            continue
+        if tokens[index + 1:index + 2] != ["."] or index + 2 >= len(tokens) or tokens[index + 2] not in rows:
+            uses.append((index, index + 1, None, found[index].start()))
+            continue
+        row, after = rows[tokens[index + 2]], index + 3
+        if "[" in row[0] and tokens[after:after + 1] == ["["]:
+            depth = 0
+            while after < len(tokens):
+                depth += {"[": 1, "]": -1}.get(tokens[after], 0)
+                after += 1
+                if depth == 0:
+                    break
+        uses.append((index, after, row, found[index].start()))
+    return tokens, uses
+
+
+def _brackets(tokens):
+    """(the innermost bracket open around each token or None, {index of `)`: index of its `(`})"""
+    stack, enclosing, partner = [], [], {}
+    for index, token in enumerate(tokens):
+        if token in (")", "]", "}") and stack:
+            opened = stack.pop()
+            if token == ")" and tokens[opened] == "(":
+                partner[index] = opened
+        enclosing.append(stack[-1] if stack else None)
+        if token in ("(", "[", "{"):
+            stack.append(index)
+    return enclosing, partner
+
+
+def unnamed_routes(code, symbol, declaration):
+    """[finding] for each use of symbol a unit identical_compiles admits may not have: anything but
+    `symbol.member` read as a value, passed to a call or assigned, with a member array indexed by one
+    in-bounds literal and nothing taken from the member but its value (no `[`, `.` or `->` after a
+    non-pointer member)"""
+    from plausible import integer_literal
+    tokens, uses = _uses(code, symbol, declaration)
+    enclosing, partner = _brackets(tokens)
+    findings = []
+    for index, after, row, _ in uses:
+        # outward past parentheses, casts (a GNU C cast lvalue: `&(u16)sym.m`) and the comma or
+        # conditional group the use stands in (`&__real__ (v, sym.m)`), to what takes its value
+        before = index - 1
+        while True:
+            while before >= 0 and tokens[before] == "(":
+                before -= 1
+            if before >= 0 and tokens[before] == ")" and before in partner:
+                before = partner[before] - 1
+                continue
+            outer = enclosing[before] if before >= 0 and tokens[before] in (",", "?", ":") else None
+            if outer is not None and tokens[outer] == "(":
+                before = outer - 1
+                continue
+            break
+        word = tokens[before] if before >= 0 else ""
+        called = before < index - 1 and re.fullmatch(r"[A-Za-z_]\w*", word) and word not in NOT_CALLS and \
+            word not in VALUE_CONTEXTS and not word.startswith("__builtin")
+        if not called and word not in VALUE_CONTEXTS:
+            findings.append(f"`{word} {symbol}`: not a value context")
+            continue
+        if row is None:
+            findings.append(f"`{symbol}` used without a member")
+            continue
+        whole, name = row[:2]
+        if "[" in whole:
+            count = int(whole[whole.index("[") + 1], 0)
+            index_tokens = tokens[index + 3:after]
+            value = integer_literal(index_tokens[1]) if len(index_tokens) == 3 else None
+            if value is None or not 0 <= value < count:
+                findings.append(f"`{symbol}.{name}` not indexed by one literal inside its {count} elements")
+                continue
+        if "*" not in whole and tokens[after:after + 1] in (["["], ["."], ["->"]):
+            findings.append(f"`{symbol}.{name}{tokens[after]}`: more than the member's value")
+    return findings
+
+
+def pinned_member_writes(code, symbol, declaration):
+    """[member] the source writes among the pinned members: `symbol.m` before an assignment operator,
+    `++` or `--`, or after `++`/`--`, directly or through any parenthesised expression around it (a
+    GNU C lvalue: a conditional, a comma or a cast), or as the middle operand of an unparenthesised
+    conditional an assignment follows; a group a call or a keyword opens is not one"""
+    tokens, uses = _uses(code, symbol, declaration)
+    opened, groups = [], {}
+    for position, token in enumerate(tokens):
+        if token == "(":
+            opened.append(position)
+        elif token == ")" and opened:
+            groups[opened.pop()] = position
+    written = []
+    for index, after, row, _ in uses:
+        if row is None or not row[4]:
+            continue
+        if tokens[after:after + 1] == [":"]:
+            # the middle operand of an unparenthesised conditional, which GNU C assigns to when an
+            # assignment follows the whole conditional: `i ? sym.a : sym.b = 0xff`
+            scan, depth, assigned = after + 1, 0, False
+            while scan < len(tokens) and depth >= 0 and not (depth == 0 and tokens[scan] in (";", ",")):
+                depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(tokens[scan], 0)
+                assigned = depth == 0 and tokens[scan] in MEMBER_WRITES - {"++", "--"}
+                if assigned:
+                    break
+                scan += 1
+            if assigned:
+                written.append(row[1])
+                continue
+        ends = [(index - 1, after)]
+        for start, end in sorted(groups.items(), reverse=True):
+            if start < index and end >= after:
+                if start > 0 and re.fullmatch(r"[A-Za-z_]\w*", tokens[start - 1]) and \
+                        tokens[start - 1] not in ("return", "case", "else", "do"):
+                    break           # a call, or `if`, `while`, `sizeof` ... : no lvalue around it
+                ends.append((start - 1, end + 1))
+        if any((after < len(tokens) and tokens[after] in MEMBER_WRITES) or
+               (before >= 0 and tokens[before] in ("++", "--")) for before, after in ends):
+            written.append(row[1])
+    return written
+
+
+def numbered_addresses(code, assembly, address, size):
+    """[finding] for each number that is an address inside the object [address, address + size): an
+    integer literal of the source, or a literal word of the compile (where agbcc folds constant
+    arithmetic, `0x03000900 + 0x42` included)"""
+    from plausible import C_TOKEN, integer_literal
+    inside = range(address, address + size)
+    findings = [f"literal {token}" for token in (match[0] for match in C_TOKEN.finditer(code))
+                if token[:1].isdigit() and integer_literal(token.rstrip("uUlL")) in inside]
+    for line in assembly.splitlines():
+        found = re.fullmatch(r"\s*\.(?:word|long|4byte)\s+(-?(?:0[xX][0-9A-Fa-f]+|\d+))\s*(?:@.*)?", line)
+        if found and int(found[1], 0) in inside:
+            findings.append(f"word {found[1]}")
+    return findings
+
+
+def identical_compiles(real_assembly, stripped_assembly, preprocessed, symbol, declaration, address):
+    """IdenticalResults when the qualifier changed nothing in the unit (module docstring,
+    "Identical compiles"), else None.  Only for a unit the rules refused; address is the object's
+    linked address (None refuses)."""
+    if not IDENTICAL_COMPILES.enabled or real_assembly != stripped_assembly or address is None:
+        return None
+    from plausible import (access_context, member_provenance, operand_view, strip_comments_and_strings,
+                           typedef_declarations, whole_object_uses)
+    try:
+        functions, _ = parse_assembly(real_assembly)
+    except SemanticError:
+        return None
+    if not functions:
+        return None
+    plain = strip_comments_and_strings(preprocessed)
+    try:
+        # what the check's own reading of the unit fails closed on (an assembler label, which can give
+        # the object a second name, a digraph, unbalanced braces) refuses here as well
+        translation_unit(preprocessed)
+        if numbered_addresses(plain, real_assembly, address, members(declaration)[1]):
+            return None
+        # two independent passes over every use of the object: plausible's (member provenance and
+        # whole-object uses with nothing admitted, and kit#357's access walk, which must find each use a
+        # plain access) and unnamed_routes, a list of what is allowed
+        if whole_object_uses(plain, symbol, {}) or \
+                member_provenance(plain, {"symbol": symbol, "declaration": declaration}, {}):
+            return None
+        view, typedefs = operand_view(preprocessed), {name for name, _ in typedef_declarations(plain)}
+        if any(access_context(view, start, typedefs) is not None for *_, start in _uses(plain, symbol,
+                                                                                        declaration)[1]):
+            return None
+        if unnamed_routes(plain, symbol, declaration) or pinned_member_writes(plain, symbol, declaration):
+            return None
+    except ValueError:          # SemanticError included: whatever the lexical rules cannot read refuses
+        return None
+    return IdenticalResults(sorted(functions))
+
+
 def record(symbol, results, perturbed=False):
     """the report record for a passed semantic check"""
+    if isinstance(results, IdenticalResults):
+        return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to identical code "
+                f"({IDENTICAL_NAME}): {', '.join(f'`{name}`' for name in results)} the same instruction for "
+                "instruction and pool word for pool word, the source writes no volatile member and names the "
+                "object only by its members, so the qualifier changed no access")
     parts = []
     import volatile_tested_update as tested_update
     for name, paths, read_modify_write, chained, *extra in results:

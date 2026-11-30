@@ -7772,19 +7772,71 @@ and each reached only where the run would refuse:
   added to the loop's cut and the comparison is run again, as for a marked
   barrier. A store at a variable frame offset or over a pushed register
   still refuses.
+* **BIOS wrappers returning through lr** (`bios_wrapper_returns`,
+  `bios-wrapper-return-v1`). The ROM control flow that gives a callee's
+  return sites does not close over an SWI, so what an exact BIOS wrapper
+  `svc #n; bx lr` (the wrapper `bios-call-inputs-v1` reads its inputs from: an
+  indexed Thumb function and an SWI GBATEK lists) leaves in r0-r3, its result
+  included, is named by the call's byte offset in each compile. Two compiles
+  that differ in size before the call then disagree there. The rule runs only
+  inside `bios-call-inputs-v1`'s retry, the check's last pass: where the run
+  refuses there after meeting such a wrapper, it is repeated with the
+  wrapper's one return site read from its bytes, the `bx lr` after the SWI.
+  GBATEK (BIOS Functions; THUMB.17) has the BIOS return to the instruction
+  after the SWI and keep R2 and R4-R14, the caller's lr among them,
+  unchanged; that the values it leaves in R0, R1 and R3 do not depend on the
+  caller's return address is the premise each report using the rule prints.
+  A unit admitted without it keeps its record, and a repeated run that
+  refuses keeps the first refusal.
 
 A report that relies on it says so in the semantic record:
 `loops by relational induction at instructions [N, ...]
 (relational-loop-induction-v1, premise: callees preserve r4-r11 and sp, and
 leave their return address only in the register their ROM return sites jump
 through)`, adding `paths merged at instructions [...]` and `cuts entered with
-the frame escaped at instructions [...]` where the two rules were used. A function it cannot prove keeps the bound's message, followed by
+the frame escaped at instructions [...]` where the two rules were used, and
+`BIOS wrappers returning through lr: func_X (SWI 0xNN Name)
+(bios-wrapper-return-v1, premise: ...)` where the wrapper rule was. A function it cannot prove keeps the bound's message, followed by
 `; relational loop induction (kit#137): ` and the reason. The rule is on the
 default path because it only turns that refusal into an admission and prints
 its premise in each report that uses it; no saved report reaches a bound, so
 none changes. The same holds for its two rules: each runs only where the run
 before it refuses, and needs no premise of its own. The opt-in BIOS fill rules, by contrast, change walks that
 already admit.
+
+**Identical compiles** (`identical-compile-v1`). A unit every rule above
+refuses (a bound, the induction, the escaped-local retry, or any other rule)
+is admitted after all when the qualifier changed nothing in it: the stripped
+compile is the real one character for character, the source names the object
+only by its members, and no assignment, compound assignment, `++` or `--`
+writes a volatile member (directly, through a parenthesised GNU C lvalue, or
+as the middle operand of a conditional an assignment follows). Then every
+access of the real compile is one the stripped compile makes, which is all
+rules 1-5 compare. What an identical pair does not exclude is an access to a
+pinned byte without its name, such as an alias store, which compiles the same
+either way; elsewhere the permuted compile catches it, and here the lexical
+rules are the only guard, in two independent passes. One is `plausible.py`'s:
+the member and whole-object rules with nothing admitted, and kit#357's access
+walk, which must find every use a plain access. The other is a list of what
+is allowed: walking outward from `symbol.member` past parentheses, casts and
+any comma or conditional group around it, it must reach an operator or
+keyword or a called function's name, never `&`, `sizeof`, `__typeof__`,
+`__extension__`, `__real__` or any other word; a member array is indexed by
+one in-bounds literal, and nothing is taken from a non-pointer member but its
+value. The write rule keeps out an all-ones store, whose load agbcc's combine
+drops even under the qualifier. Writes to members that are not volatile stay
+ordinary code. No number may be an address inside the object (a literal of
+the source, or a literal word of the compile, where agbcc folds constant
+arithmetic), since no rule of this check follows an address that names no
+symbol; a numbered base plus an offset, and an address computed at run time,
+are unknown memory here as on every route of the check. What the check's own
+reading of the unit fails closed on refuses too: an assembler label, which can
+give the object a second name, a digraph, unbalanced braces. Under the CpuSet
+selectors a refusal stays final. The record says `` `symbol` stripped of
+volatile compiles to identical code (identical-compile-v1): `func_X` the same
+instruction for instruction ... names the object only by its members ... ``.
+Like the induction it only turns a refusal into an admission and needs no
+premise: no saved report reaches it.
 
 The match report records `* allowlisted volatile: ...` for each such object,
 with the header's SHA-256, and `* allowlisted volatile semantics: ...`, which
