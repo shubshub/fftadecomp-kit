@@ -3,10 +3,13 @@ import itertools
 import struct
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import callee_saved_watch as watch
+from capstone import CS_ARCH_ARM, CS_MODE_ARM, CS_MODE_THUMB, Cs
+from capstone.arm import ARM_OP_IMM, ARM_OP_MEM, ARM_OP_REG
 import match
 import owner_admission_profile as owner
 import stack_index_precondition_profile as sip
@@ -2434,6 +2437,238 @@ class BareThunkTests(unittest.TestCase):
         in_context = outcome(functions, False)
         self.assertEqual(in_context[0], 'refused')
         self.assertEqual(outcome(functions, True), in_context)
+
+
+class DecodeCacheTests(unittest.TestCase):
+    """Checker.decode keeps each decoded instruction under exactly what decoding reads: the address, the bytes
+    there, the engine mode and whether the span came from the boot image or the ROM.  One cache per checker."""
+    IMAGE = 0x03001000
+    # movs r0,#1; b .+4 (to IMAGE+6); movs r1,#2; bx lr
+    IMAGE_CODE = struct.pack('<4H', 0x2001, 0xE000, 0x2102, 0x4770)
+    # push {lr}; b .+4; movs r0,#3; b .+4; pop {r1}; bx r1: the two b's have one encoding, at two addresses
+    FUNCTIONS = {CALLEE: (0xB500, 0xE000, 0x2003, 0xE000, 0xBC02, 0x4708),
+                 OTHER: (0xB100, 0x4770)}               # cbz r0, ... is Thumb-2, not ARMv4T
+
+    def checker(self):
+        checker = watch.Checker(*rom_with(self.FUNCTIONS))
+        checker.image_span = lambda target: (self.IMAGE_CODE, self.IMAGE + len(self.IMAGE_CODE)) \
+            if target == self.IMAGE else None
+        return checker
+
+    @staticmethod
+    def described(item):
+        """Everything of an instruction the walk reads, its detail included, as plain values."""
+        def operand(op):
+            shift = (op.shift.type, op.shift.value, op.subtracted, op.access)
+            if op.type == ARM_OP_REG:
+                return ('reg', op.reg) + shift
+            if op.type == ARM_OP_IMM:
+                return ('imm', op.imm) + shift
+            if op.type == ARM_OP_MEM:
+                return ('mem', op.mem.base, op.mem.index, op.mem.disp, op.mem.scale, op.mem.lshift) + shift
+            return ('other', op.type) + shift
+        return (item.address, item.size, bytes(item.bytes), item.mnemonic, item.op_str, item.id,
+                tuple(sorted(item.groups)), item.cc, item.update_flags, item.writeback,
+                tuple(item.regs_read), tuple(item.regs_write), tuple(operand(op) for op in item.operands))
+
+    def reference(self, data, offset, site):
+        """An independent decode: a second engine of the same kind, no cache."""
+        engine = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        engine.detail = True
+        return self.described(next(engine.disasm(data[offset:offset + 4], site, 1)))
+
+    def counting(self):
+        return patch.object(watch._ENGINE, 'disasm', wraps=watch._ENGINE.disasm)
+
+    def test_a_hit_is_the_fresh_decode_in_both_image_modes(self):
+        rom, _ = rom_with(self.FUNCTIONS)
+        sites = [(CALLEE, CALLEE + 2, rom, CALLEE - BASE + 2),
+                 (self.IMAGE, self.IMAGE + 2, self.IMAGE_CODE, 2)]
+        for function, site, data, offset in sites:
+            with self.subTest(site=f'0x{site:08X}'):
+                checker = self.checker()
+                with self.counting() as spy:
+                    first = checker.decode(function, site)
+                    self.assertEqual(self.described(first), self.reference(data, offset, site))
+                    for walk in (False, True):
+                        checker._image_mode(walk)
+                        again = checker.decode(function, site)
+                        self.assertIs(again, first)
+                        self.assertEqual(self.described(again), self.described(self.checker().decode(function, site)))
+                    checker._image_mode(False)
+                    # the checker's own decodes: one; each fresh checker's: one more
+                    self.assertEqual(spy.call_count, 3)
+
+    def test_a_kept_instruction_is_unchanged_by_the_decodes_after_it(self):
+        # capstone copies each instruction and its detail out of the buffer it decodes into; were it to reuse
+        # that buffer, the kept object would change under later decodes.  One instruction's detail is read
+        # before the decodes in between, the other's only after them; both stay what an independent decode says.
+        rom, _ = rom_with(self.FUNCTIONS)
+        checker = self.checker()
+        early = checker.decode(CALLEE, CALLEE + 2)                  # b .+4
+        before = self.described(early)
+        late = checker.decode(CALLEE, CALLEE + 4)                   # movs r0,#3, its detail not read yet
+        for site in range(CALLEE, CALLEE + 12, 2):
+            checker.decode(CALLEE, site)
+        for site in range(self.IMAGE, self.IMAGE + 8, 2):
+            checker.decode(self.IMAGE, site)
+        self.assertIs(checker.decode(CALLEE, CALLEE + 2), early)
+        self.assertIs(checker.decode(CALLEE, CALLEE + 4), late)
+        self.assertEqual(self.described(early), before)
+        self.assertEqual(self.described(early), self.reference(rom, CALLEE - BASE + 2, CALLEE + 2))
+        self.assertEqual(self.described(late), self.reference(rom, CALLEE - BASE + 4, CALLEE + 4))
+
+    def test_a_bl_pair_with_another_second_halfword_is_decoded_afresh(self):
+        # A BL is two halfwords; with only its second one changed (another target in the same 4 KB), the bytes at
+        # the address differ in their second halfword alone, and the pair decodes afresh to its own target.
+        functions = {CALLEE: (0xB500, OTHER, 0xBC02, 0x4708), OTHER: (0x4770,)}
+        checker = watch.Checker(*rom_with(functions))
+        first = checker.decode(CALLEE, CALLEE + 2)
+        self.assertEqual((first.mnemonic, first.operands[0].imm), ('bl', OTHER))
+        data, end = checker.span(CALLEE)
+        moved = assemble(CALLEE + 2, (OTHER + 0x10,))
+        self.assertEqual(moved[:2], data[2:4])                       # the same first halfword
+        self.assertNotEqual(moved[2:], data[4:6])
+        checker.spans[CALLEE] = (data[:4] + moved[2:] + data[6:], end)
+        with self.counting() as spy:
+            again = checker.decode(CALLEE, CALLEE + 2)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual((again.mnemonic, again.operands[0].imm), ('bl', OTHER + 0x10))
+
+    def test_a_span_that_ends_after_a_bl_prefix_does_not_reuse_the_whole_pair(self):
+        # The same BL pair decoded whole, then a span of the function that ends right after its first halfword
+        # (an index row that cuts the pair): only the prefix is there, and it refuses as undecodable.
+        functions = {CALLEE: (0xB500, OTHER, 0xBC02, 0x4708), OTHER: (0x4770,)}
+        checker = watch.Checker(*rom_with(functions))
+        self.assertEqual(checker.decode(CALLEE, CALLEE + 2).mnemonic, 'bl')
+        data, _ = checker.span(CALLEE)
+        checker.spans[CALLEE] = (data[:4], CALLEE + 4)
+        with self.assertRaisesRegex(watch.WatchRefusal, f'undecodable instruction at 0x{CALLEE + 2:08X}'):
+            checker.decode(CALLEE, CALLEE + 2)
+
+    def test_other_bytes_at_the_same_address_are_decoded_afresh(self):
+        # As after a rollback that drops the span and a span that then holds other bytes.
+        checker = self.checker()
+        first = checker.decode(CALLEE, CALLEE + 4)                  # movs r0,#3
+        other = bytearray(checker.span(CALLEE)[0])
+        other[4:6] = struct.pack('<H', 0x2105)                      # movs r1,#5
+        checker.spans[CALLEE] = (bytes(other), checker.span(CALLEE)[1])
+        with self.counting() as spy:
+            again = checker.decode(CALLEE, CALLEE + 4)
+        self.assertEqual(spy.call_count, 1)
+        self.assertIsNot(again, first)
+        self.assertEqual((again.mnemonic, again.op_str), ('movs', 'r1, #5'))
+
+    def test_the_same_bytes_from_the_other_source_are_decoded_afresh(self):
+        # The ROM's own bytes at CALLEE, then the same bytes there from an image hook: another source.
+        checker = self.checker()
+        data, end = checker.span(CALLEE)
+        first = checker.decode(CALLEE, CALLEE + 4)
+        checker.spans.pop(CALLEE)
+        checker.image_span = lambda target: (bytes(data), end) if target == CALLEE else None
+        with self.counting() as spy:
+            again = checker.decode(CALLEE, CALLEE + 4)
+        self.assertIs(type(checker.span(CALLEE)[0]), watch._ImageBytes)
+        self.assertEqual(spy.call_count, 1)
+        self.assertIsNot(again, first)
+        self.assertEqual(self.described(again), self.described(first))
+
+    def test_another_engine_mode_is_decoded_afresh(self):
+        checker = self.checker()
+        first = checker.decode(CALLEE, CALLEE + 4)
+        with self.counting() as spy:
+            watch._ENGINE.mode = CS_MODE_ARM
+            try:
+                try:
+                    again = checker.decode(CALLEE, CALLEE + 4)
+                except watch.WatchRefusal:
+                    again = None
+            finally:
+                watch._ENGINE.mode = CS_MODE_THUMB
+        self.assertEqual(spy.call_count, 1)
+        self.assertIsNot(again, first)
+
+    def test_the_same_bytes_at_another_address_decode_to_their_own_target(self):
+        checker = self.checker()
+        first, second = checker.decode(CALLEE, CALLEE + 2), checker.decode(CALLEE, CALLEE + 6)
+        self.assertEqual(bytes(first.bytes), bytes(second.bytes))
+        self.assertEqual((first.operands[0].imm, second.operands[0].imm), (CALLEE + 6, CALLEE + 10))
+
+    def test_each_checker_has_its_own_cache(self):
+        one, two = self.checker(), self.checker()
+        self.assertIsNot(one.decoded, two.decoded)
+        with self.counting() as spy:
+            first = one.decode(CALLEE, CALLEE + 4)
+            second = two.decode(CALLEE, CALLEE + 4)
+        self.assertEqual(spy.call_count, 2)
+        self.assertIsNot(first, second)
+        self.assertEqual(len(one.decoded), 1)
+        self.assertEqual(len(two.decoded), 1)
+
+    def test_a_refusal_is_decided_afresh_every_time(self):
+        checker = self.checker()
+        with self.counting() as spy:
+            for _ in range(2):
+                with self.assertRaisesRegex(watch.WatchRefusal, f'0x{OTHER:08X} is not an ARMv4T Thumb instruction'):
+                    checker.decode(OTHER, OTHER)
+        self.assertEqual(spy.call_count, 2)
+        self.assertEqual(checker.decoded, {})
+
+    def test_a_site_outside_the_span_refuses_even_where_its_bytes_were_decoded(self):
+        # A function at THIRD-2 holds the same two bytes as THIRD; decoded there, they are cached under THIRD-2.
+        # Reached from THIRD's own span (an offset of -2, whose slice is THIRD's bytes), the site still refuses.
+        functions = {THIRD - 2: (0x2001,), THIRD: (0x2001,)}
+        checker = watch.Checker(*rom_with(functions))
+        checker.decode(THIRD - 2, THIRD - 2)
+        with self.assertRaisesRegex(watch.WatchRefusal, 'control leaves the indexed span'):
+            checker.decode(THIRD, THIRD - 2)
+
+    # Checks that walk loops, summaries, recursion and rebuilt loads (RolledBack-style shapes).
+    SHAPES = {
+        'failed summary': {CALLEE: (0xB520, 0x2500, OTHER, 0xBD20),
+                           OTHER: (0xB500, 0xB082, 0x4669, 0x1809, 0x700A, 0xB002, 0xBD00)},
+        'two passes': {CALLEE: (0xB520, 0xB082, 0x2304, 0x005B, 0x2100, 0x4668, 0x5446, 0x3101, 0x4299, 0xDBFB,
+                                0xB002, 0xBD20)},
+        'summary': {CALLEE: (0xB520, 0x2500, 0xB082, 0x4668, OTHER, 0xB002, 0xBD20),
+                    OTHER: (0xB500, VIA_R3, 0xBD00)},
+        'rebuilt': {CALLEE: (0xB520, 0xB082, 0x4668, 0x9001, 0x680A, 0x466B, 0x189B, 0x0400, 0x0C00, 0x8018,
+                             0x9801, 0x6800, 0xB002, 0xBD20)},
+        'recursion': {CALLEE: (0xB520, 0x2500, OTHER, 0xBD20),
+                      OTHER: (0xB500, 0x2800, 0xD004, 0x3801, OTHER, VIA_R3, 0xBC01, 0x4700)},
+        'nested recursions': {CALLEE: (0xB520, 0x2500, OTHER, 0xBD20),
+                              OTHER: (0xB500, 0x2800, 0xD004, 0x3801, OTHER, THIRD, 0xBC01, 0x4700),
+                              THIRD: (0xB500, 0x2800, 0xD004, 0x3801, THIRD, VIA_R3, 0xBC01, 0x4700)},
+    }
+
+    def test_a_check_with_the_cache_is_the_check_without_it(self):
+        class Uncached(watch.Checker):
+            def decode(self, function, site):
+                self.decoded.clear()
+                return super().decode(function, site)
+
+        def outcome(checker):
+            try:
+                copies = checker.call(CALLEE, frozenset({5}))
+            except watch.WatchRefusal as refusal:
+                copies = ('refused', str(refusal))
+            return (copies, set(checker.premises), set(checker.mended), dict(checker.recursion),
+                    dict(checker.recursive), dict(checker.frames))
+        decode = watch.Checker.decode
+        totals = {'decodes': 0, 'decoded': 0}
+
+        def counted(checker, function, site):
+            totals['decodes'] += 1
+            return decode(checker, function, site)
+        for name, functions in self.SHAPES.items():
+            with self.subTest(name):
+                rom, entries = rom_with(functions)
+                with self.counting() as spy, patch.object(watch.Checker, 'decode', counted):
+                    got = outcome(watch.Checker(rom, entries))
+                totals['decoded'] += spy.call_count
+                self.assertEqual(got, outcome(Uncached(rom, entries)))
+        # The comparison is not vacuous: the cached checks decoded far fewer times than they asked.
+        self.assertLess(2 * totals['decoded'], totals['decodes'])
+
 
 if __name__ == '__main__':
     unittest.main()
