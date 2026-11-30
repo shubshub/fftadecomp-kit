@@ -4782,6 +4782,12 @@ class BufferCallProof:
                     if self.callee_frames:
                         stack[:0] = [(False, True, False)] * len(registers)
                 elif instruction.mnemonic == "pop":
+                    # A POP reads the words it covers: a released word among them would hand the owner's
+                    # frame address to a register untracked (a re-covered word is otherwise read only by
+                    # an immediate SP load, which forwarded_slot_step refuses).
+                    if any(-4 * depth <= position < -4 * (depth - len(registers))
+                           for position in stale_words(aliases)):
+                        raise ValueError("released forwarded pointer word is popped into a register")
                     for register in registers:
                         aliases.pop(register, None)
                         constants.pop(register, None)
