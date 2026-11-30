@@ -172,6 +172,26 @@ class DefaultForwardingTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "re-covered by a callee with non-immediate SP uses"):
             walk(code)
 
+    def test_a_callee_may_not_pop_a_released_word_it_re_covers(self):
+        # READER inherits the released word at its entry_SP-0x8; sub sp,#4 re-covers it (a plain callee), and
+        # pop {r1} would hand the owner's frame address to r1, which str r0,[r1] then writes through.
+        reader = OTHER + 0x200
+        code = bodies(after=(0xa800, reader))
+        code[reader] = [0xb500, 0xb081, 0xbc02, 0x2000, 0x6008, 0x2100, 0xbc01, 0x4700]
+        with self.assertRaisesRegex(ValueError, "released forwarded pointer word is popped into a register"):
+            walk(code)
+        # pop {r1, r2} from entry_SP-0xC: its second word is the released one.
+        code[reader] = [0xb500, 0xb082, 0xbc06, 0x2100, 0x2200, 0xbc01, 0x4700]
+        with self.assertRaisesRegex(ValueError, "released forwarded pointer word is popped into a register"):
+            walk(code)
+
+    def test_a_pop_beside_a_released_word_is_admitted(self):
+        # sub sp,#8 re-covers entry_SP-0x8 and -0xC; pop {r1} reads only -0xC, then add sp,#4 releases the word again.
+        reader = OTHER + 0x200
+        code = bodies(after=(0xa800, reader))
+        code[reader] = [0xb500, 0xb082, 0xbc02, 0x2100, 0xb001, 0xbc01, 0x4700]
+        self.assertEqual(walk(code).forward_slot_records, {(FWD, STORE, -8, -8)})
+
     def test_a_nested_callee_given_no_pointer_still_inherits_a_word_at_its_sp(self):
         # READER clears r0 and calls NEST with no pointer, but the released word lies at NEST's SP, so NEST is
         # walked with it, not trusted, and its read of the word refuses.
