@@ -3717,7 +3717,7 @@ reached instructions. A second exception is the BIOS scalar control class
 (`bios-scalar-control-words-v1`, `data_buffer_profile.bios_controls`). An
 untyped address-domain word that is a well-formed CpuSet fill control (bit 24
 set and no bit outside the count bits 0-20, bit 24 and bit 26, the bits the
-BIOS wrapper summary admits: in the address domain that is
+BIOS wrapper summary does not call reserved: in the address domain that is
 `0x05000000`-`0x051FFFFF`, inside the hardware window, such as `0x05000080`) is
 that control, a number, when each of its loads, taken on its own, is accepted
 by one of the BIOS scalar control recognisers
