@@ -97,6 +97,41 @@ INNER_ESCAPES = "movs r0, #0\nmov r1, sp\nstr r1, [r4]\nbx lr"
 OUTSIDE = "buffer access is unaligned or outside allocated local words"
 
 
+# An owner-frame address handed down to a walked callee's memory-wrapper call (NESTED_OWNER_POLICY).  The owner
+# passes R0 = 0x06000000 and R1 = &its halfwords at entry-SP -16 (8 allocated bytes, then its saved R4 and LR); its
+# BL is at 0x0800000A and returns to 0x0800000E.  The two callees are 0813C0EC's, from the ROM: 0813EC64 copies 4
+# halfwords INTO the owner's `u16 position[4]` and returns with R1 unwritten (`pop {r0}; bx r0`), the owner writing
+# R1 at 0x0813C9FA; 0813EF38 copies them OUT of it (R0 <- R1) and its `pop {r0}` writes R0.
+def owner_hands(after="movs r1, #0", before="", passes="mov r1, sp", epilogue="pop {r4}\npop {r1}\nbx r1"):
+    return (f"push {{r4, lr}}\nsub sp, #8\n{before}movs r0, #6\nlsls r0, r0, #24\n{passes}\nbl callee\n{after}\n"
+            f"movs r0, #0\nadd sp, #8\n{epilogue}")
+
+
+HANDED_BL = BASE + 0xA
+COPY_IN = "push {lr}\nmovs r2, #4\nbl CpuSet\npop {r0}\nbx r0"
+COPY_OUT = ("push {lr}\nadds r2, r0, #0\nadds r0, r1, #0\nadds r2, #16\nadds r1, r2, #0\nmovs r2, #4\nbl CpuSet\n"
+            "pop {r0}\nbx r0")
+# The callee only hands R0 and R1 on to INNER, and returns.
+PASSES_ON = "push {lr}\nbl inner\npop {r0}\nbx r0"
+OWNER_READ = ("buffer callee 0x0814186C: R1 carried an owner-frame pointer into BIOS CpuSet and is not written before "
+              "any read, call or return on every path from 0x0800000E in the owner 0x08000000")
+
+
+def callee_read(start, function="0x08000100"):
+    return (r"buffer callee 0x0814186C: R1 carried an owner-frame pointer into BIOS CpuSet and is not written "
+            rf"before any read or call on every path from 0x{start:08X} in {function}")
+
+
+def thumb_cfg(data, address):
+    """(bytes, instructions, edges, returns) of straight-line Thumb ``data``: every `bx` is a return."""
+    decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+    decoder.detail = True
+    instructions = {item.address: item for item in decoder.disasm(data, address)}
+    edges = {where: () if item.mnemonic == "bx" else (where + item.size,) for where, item in instructions.items()}
+    return data, instructions, edges, frozenset(where for where, item in instructions.items()
+                                                 if item.mnemonic == "bx")
+
+
 class BiosWrapperSummaryTests(unittest.TestCase):
     def setUp(self):
         scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
@@ -375,12 +410,19 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         (site,) = self.memory(proof)
         self.assertEqual((site["nested"]["callee"], site["nested"]["depth"], site["source"]), (INNER, 2, [-16, 2]))
 
-    def test_an_owner_address_handed_down_keeps_the_refusal(self):
-        # The callee passes the owner's own address on as the CpuSet source: not the callee's own call.
+    def test_an_owner_address_handed_down_is_not_the_callees_own_call(self):
+        # The callee passes the owner's own address on as the CpuSet source: not the callee's own call, but
+        # one with an owner-frame address (NESTED_OWNER_POLICY); with that policy off it keeps the refusal.
         callee = ("push {r4, lr}\nmovs r1, #6\nlsls r1, r1, #24\nmovs r2, #1\nlsls r2, r2, #24\nadds r2, #2\n"
                   "bl CpuSet\nmovs r0, #0\npop {r4}\npop {r1}\nbx r1")
-        self.refused(r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is "
-                     r"summarised only at the owner's own call", OWNER_PASSES_LOCAL, callee, stack_arguments=True)
+        proof = self.walk(OWNER_PASSES_LOCAL, callee, stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["source"], site["destination"], site["killed"], site["nested"]["frame"],
+                          site["nested"]["walks"]), ([-16, 2], None, [0], "owner", [[0, [[CALLEE, site["site"] + 4]]]]))
+        with patch.object(bios.NESTED_OWNER_POLICY, "enabled", False):
+            self.refused(r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is "
+                         r"summarised only at the owner's own call", OWNER_PASSES_LOCAL, callee,
+                         stack_arguments=True)
 
     def test_an_owner_address_inside_an_inner_walk_keeps_the_refusal(self):
         # The callee hands its OWN local to the inner function, whose CpuSet then receives an address of a
@@ -493,8 +535,8 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         self.build(OWNER_PASSES_LOCAL, own_fill())
         proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
                                       bios_wrappers=True)
-        with self.assertRaisesRegex(ValueError, "snapshot of all four"):
-            proof.bios_summaries.restore(proof.bios_summaries.copy()[:3])
+        with self.assertRaisesRegex(ValueError, "snapshot of all five"):
+            proof.bios_summaries.restore(proof.bios_summaries.copy()[:4])
         calls = []
         original = match.BufferCallProof._check_arguments
 
@@ -625,6 +667,336 @@ class BiosWrapperSummaryTests(unittest.TestCase):
                 self.assertNotEqual(edited, lines)
                 self.assertFalse(self.accepted(self.report(proof, lines=edited), stack_arguments=True))
         with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.assertFalse(self.accepted(self.report(proof), stack_arguments=True))
+
+    # An owner-frame address handed down to a walked callee's memory-wrapper call (NESTED_OWNER_POLICY) --------
+
+    def owner_line(self, site, nested, walks):
+        entered = " then ".join(f"0x{call:08X} to 0x{function:08X}" for function, call in nested["chain"])
+        return (f"* buffer BIOS nested call: CpuSet at 0x{site:08X} in walked callee 0x{nested['callee']:08X} "
+                f"(span end 0x{nested['end']:08X}, walk depth {nested['depth']}) receives addresses of the frame of "
+                f"the owner 0x{BASE:08X} (offsets from its entry SP), handed down by the BLs {entered}: the control "
+                "word is proved over that callee's complete CFG and the spans in the owner's allocated local words "
+                f"by the owner rule's proofs, and {walks}, each return of a callee going on after the BL that "
+                "entered it")
+
+    def test_an_owner_frame_destination_is_proved_through_the_callee_return(self):
+        # 0813EC64: R1 is still the owner's address when the callee returns; the owner writes it at once.
+        proof = self.walk(owner_hands(), COPY_IN, stack_arguments=True)
+        (site,) = self.memory(proof)
+        end = CALLEE + len(self.callee_bytes())
+        self.assertEqual((site["routine"], site["site"], site["source"], site["destination"], site["unit"],
+                          site["count"], site["killed"]), ("CpuSet", CALLEE + 4, None, [-16, 8], 2, 4, [1]))
+        self.assertEqual(site["control"], [4, 0xFFFFFFFF ^ 4])
+        self.assertEqual(site["nested"], dict(frame="owner", callee=CALLEE, end=end, depth=1,
+                                              chain=[[CALLEE, HANDED_BL]], owner=BASE,
+                                              walks=[[1, [[CALLEE, CALLEE + 8], [BASE, HANDED_BL + 4]]]]))
+        self.assertNotIn("call_kills", site)
+        summaries = proof.bios_summaries
+        self.assertFalse(summaries.pending or summaries.nested_pending or summaries.owner_pending or summaries.chain)
+        summary, gbatek, outputs, trusted, manifest, nested = proof.bios_summary_lines()
+        self.assertEqual([gbatek, outputs, trusted], PREMISE_LINES)
+        self.assertEqual(json.loads(manifest.split("`")[1])["memory_sites"], [site])
+        self.assertEqual(nested, self.owner_line(
+            CALLEE + 4, site["nested"], "r1 is written before any read or call on every path from 0x08000108 in "
+            "0x08000100 up to its returns, then from 0x0800000E in 0x08000000 with no return first"))
+
+    def test_an_owner_frame_source_killed_in_the_callee_needs_no_owner_walk(self):
+        # 0813EF38: the callee's `pop {r0}` writes R0 before its return.
+        proof = self.walk(owner_hands(), COPY_OUT, stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["site"], site["source"], site["destination"], site["count"], site["killed"]),
+                         (CALLEE + 12, [-16, 8], None, 4, [0]))
+        self.assertEqual((site["nested"]["owner"], site["nested"]["walks"]), (BASE, [[0, [[CALLEE, CALLEE + 16]]]]))
+        self.assertEqual(proof.bios_summary_lines()[-1], self.owner_line(
+            CALLEE + 12, site["nested"], "r0 is written before any read or call on every path from 0x08000110 in "
+            "0x08000100 with no return first"))
+
+    def test_a_two_deep_chain_walks_every_return_up_to_the_owner(self):
+        proof = self.walk(owner_hands(), PASSES_ON, inner=COPY_IN, stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["site"], site["destination"], site["nested"]["callee"], site["nested"]["depth"],
+                          site["nested"]["chain"]), (INNER + 4, [-16, 8], INNER, 2,
+                                                     [[CALLEE, HANDED_BL], [INNER, CALLEE + 2]]))
+        self.assertEqual(site["nested"]["walks"], [[1, [[INNER, INNER + 8], [CALLEE, CALLEE + 6],
+                                                        [BASE, HANDED_BL + 4]]]])
+        self.assertTrue(proof.bios_summary_lines()[-1].endswith(
+            "handed down by the BLs 0x0800000A to 0x08000100 then 0x08000102 to 0x08000200: the control word is "
+            "proved over that callee's complete CFG and the spans in the owner's allocated local words by the owner "
+            "rule's proofs, and r1 is written before any read or call on every path from 0x08000208 in 0x08000200 "
+            "up to its returns, then from 0x08000106 in 0x08000100 up to its returns, then from 0x0800000E in "
+            "0x08000000 with no return first, each return of a callee going on after the BL that entered it"))
+        # The middle callee writes R1 itself: the walk stops there.
+        proof = self.walk(owner_hands(), "push {lr}\nbl inner\nmovs r1, #0\npop {r0}\nbx r0", inner=COPY_IN,
+                          stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["walks"], [[1, [[INNER, INNER + 8], [CALLEE, CALLEE + 6]]]])
+        # ... or reads it: refused there.
+        self.refused(r"buffer callee 0x08000100: buffer callee 0x08000200: " + callee_read(CALLEE + 6),
+                     owner_hands(), "push {lr}\nbl inner\nadds r3, r1, #0\npop {r0}\nbx r0", inner=COPY_IN,
+                     stack_arguments=True)
+
+    def test_the_owner_must_write_the_carried_register_first(self):
+        for name, options in (
+                ("pointer read", dict(after="ldrh r2, [r1]\nmovs r1, #0")),
+                ("scalar read", dict(after="adds r2, r1, #0\nmovs r1, #0")),
+                ("conditional write", dict(after="cmp r0, #0\nbeq 1f\nmovs r1, #0\n1:\nadds r2, r1, #0")),
+                ("return first", dict(after="", epilogue="pop {r4}\npop {r0}\nbx r0"))):
+            with self.subTest(name=name):
+                self.refused(OWNER_READ, owner_hands(**options), COPY_IN, stack_arguments=True)
+        # A return with R1 dead (the owner's `pop {r1}` before `bx r1`) is a write.
+        proof = self.walk(owner_hands(after=""), COPY_IN, stack_arguments=True)
+        self.assertEqual(self.memory(proof)[0]["nested"]["walks"][0][1][-1], [BASE, HANDED_BL + 4])
+
+    def test_a_call_kills_the_carried_register_only_if_its_callee_writes_it(self):
+        self.refused(OWNER_READ, owner_hands(after="bl inner\nmovs r1, #0"), COPY_IN, inner="bx lr",
+                     stack_arguments=True)
+        proof = self.walk(owner_hands(after="bl inner"), COPY_IN, inner="movs r1, #0\nbx lr", stack_arguments=True)
+        (site,) = self.memory(proof)
+        (kill,) = site["call_kills"]
+        self.assertEqual((kill["site"], kill["callee"], kill["register"], kill["kills"]),
+                         (HANDED_BL + 4, INNER, 1, [[INNER, 1]]))
+        # In the callee too.
+        callee = "push {lr}\nmovs r2, #4\nbl CpuSet\nbl inner\npop {r0}\nbx r0"
+        self.refused(r"buffer callee 0x08000100: " + callee_read(CALLEE + 8), owner_hands(), callee, inner="bx lr",
+                     stack_arguments=True)
+        proof = self.walk(owner_hands(), callee, inner="movs r1, #0\nbx lr", stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["call_kills"][0]["site"], site["nested"]["walks"]),
+                         (CALLEE + 8, [[1, [[CALLEE, CALLEE + 8]]]]))
+        # A call that kills it on one path while another returns first: the callee proof needs its returns, and
+        # the call is named once, by that proof (the first try, without the returns, failed).
+        callee = "push {lr}\nmovs r2, #4\nbl CpuSet\ncmp r0, #0\nbeq 1f\nbl inner\n1:\npop {r0}\nbx r0"
+        proof = self.walk(owner_hands(), callee, inner="movs r1, #0\nbx lr", stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual(([kill["site"] for kill in site["call_kills"]], site["nested"]["walks"]),
+                         ([CALLEE + 12], [[1, [[CALLEE, CALLEE + 8], [BASE, HANDED_BL + 4]]]]))
+
+    def test_the_callee_must_not_read_the_carried_register(self):
+        for name, after in (("read", "adds r3, r1, #0"), ("store through it", "strh r2, [r1]"),
+                            ("a jump on one path", "cmp r0, #0\nbeq 1f\nadds r3, r1, #0\n1:")):
+            with self.subTest(name=name):
+                callee = f"push {{lr}}\nmovs r2, #4\nbl CpuSet\n{after}\npop {{r0}}\nbx r0"
+                self.refused(r"buffer callee 0x08000100: " + callee_read(CALLEE + 8), owner_hands(), callee,
+                             stack_arguments=True)
+
+    def test_owner_frame_spans_keep_every_owner_obligation(self):
+        prefix = r"buffer callee 0x08000100: buffer callee 0x0814186C: "
+        for name, caller, callee, pattern in (
+                ("past the owner's frame", owner_hands(), COPY_IN.replace("#4", "#8"), OUTSIDE),
+                ("over a pointer-bearing word", owner_hands(before="add r3, sp, #4\nstr r3, [sp]\nmovs r3, #0\n"),
+                 COPY_IN, "BIOS destination span overlaps a pointer-bearing local word"),
+                ("source over a pointer-bearing word",
+                 owner_hands(before="add r3, sp, #4\nstr r3, [sp]\nmovs r3, #0\n"), COPY_OUT,
+                 "BIOS source span overlaps a pointer-bearing local word"),
+                ("over a return-carrying word", owner_hands(before="mov r3, lr\nstr r3, [sp]\nmovs r3, #0\n"),
+                 COPY_IN, "BIOS destination span overlaps a return-carrying local word"),
+                ("source and destination overlap", owner_hands(passes="mov r0, sp\nmov r1, sp\nadds r1, #2"),
+                 "push {lr}\nmovs r2, #2\nbl CpuSet\nmovs r1, #0\npop {r0}\nbx r0",
+                 "BIOS local source and destination overlap"),
+                ("control unknown on one path", owner_hands(),
+                 "push {lr}\nmovs r2, #4\ncmp r0, #0\nbeq 1f\nadds r2, r4, #0\n1:\nbl CpuSet\npop {r0}\nbx r0",
+                 "BIOS copy source or local destination requires the whole control word on every path"),
+                ("local in R2", owner_hands(passes="mov r1, sp\nmov r2, sp"), "push {lr}\nbl CpuSet\npop {r0}\nbx r0",
+                 "BIOS memory wrapper refuses a local pointer outside R0, R1 and the non-argument R3 and R12")):
+            with self.subTest(name=name):
+                self.refused(prefix + pattern, caller, callee, stack_arguments=True)
+
+    def test_the_rule_applies_only_where_its_identity_holds(self):
+        old = (r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is summarised only at the "
+               r"owner's own call")
+        with patch.object(bios.NESTED_OWNER_POLICY, "enabled", False):
+            self.refused(old, owner_hands(), COPY_IN, stack_arguments=True)
+        # A callee walked without the stack-argument proof has no verified CFG.
+        self.refused(old, owner_hands(), COPY_IN)
+        # NESTED_OWN_POLICY off does not hand a callee's own call to this rule: its own frame walk is running.
+        with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.refused(old, OWNER_PASSES_LOCAL, own_fill(), stack_arguments=True)
+
+    def test_the_owner_chain_and_its_refusals(self):
+        self.build(owner_hands(), COPY_IN)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        summaries = proof.bios_summaries
+        cfg = thumb_cfg(self.callee_bytes(), CALLEE)
+        summaries.enter(proof, CALLEE, HANDED_BL)
+        self.assertEqual(summaries.chain, [[CALLEE, HANDED_BL, 0, None]])
+        self.assertIsNone(summaries.owner_chain(proof, 1))        # walked without its verified CFG
+        summaries.chain[0][3] = cfg
+        self.assertEqual(summaries.owner_chain(proof, 1), [(CALLEE, HANDED_BL, 0, cfg)])
+        for name, change, pattern in (
+                ("depth", lambda: None, 2), ("site", lambda: summaries.chain[0].__setitem__(1, None), 1),
+                ("level", lambda: summaries.chain[0].__setitem__(2, 1), 1)):
+            with self.subTest(name=name):
+                saved = list(summaries.chain[0])
+                change()
+                with self.assertRaisesRegex(ValueError, "BIOS owner-frame call chain is not the exact walk from the "
+                                                        "owner"):
+                    summaries.owner_chain(proof, pattern)
+                summaries.chain[0] = saved
+        proof.inspected_frames = [(INNER, INNER + 4)]
+        self.assertIsNone(summaries.owner_chain(proof, 1))
+        proof.inspected_frames = []
+        with patch.object(bios.NESTED_OWNER_POLICY, "enabled", False):
+            self.assertIsNone(summaries.owner_chain(proof, 1))
+        summaries.owner = (b"", BASE, {}, {})
+        self.assertIsNone(summaries.owner_chain(proof, 1))
+        summaries.owner = None
+        summaries.leave(INNER)                                    # not the innermost walk: nothing leaves
+        self.assertEqual(len(summaries.chain), 1)
+        summaries.leave(CALLEE)
+        self.assertEqual(summaries.chain, [])
+
+    def test_a_cfg_joins_only_its_own_walk(self):
+        self.build(owner_hands(), COPY_IN)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        summaries = proof.bios_summaries
+        data, instructions, edges, returns = thumb_cfg(self.callee_bytes(), CALLEE)
+        listed = [instructions[where] for where in sorted(instructions)]
+        # A CFG kept from an earlier walk is dropped when the next walk of that callee starts.
+        summaries.finish_nested(data, CALLEE, instructions, edges, returns=returns)
+        summaries.enter(proof, CALLEE, HANDED_BL)
+        summaries.inspected(CALLEE, data, listed)
+        self.assertIsNone(summaries.chain[-1][3])
+        for name, kept, given, items in (("other bytes", data[:-2] + b"\x00\x00", data, listed),
+                                         ("other instructions", data, data, listed[:-1])):
+            with self.subTest(name=name):
+                summaries.finish_nested(kept, CALLEE, instructions, edges, returns=returns)
+                summaries.inspected(CALLEE, given, items)
+                self.assertIsNone(summaries.chain[-1][3])
+                self.assertNotIn(CALLEE, summaries.cfgs)
+        # Another callee's walk ending does not bind to this walk's entry.
+        summaries.finish_nested(data, INNER, instructions, edges, returns=returns)
+        summaries.inspected(INNER, data, listed)
+        self.assertIsNone(summaries.chain[-1][3])
+        summaries.finish_nested(data, CALLEE, instructions, edges, returns=returns)
+        summaries.inspected(CALLEE, data, listed)
+        self.assertEqual(summaries.chain[-1][3], (data, instructions, edges, returns))
+        self.assertNotIn(CALLEE, summaries.cfgs)
+        # A bound entry keeps its CFG.
+        summaries.finish_nested(data, CALLEE, instructions, {}, returns=returns)
+        summaries.inspected(CALLEE, data, listed)
+        self.assertIs(summaries.chain[-1][3][2], edges)
+        # Without its proved returns a walk keeps no CFG.
+        summaries.finish_nested(data, CALLEE, instructions, edges)
+        self.assertNotIn(CALLEE, summaries.cfgs)
+
+    def test_a_chain_link_must_enter_at_a_bl_of_its_caller(self):
+        self.build(owner_hands(), PASSES_ON, inner=COPY_IN)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        rows = {int(row["rom"], 16): int(row["end"], 16) for row in json.loads(self.mapping)}
+        outer = thumb_cfg(self.callee_bytes(), CALLEE)
+        inner = thumb_cfg(self.rom[INNER - BASE:rows[INNER] - BASE], INNER)
+        stack = ((False, False, True),) * 2 + ((False, True, False), (True, True, False))
+        key = (INNER + 4, 0x0814186C, None, -16, stack, (), ())
+        proof.bios_summaries._owner_call(key, [(CALLEE, HANDED_BL, 0, outer), (INNER, CALLEE + 2, 0, inner)])
+        ((record, links, walks, _),) = proof.bios_summaries.owner_pending.values()
+        self.assertEqual((links, walks), ([[1, HANDED_BL + 4]], [[1, INNER, INNER + 8], [1, CALLEE, CALLEE + 6]]))
+        # Entered at the callee's `pop {r0}`, not at its BL.
+        with self.assertRaisesRegex(ValueError, "BIOS owner-frame call chain enters a callee at no BL of its caller"):
+            proof.bios_summaries._owner_call(key, [(CALLEE, HANDED_BL, 0, outer), (INNER, CALLEE + 6, 0, inner)])
+
+    def test_the_owner_link_and_its_refusals(self):
+        proof = self.walk(owner_hands(), COPY_IN, stack_arguments=True)
+        summaries = proof.bios_summaries
+        (record,) = summaries.memory.values()
+        pending = (dict(record, nested={key: value for key, value in record["nested"].items()
+                                        if key in ("frame", "callee", "end", "depth", "chain")}),
+                   [[1, HANDED_BL + 4]], [[1, CALLEE, CALLEE + 8]], [])
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        instructions = {item.address: item for item in decoder.disasm(self.body, BASE)}
+        summaries.memory.clear()
+        summaries.owner_pending["key"] = pending
+        self.assertTrue(summaries.observed())
+        for method in ("fingerprint", "bios_summary_lines"):
+            with self.subTest(method=method), self.assertRaisesRegex(ValueError, "with an owner-frame address was "
+                                                                                 "not discharged in the owner"):
+                getattr(proof, method)()
+        # Another owner's walk leaves it pending; a nested callee's walk does not discharge it.
+        summaries.finish(self.body, BASE, {where: item for where, item in instructions.items()
+                                           if where != HANDED_BL}, {})
+        summaries.finish_nested(self.body, BASE, instructions, {})
+        self.assertIn("key", summaries.owner_pending)
+        summaries.finish(self.body, BASE, instructions, {})
+        self.assertEqual(list(summaries.memory.values()), [record])
+        self.assertFalse(summaries.owner_pending)
+        # The chain must enter at a BL of the owner.
+        summaries.memory.clear()
+        moved = dict(pending[0], nested=dict(pending[0]["nested"], chain=[[CALLEE, HANDED_BL - 2]]))
+        summaries.owner_pending["key"] = (moved, *pending[1:])
+        with self.assertRaisesRegex(ValueError, "buffer callee 0x0814186C: BIOS owner-frame call chain does not "
+                                                "enter at a BL of the owner"):
+            summaries.finish(self.body, BASE, instructions, {})
+        self.assertFalse(summaries.memory)
+        # Nor are the summaries bound to a restoring owner while one is pending.
+        self.assertTrue(summaries.owner_pending)
+        with self.assertRaisesRegex(ValueError, "bind one complete owner CFG before any call"):
+            summaries.bind_owner(self.body, BASE, {BASE: None}, {BASE: ()})
+        summaries.owner_pending.clear()
+        summaries.bind_owner(self.body, BASE, {BASE: None}, {BASE: ()})
+        self.assertEqual(summaries.owner, (self.body, BASE, {BASE: None}, {BASE: ()}))
+
+    def test_an_aborted_pass_drops_its_owner_frame_records(self):
+        self.build(owner_hands(), COPY_IN)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        calls = []
+        original = match.BufferCallProof._check_arguments
+
+        def aborted(self, address, *args, replay, **context):
+            calls.append((address, replay))
+            if address == CALLEE and not replay:
+                self.bios_summaries.owner_pending["stale"] = ({}, [], [], [])
+                raise match._LoopReplayRequired()
+            return original(self, address, *args, replay=replay, **context)
+        with patch.object(match.BufferCallProof, "_check_arguments", aborted):
+            match.verify_leaf_instructions(self.body, BASE, True, buffer_proof=proof, call_resolver=proof.target,
+                                           incoming_narrow_reads=True)
+        self.assertEqual(calls, [(CALLEE, False), (CALLEE, True)])
+        self.assertNotIn("stale", proof.bios_summaries.owner_pending)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["chain"], [[CALLEE, HANDED_BL]])
+        self.assertEqual(proof.bios_summaries.chain, [])
+
+    def test_a_pending_owner_frame_call_survives_a_dead_register_restore(self):
+        # After the copy, the owner hands its own address to INNER, whose refused inspection the dead-register
+        # rule replaces, restoring the ledgers to the snapshot at that call: the pending copy is still in it.
+        after = "movs r1, #0\nmov r0, sp\nbl inner"
+        self.build(owner_hands(after=after), COPY_IN, inner=INNER_ESCAPES)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True, dead_registers=True)
+        match.verify_leaf_instructions(self.body, BASE, True, buffer_proof=proof, call_resolver=proof.target,
+                                       incoming_narrow_reads=True)
+        self.assertTrue(proof.dead_registers.calls)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["walks"], [[1, [[CALLEE, CALLEE + 8], [BASE, HANDED_BL + 4]]]])
+        # The owner then reads R1 instead: still refused after the restore.
+        self.build(owner_hands(after="adds r2, r1, #0\nmov r0, sp\nbl inner"), COPY_IN, inner=INNER_ESCAPES)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True, dead_registers=True)
+        with self.assertRaisesRegex(ValueError, OWNER_READ):
+            match.verify_leaf_instructions(self.body, BASE, True, buffer_proof=proof, call_resolver=proof.target,
+                                           incoming_narrow_reads=True)
+
+    def test_report_replay_binds_the_owner_frame_call(self):
+        proof = self.walk(owner_hands(), COPY_IN, stack_arguments=True)
+        lines = proof.bios_summary_lines()
+        nested = lines[-1]
+        self.assertTrue(self.accepted(self.report(proof), stack_arguments=True))
+        for name, edited in (("no nested line", lines[:-1]),
+                             ("nested line twice", lines + [nested]),
+                             ("owner edited", lines[:-1] + [nested.replace("owner 0x08000000", "owner 0x08000100")]),
+                             ("walk edited", lines[:-1] + [nested.replace("from 0x0800000E", "from 0x08000010")]),
+                             ("chain edited", lines[:-1] + [nested.replace("BLs 0x0800000A", "BLs 0x0800000C")]),
+                             ("record edited", lines[:4] + [lines[4].replace('"frame":"owner"', '"frame":"own"')]
+                              + lines[5:])):
+            with self.subTest(edit=name):
+                self.assertNotEqual(edited, lines)
+                self.assertFalse(self.accepted(self.report(proof, lines=edited), stack_arguments=True))
+        with patch.object(bios.NESTED_OWNER_POLICY, "enabled", False):
             self.assertFalse(self.accepted(self.report(proof), stack_arguments=True))
 
     def test_unproved_or_invalid_controls_refuse(self):
@@ -1225,7 +1597,7 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         tree = ast.parse((ROOT / "tools" / "bios_wrapper_summary_profile.py").read_text())
         written = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
                    and isinstance(node.value, str) and node.value.startswith("* ")]
-        self.assertEqual(len(written), 6)
+        self.assertEqual(len(written), 7)
         for line in written:
             with self.subTest(line=line):
                 self.assertTrue(line.startswith(evidence.BUFFER_LINES))
@@ -1238,8 +1610,9 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         kinds = sorted(node.value.split(":")[0] for node in ast.walk(tree) if isinstance(node, ast.Constant)
                        and isinstance(node.value, str) and node.value.startswith("* "))
         self.assertEqual(kinds, ["* buffer BIOS call kill", "* buffer BIOS manifest",
-                                 "* buffer BIOS nested call", "* buffer BIOS non-argument register",
-                                 "* buffer BIOS premise", "* buffer BIOS summaries"])
+                                 "* buffer BIOS nested call", "* buffer BIOS nested call",
+                                 "* buffer BIOS non-argument register", "* buffer BIOS premise",
+                                 "* buffer BIOS summaries"])
         admission = (ROOT / "tools" / "owner_admission_profile.py").read_text()
         for kind in kinds:
             with self.subTest(kind=kind):
@@ -1675,6 +2048,84 @@ class NestedOwnNativeTests(unittest.TestCase):
         self.assertIsNone(report)
         self.assertIn("buffer callee 0x08000400: buffer callee 0x0814186C: BIOS memory wrapper is summarised only "
                       "at the owner's own call", output)
+
+
+# ---- an owner-frame address handed down to a callee's CpuSet call through match.py (NESTED_OWNER_POLICY) ------
+# The owner hands its `u16 position[4]` to func_08000400, which copies 4 halfwords from 0x06000000 into it and
+# returns with R1 unwritten (0813EC64's bytes, with 0813C0EC as the owner in the ROM).
+OWNER_C = """typedef unsigned short u16;
+extern void func_08000400(const void *source, u16 *position);
+u16 func_08000200(void)
+{
+    u16 position[4];
+
+    func_08000400((const void *)0x06000000, position);
+    return position[0] + position[3];
+}
+"""
+OWNER_CALLEE = ".set CpuSet, 0x0814186C\npush {lr}\nmovs r2, #4\nbl CpuSet\npop {r0}\nbx r0"
+
+
+@unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
+class NestedOwnerNativeTests(unittest.TestCase):
+    setUp = BiosWrapperNativeTests.setUp
+    build = BiosWrapperNativeTests.build
+    run_match = BiosWrapperNativeTests.run_match
+    replays = BiosWrapperNativeTests.replays
+
+    def run_policy_off(self):
+        """match.py on the owner with NESTED_OWNER_POLICY disabled (the matcher before the rule)."""
+        environment = dict(os.environ, FFTA_ROM=str(self.root / "baserom.bin"), PYTHONDONTWRITEBYTECODE="1")
+        command = [sys.executable, "-c",
+                   "import runpy, sys; sys.path.insert(0, sys.argv[1]); import bios_wrapper_summary_profile as b; "
+                   "b.NESTED_OWNER_POLICY.enabled = False; "
+                   "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+                   str(ROOT / "tools"), str(ROOT / "tools/match.py"), "--root", str(self.root), "0x08000200"]
+        result = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=600)
+        report = self.root / "docs/match/08000200.md"
+        return result.returncode, result.stdout + result.stderr, report.read_text() if report.exists() else None
+
+    def test_an_owner_frame_copy_is_issued_and_replayed_with_its_line(self):
+        self.build(OWNER_C, OWNER_CALLEE)
+        code, output, report = self.run_match()
+        self.assertEqual(code, 0, output)
+        lines = report.splitlines()
+        self.assertIn(f"* verification: `{evidence.STACK_BUFFER_SCHEMA}`", lines)
+        (manifest,) = [line for line in lines if line.startswith("* buffer BIOS manifest: ")]
+        (site,) = json.loads(manifest.split("`")[1])["memory_sites"]
+        self.assertEqual((site["routine"], site["site"], site["source"], site["destination"][1], site["killed"]),
+                         ("CpuSet", 0x08000404, None, 8, [1]))
+        nested = site["nested"]
+        self.assertEqual((nested["frame"], nested["callee"], nested["depth"], nested["owner"]),
+                         ("owner", 0x08000400, 1, NATIVE))
+        ((entered_by, entered_at),) = nested["chain"]
+        self.assertEqual(entered_by, 0x08000400)
+        ((register, walks),) = nested["walks"]
+        self.assertEqual((register, walks[0], walks[-1][0]), (1, [0x08000400, 0x08000408], NATIVE))
+        self.assertEqual(walks[-1][1], entered_at + 4)
+        (line,) = [line for line in lines if line.startswith("* buffer BIOS nested call: ")]
+        self.assertEqual(lines[lines.index(manifest) + 1], line)
+        self.assertTrue(line.startswith("* buffer BIOS nested call: CpuSet at 0x08000404 in walked callee "
+                                        "0x08000400 "), line)
+        self.assertTrue(self.replays(report))
+        for name, edited in (("no nested line", report.replace(line + "\n", "")),
+                             ("nested line twice", report.replace(line, line + "\n" + line)),
+                             ("walk edited", report.replace(line, line.replace("from 0x08000408", "from 0x0800040A"))),
+                             ("record edited", report.replace(manifest, manifest.replace('"depth":1', '"depth":2')))):
+            with self.subTest(edit=name):
+                self.assertNotEqual(edited, report)
+                self.assertFalse(self.replays(edited))
+        with patch.object(bios.NESTED_OWNER_POLICY, "enabled", False):
+            self.assertFalse(self.replays(report))
+
+    def test_with_the_policy_off_the_owner_is_refused_at_issue(self):
+        self.build(OWNER_C, OWNER_CALLEE)
+        code, output, report = self.run_policy_off()
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn("buffer callee 0x08000400: buffer callee 0x0814186C: BIOS memory wrapper is summarised only "
+                      "at the owner's own call", output)
+
 
 if __name__ == "__main__":
     unittest.main()

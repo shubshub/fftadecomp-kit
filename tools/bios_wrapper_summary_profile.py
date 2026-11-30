@@ -22,9 +22,9 @@ walk depth: no tracked local pointer in R0-R3, R12 or LR.  Pointer-bearing
 frame words are validated and left as they are.  No alias is returned.
 
 Memory wrappers (CpuSet, CpuFastSet, BgAffineSet), at the owner's own call
-(walk depth 0) or at a walked callee's own call with its own locals (below; an
-owner-frame address handed down to a callee's wrapper call still refuses), with
-local pointers only in R0 (source) and R1
+(walk depth 0), at a walked callee's own call with its own locals, or at a walked
+callee's call with an address of the owner's frame handed down to it (both
+below), with local pointers only in R0 (source) and R1
 (destination), or in R3 or R12, which no memory routine takes as an argument
 (GBATEK: R0-R2 only; a stale address left by an earlier call, as 0801DD00
 leaves one in R3 for 080E0824's CpuSet).  The call is recorded with the walk's
@@ -86,9 +86,9 @@ owner's own call, with the callee as the owner of its own frame:
   top of the proof's `inspected_frames`, pushed by `BufferCallProof.inspect`
   around that walk only).  The walk of a callee that tracks the owner's frame
   (`_check_arguments`) runs after that callee's inspection has ended, so a wrapper
-  reached there, which may receive an OWNER-frame address, never qualifies and
-  keeps the refusal below; so does any call while no frame walk is running, and
-  every call when the summaries are bound to a restoring owner (`bind_owner`);
+  reached there, which may receive an OWNER-frame address, never qualifies (the
+  next rule takes it); nor does any call while no frame walk is running, nor any
+  call when the summaries are bound to a restoring owner (`bind_owner`);
 * the call is recorded as pending, tagged with the callee, and discharged when that
   callee's own walk ends (`finish_nested`, called by `verify_leaf_instructions`
   for every walk under an active proof): R2 from `prove_bits` over the callee's
@@ -107,7 +107,46 @@ manifest, since the contract says "memory wrappers only at the owner's own
 calls".  No other premise is involved: the routine sees the callee's frame as an
 owner's call sees the owner's.  A manifest without such a record has no such key
 and no such line, so every other report is unchanged.  With the policy disabled
-every memory wrapper at walk depth 1 or more refuses as before.
+every memory wrapper at walk depth 1 or more refuses as before, except the calls
+of the next rule.
+
+An owner-frame address handed down to a walked callee's memory-wrapper call
+(`NESTED_OWNER_POLICY`; 0813C0EC hands its `u16 position[4]` to 0813EC64, which
+copies into it, and to 0813EF38, which copies out of it).  The call is reached in
+the walk that follows the owner's addresses through a callee (`_check_arguments`),
+at walk depth 1 or more, with the owner as the owner of the frame:
+
+* identity: no own-frame walk is running, so every address is in the depth-0
+  owner's frame, the frame the walk carries; the summaries are not bound to a
+  restoring owner; and every callee on the walk's call chain has its verified
+  CFG.  `_check_arguments` keeps the chain (`enter`/`leave`, a [callee, BL site,
+  running own-frame walks, CFG] entry per walk), and `verify_leaf_instructions`
+  hands each callee's CFG and proved returns over when the callee's own frame
+  walk ends (`finish_nested(returns=...)`), which the walk that started it takes
+  (`inspected`; a CFG of any other walk is dropped).  A chain whose length is not
+  the walk depth, or with an entry without an exact BL site or started inside an
+  own-frame walk, refuses; a chain with an entry without a verified CFG keeps the
+  refusal below;
+* R2 from `prove_bits` over the innermost callee's CFG (unknown entry state), the
+  site its direct BL of the wrapper there, and the spans in the owner's frame
+  words the walk carries (`memory_spans`, the owner rule's checks);
+* each carried register is written before any read or call on every path from
+  the call (`match.stack_alias_overwritten_before_use`, call-kill policy above).
+  Where the callee returns first, its returns (those its own frame walk proved
+  return to the entry LR) count as the write only once the same proof holds
+  from the instruction after the BL that entered it, in its caller, and so on up
+  the chain, each link entered at a BL of its caller; in the owner the proof must
+  end before any return.  No register is dropped as an unknown scalar: a read
+  anywhere on the way refuses.  The callees' part is proved at the call
+  (`_owner_call`), the owner's when the owner's walk ends (`finish_owner`, from
+  `finish`), after checking that the chain enters at a BL of the owner's CFG;
+  until then the call is pending in `owner_pending`, a ledger the proof
+  snapshots, and taking the manifest with one pending refuses.
+
+Each such record's `nested` has `frame: "owner"`, the chain, the owner and each
+carried register's walks, and the report states each on its own
+`* buffer BIOS nested call:` line.  No premise is added.  A manifest without such
+a record is unchanged; with the policy disabled each such call refuses as before.
 
 After every summarised call R0-R3, R12 and the flags are unknown scalars and
 the frame keeps its facts (no span reaches a word the walk holds a fact
@@ -189,6 +228,15 @@ class NestedOwnPolicy:
 
 
 NESTED_OWN_POLICY = NestedOwnPolicy()
+
+
+class NestedOwnerPolicy:
+    """The one policy object of an owner-frame address handed down to a walked callee's memory-wrapper
+    call: ``enabled = False`` restores the refusal of every such call."""
+    enabled = True
+
+
+NESTED_OWNER_POLICY = NestedOwnerPolicy()
 CONTRACT = (
     'conditional returning GBA BIOS SWI wrapper summaries: exact indexed wrappers reached by a '
     'direct BL (ArcTan2 0x0A, Div 0x06, Div remainder 0x06, DivArm remainder 0x07, Sqrt 0x08, '
@@ -244,6 +292,27 @@ def control_spans(target, source, destination, ones, zeros):
             (None if destination is None else (destination, unit * count, unit)), unit, count)
 
 
+def memory_spans(key, instructions, states, frame):
+    """R2's bits at a memory call and its checked local spans: the site is the wrapper's direct BL in
+    ``instructions`` (the ``frame``'s CFG, for the refusal) and ``states`` are R2's proved bits over it."""
+    import match
+    site, target, source, destination, stack, protected, _ = key
+    instruction = instructions.get(site)
+    if instruction is None or instruction.id != match.ARM_INS_BL or instruction.size != 4 or \
+            len(instruction.operands) != 1 or instruction.operands[0].imm != target:
+        raise ValueError(f'BIOS {MEMORY[target][0]} site is not its direct BL in the {frame} CFG')
+    ones, zeros = states[site].get(match.ARM_REG_R0 + 2, (0, 0))
+    spans = control_spans(target, source, destination, ones, zeros)
+    if spans[0] is not None:
+        check_span(spans[0], stack, protected, write=False)
+    if spans[1] is not None:
+        check_span(spans[1], stack, protected, write=True)
+    if spans[0] is not None and spans[1] is not None and \
+            spans[0][0] < spans[1][0] + spans[1][1] and spans[1][0] < spans[0][0] + spans[0][1]:
+        raise ValueError('BIOS local source and destination overlap')
+    return ones, zeros, spans
+
+
 def check_span(span, stack, protected, *, write):
     import match
     offset, size, unit = span
@@ -276,6 +345,18 @@ class BiosWrapperSummaries:
         # (set by every call, so that a pending discharge has it), and their entry proofs.
         self.span = None
         self.callee_entries = {}
+        # Memory calls that received an address of the depth-0 owner's frame in a walked callee
+        # (NESTED_OWNER_POLICY), proved in the callees and awaiting the owner's link when the owner's walk
+        # ends: key -> (record, [register, start] links left for the owner, [register, function, start]
+        # walks proved so far, call kills).
+        self.owner_pending = {}
+        # The stack-argument walk's call chain, outermost first: [callee, BL site, number of running own-frame
+        # walks, the callee's verified CFG or None], kept by BufferCallProof._check_arguments (enter, inspected,
+        # leave).  Not a ledger: it follows the walk's nesting, and the snapshots never hold it.
+        self.chain = []
+        # Each callee's verified CFG (bytes, instructions, edges, returns) from its own frame walk, until the
+        # stack-argument walk that started that frame walk takes it (inspected).
+        self.cfgs = {}
 
     def bind_owner(self, data, address, instructions, edges):
         """Discharge each memory call at the owner's own call over this exact CFG.
@@ -284,7 +365,7 @@ class BiosWrapperSummaries:
         frame proof), whose CFG is complete before the walk starts.  The checks are
         finish's, on the frame the walk has at the call.
         """
-        if self.owner is not None or self.pending or self.nested_pending or self.memory or \
+        if self.owner is not None or self.pending or self.nested_pending or self.owner_pending or self.memory or \
                 type(data) is not bytes or \
                 address not in instructions or set(edges) != set(instructions):
             raise ValueError('BIOS wrapper summaries bind one complete owner CFG before any call')
@@ -295,15 +376,46 @@ class BiosWrapperSummaries:
         return covers(address)
 
     def copy(self):
-        return dict(self.scalar), dict(self.pending), dict(self.memory), dict(self.nested_pending)
+        return (dict(self.scalar), dict(self.pending), dict(self.memory), dict(self.nested_pending),
+                dict(self.owner_pending))
 
     def restore(self, state):
-        ledgers = (self.scalar, self.pending, self.memory, self.nested_pending)
+        ledgers = (self.scalar, self.pending, self.memory, self.nested_pending, self.owner_pending)
         if len(state) != len(ledgers):
-            raise ValueError('BIOS wrapper summary ledgers restore from a snapshot of all four')
+            raise ValueError('BIOS wrapper summary ledgers restore from a snapshot of all five')
         for ledger, saved in zip(ledgers, state):
             ledger.clear()
             ledger.update(saved)
+
+    def enter(self, proof, callee, site):
+        """BufferCallProof._check_arguments starts walking ``callee``, called at ``site``."""
+        self.cfgs.pop(callee, None)
+        self.chain.append([callee, site, len(getattr(proof, 'inspected_frames', None) or ()), None])
+
+    def inspected(self, callee, data, instructions):
+        """``callee``'s own frame walk ended with ``instructions``: its verified CFG joins its chain entry."""
+        cfg = self.cfgs.pop(callee, None)
+        entry = self.chain[-1] if self.chain else None
+        if entry is not None and entry[0] == callee and entry[3] is None and cfg is not None and \
+                cfg[0] == data and set(cfg[1]) == {instruction.address for instruction in instructions}:
+            entry[3] = cfg
+
+    def leave(self, callee):
+        """BufferCallProof._check_arguments ends its walk of ``callee``, admitted or refused."""
+        if self.chain and self.chain[-1][0] == callee:
+            self.chain.pop()
+
+    def owner_chain(self, proof, depth):
+        """The walk's call chain from the depth-0 owner to a memory-wrapper call at walk depth ``depth`` that
+        is not a callee's own call, as [(callee, BL site, 0, CFG)], or None: the call is then not one
+        NESTED_OWNER_POLICY summarises (policy off, a restoring owner, an own-frame walk running, or a callee
+        walked without its verified CFG)."""
+        if not NESTED_OWNER_POLICY.enabled or self.owner is not None or \
+                getattr(proof, 'inspected_frames', None) or any(entry[3] is None for entry in self.chain):
+            return None
+        if len(self.chain) != depth or any(type(entry[1]) is not int or entry[2] for entry in self.chain):
+            raise ValueError('BIOS owner-frame call chain is not the exact walk from the owner')
+        return [tuple(entry) for entry in self.chain]
 
     def nested_frame(self, proof, site):
         """The walked callee whose own frame walk makes the memory-wrapper call at ``site``, as
@@ -356,12 +468,15 @@ class BiosWrapperSummaries:
                           pointer_words=sorted(protected))
             self.scalar[canonical(record)] = record
         else:
-            nested = None
+            nested = chain = None
             if depth:
-                # Only a walked callee's own call with its own locals (NESTED_OWN_POLICY).
+                # A walked callee's own call with its own locals (NESTED_OWN_POLICY), or one that received
+                # an address of the owner's frame (NESTED_OWNER_POLICY).
                 nested = self.nested_frame(proof, site)
                 if nested is None:
-                    raise ValueError("BIOS memory wrapper is summarised only at the owner's own call")
+                    chain = self.owner_chain(proof, depth)
+                    if chain is None:
+                        raise ValueError("BIOS memory wrapper is summarised only at the owner's own call")
             if not NON_ARGUMENT_POLICY.enabled and set(arguments) - {match.ARM_REG_R0, match.ARM_REG_R0 + 1}:
                 raise ValueError('BIOS memory wrapper refuses a local pointer outside R0 and R1')
             others = {register_id(number): number for number in NON_ARGUMENT_REGISTERS}
@@ -377,6 +492,9 @@ class BiosWrapperSummaries:
             if nested is not None:
                 # Discharged over the callee's own CFG when its own frame walk ends (finish_nested).
                 self.nested_pending[key] = (*nested, depth)
+            elif chain is not None:
+                # Proved over the callees' CFGs now, and in the owner when its walk ends (finish).
+                self._owner_call(key, chain)
             elif self.owner is None:
                 self.pending[key] = key
             else:
@@ -392,6 +510,7 @@ class BiosWrapperSummaries:
 
     def finish(self, data, address, instructions, edges):
         """Discharge the owner's memory-wrapper calls over its complete verified CFG."""
+        self.finish_owner(data, address, instructions)
         pending = sorted((key for key in self.pending if key[0] in instructions), key=repr)
         if not pending:
             return
@@ -403,9 +522,13 @@ class BiosWrapperSummaries:
                 raise ValueError(f'buffer callee 0x{key[1]:08X}: {error}') from error
             del self.pending[key]
 
-    def finish_nested(self, data, address, instructions, edges):
+    def finish_nested(self, data, address, instructions, edges, returns=None):
         """Discharge a walked callee's own memory-wrapper calls (NESTED_OWN_POLICY) over its complete
-        CFG when its own frame walk ends; a call of that callee that stays pending refuses."""
+        CFG when its own frame walk ends; a call of that callee that stays pending refuses.  With
+        ``returns``, the return instructions that walk proved, the CFG is kept for the stack-argument walk
+        that started it (``inspected``, NESTED_OWNER_POLICY)."""
+        if returns is not None:
+            self.cfgs[address] = (data, instructions, edges, frozenset(returns))
         pending = sorted((key for key, frame in self.nested_pending.items() if frame[0] == address), key=repr)
         if not pending:
             return
@@ -428,20 +551,8 @@ class BiosWrapperSummaries:
         decoder.detail = True
         site, target, source, destination, stack, protected, non_argument = key
         name = MEMORY[target][0]
-        instruction = instructions.get(site)
-        if instruction is None or instruction.id != match.ARM_INS_BL or instruction.size != 4 or \
-                len(instruction.operands) != 1 or instruction.operands[0].imm != target:
-            raise ValueError(f'BIOS {name} site is not its direct BL in the '
-                             f'{"walked callee" if nested is not None else "owner"} CFG')
-        ones, zeros = states[site].get(match.ARM_REG_R0 + 2, (0, 0))
-        spans = control_spans(target, source, destination, ones, zeros)
-        if spans[0] is not None:
-            check_span(spans[0], stack, protected, write=False)
-        if spans[1] is not None:
-            check_span(spans[1], stack, protected, write=True)
-        if spans[0] is not None and spans[1] is not None and \
-                spans[0][0] < spans[1][0] + spans[1][1] and spans[1][0] < spans[0][0] + spans[0][1]:
-            raise ValueError('BIOS local source and destination overlap')
+        ones, zeros, spans = memory_spans(key, instructions, states, "walked callee" if nested is not None
+                                          else "owner")
         killed = []
         call_kills = []
 
@@ -455,7 +566,7 @@ class BiosWrapperSummaries:
             if offset is None:
                 continue
             if not match.stack_alias_overwritten_before_use(
-                    data, address, site + instruction.size, register_id(register), decoder,
+                    data, address, site + 4, register_id(register), decoder,
                     call_kill=call_kill):
                 raise ValueError(f'R{register} carried a local pointer into BIOS {name} and is not '
                                  'written before any read, call or return')
@@ -475,6 +586,115 @@ class BiosWrapperSummaries:
             callee, end, depth = nested
             record['nested'] = dict(callee=callee, end=end, depth=depth)
         self.memory[canonical(record)] = record
+
+    def _owner_call(self, key, chain):
+        """Prove a memory call that received an address of the owner's frame in the innermost callee of
+        ``chain`` (NESTED_OWNER_POLICY): its control word over that callee's CFG, its spans in the owner's
+        frame, and each carried register's kill in the callees, up to the owner; it then awaits the owner's
+        link (finish_owner)."""
+        import match
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        site, target, source, destination, stack, protected, non_argument = key
+        name = MEMORY[target][0]
+        callee, _, _, (data, instructions, edges, _) = chain[-1]
+        states = cpuset.prove_bits(instructions, edges, callee, data, zero_extension=True)
+        ones, zeros, spans = memory_spans(key, instructions, states, "walked callee")
+        call_kills, walks, links, killed = [], [], [], []
+
+        def written(code, function, start, register, exits):
+            """Whether ``register`` is written before any read, call or (other than ``exits``) return on every
+            path from ``start``; the calls that count as the write join ``call_kills`` only when it is."""
+            kills = []
+
+            def call_kill(call, target, carried):
+                entry = self.callee_entry(target, carried)
+                if entry is not None:
+                    kills.append(dict(entry, site=call, register=carried - match.ARM_REG_R0))
+                return entry is not None
+
+            if not match.stack_alias_overwritten_before_use(code, function, start, register_id(register), decoder,
+                                                            exit_sites=exits, call_kill=call_kill):
+                return False
+            call_kills.extend(kills)
+            return True
+
+        for register, offset in ((0, source), (1, destination), *non_argument):
+            if offset is None:
+                continue
+            start = site + 4
+            for level in range(len(chain) - 1, -1, -1):
+                function, entered, _, (code, _, _, returns) = chain[level]
+                walks.append([register, function, start])
+                if written(code, function, start, register, frozenset()):
+                    break
+                # Not written before every return: each of the callee's proved returns goes on after the BL that
+                # entered it, so the proof goes on there.
+                if not written(code, function, start, register, returns):
+                    raise ValueError(f'R{register} carried an owner-frame pointer into BIOS {name} and is not '
+                                     f'written before any read or call on every path from 0x{start:08X} in '
+                                     f'0x{function:08X}')
+                if level:
+                    caller = chain[level - 1][3][1].get(entered)
+                    if caller is None or caller.id != match.ARM_INS_BL or caller.size != 4:
+                        raise ValueError('BIOS owner-frame call chain enters a callee at no BL of its caller')
+                start = entered + 4
+            else:
+                links.append([register, start])
+            killed.append(register)
+        record = dict(site=site, target=target, routine=name, control=[ones, zeros],
+                      source=None if spans[0] is None else list(spans[0][:2]),
+                      destination=None if spans[1] is None else list(spans[1][:2]),
+                      unit=spans[2], count=spans[3], killed=killed, pointer_words=list(protected))
+        if non_argument:
+            record['non_argument'] = [list(pair) for pair in non_argument]
+        record['nested'] = dict(frame='owner', callee=callee, end=callee + len(data), depth=len(chain),
+                                chain=[[function, entered] for function, entered, _, _ in chain])
+        self.owner_pending[canonical([record, links, walks])] = (record, links, walks, call_kills)
+
+    def finish_owner(self, data, address, instructions):
+        """Discharge, in the owner, each memory call a walked callee made with an address of the owner's frame
+        (NESTED_OWNER_POLICY): the chain must enter at a BL of the owner's verified CFG, and each carried
+        register its callees return with must be written before any read, call or return from there."""
+        import match
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        pending = sorted(key for key, value in self.owner_pending.items()
+                         if value[0]['nested']['chain'][0][1] in instructions)
+        for key in pending:
+            record, links, walks, call_kills = self.owner_pending[key]
+            record, walks, call_kills = dict(record), [list(walk) for walk in walks], list(call_kills)
+            entered = record['nested']['chain'][0][1]
+            try:
+                caller = instructions[entered]
+                if caller.id != match.ARM_INS_BL or caller.size != 4:
+                    raise ValueError('BIOS owner-frame call chain does not enter at a BL of the owner')
+
+                def call_kill(call, function, carried):
+                    entry = self.callee_entry(function, carried)
+                    if entry is not None:
+                        call_kills.append(dict(entry, site=call, register=carried - match.ARM_REG_R0))
+                    return entry is not None
+
+                for register, start in links:
+                    walks.append([register, address, start])
+                    if not match.stack_alias_overwritten_before_use(data, address, start, register_id(register),
+                                                                    decoder, call_kill=call_kill):
+                        raise ValueError(f'R{register} carried an owner-frame pointer into BIOS {record["routine"]} '
+                                         f'and is not written before any read, call or return on every path from '
+                                         f'0x{start:08X} in the owner 0x{address:08X}')
+            except ValueError as error:
+                raise ValueError(f'buffer callee 0x{record["target"]:08X}: {error}') from error
+            if call_kills:
+                record['call_kills'] = sorted(call_kills, key=lambda kill: (kill['site'], kill['register']))
+            # Each carried register's walks, innermost callee first and the owner's last.
+            by_register = {}
+            for register, function, start in walks:
+                by_register.setdefault(register, []).append([function, start])
+            record['nested'] = dict(record['nested'], owner=address,
+                                    walks=[[register, by_register[register]] for register in sorted(by_register)])
+            self.memory[canonical(record)] = record
+            del self.owner_pending[key]
 
     def callee_entry(self, callee, register):
         """The entry proof that ``callee`` writes ``register`` before any read, call or return, or None."""
@@ -499,7 +719,7 @@ class BiosWrapperSummaries:
         return self.callee_entries[key]
 
     def observed(self):
-        return bool(self.scalar or self.pending or self.memory or self.nested_pending)
+        return bool(self.scalar or self.pending or self.memory or self.nested_pending or self.owner_pending)
 
     def manifest(self):
         if self.pending:
@@ -507,6 +727,9 @@ class BiosWrapperSummaries:
         if self.nested_pending:
             raise ValueError("BIOS memory-wrapper summary in a walked callee was not discharged over that "
                              "callee's CFG")
+        if self.owner_pending:
+            raise ValueError("BIOS memory-wrapper summary with an owner-frame address was not discharged in "
+                             "the owner")
         used = sorted({record['target'] for record in (*self.scalar.values(), *self.memory.values())})
         weaker = any('non_argument' in record for record in self.memory.values())
         manifest = dict(schema=SCHEMA, contract=CONTRACT,
@@ -588,16 +811,34 @@ def call_kill_lines(manifest):
 
 
 def nested_lines(manifest):
-    """One line per memory call a walked callee made with its own locals; none for a manifest without one.
+    """One line per memory call a walked callee made; none for a manifest without one.
 
     The contract above says memory wrappers are summarised only at the owner's own calls.  Where the call is
-    a walked callee's own (NESTED_OWN_POLICY), the line states whose frame the addresses are in and over which
-    CFG the call was discharged, so no report reads as if the contract held as worded.
+    a walked callee's own (NESTED_OWN_POLICY) or received an address of the owner's frame (NESTED_OWNER_POLICY),
+    the line states whose frame the addresses are in, over which CFGs the call was discharged and, for the
+    owner's frame, where each carried register was proved written, so no report reads as if the contract held
+    as worded.
     """
     lines = []
     for site in manifest.get('memory_sites', ()):
         nested = site.get('nested')
         if nested is None:
+            continue
+        if nested.get('frame') == 'owner':
+            entered = ' then '.join(f"0x{call:08X} to 0x{function:08X}" for function, call in nested['chain'])
+            walks = '; '.join(
+                f"r{register} is written before any read or call on every path " +
+                ', then '.join(f"from 0x{start:08X} in 0x{function:08X}" +
+                               (' up to its returns' if position < len(path) - 1 else ' with no return first')
+                               for position, (function, start) in enumerate(path))
+                for register, path in nested['walks'])
+            lines.append(f"* buffer BIOS nested call: {site['routine']} at 0x{site['site']:08X} in walked callee "
+                         f"0x{nested['callee']:08X} (span end 0x{nested['end']:08X}, walk depth {nested['depth']}) "
+                         f"receives addresses of the frame of the owner 0x{nested['owner']:08X} (offsets from its "
+                         f"entry SP), handed down by the BLs {entered}: the control word is proved over that "
+                         f"callee's complete CFG and the spans in the owner's allocated local words by the owner "
+                         f"rule's proofs, and {walks}, each return of a callee going on after the BL that "
+                         f"entered it")
             continue
         lines.append(f"* buffer BIOS nested call: {site['routine']} at 0x{site['site']:08X} is the own call of "
                      f"walked callee 0x{nested['callee']:08X} (span end 0x{nested['end']:08X}, walk depth "
