@@ -143,6 +143,22 @@ class OwnerSwitchHardware:
 OWNER_SWITCH_HARDWARE = OwnerSwitchHardware()
 
 
+class DefaultControls:
+    """False restores the untyped-word refusal for every word the BIOS scalar control class below takes."""
+    enabled = True
+
+
+DEFAULT_CONTROLS = DefaultControls()
+# The default path's BIOS scalar control class (bios_controls): a manifest without such a word has no key.
+CONTROL_SCHEMA = "bios-scalar-control-words-v1"
+CONTROL_CONTRACT = ("an otherwise untyped reached word is a CpuSet control, a number and not an address, when the "
+                    "BIOS scalar control recognisers (bios_cpuset_fill_profile.scalar_control_words, "
+                    "saved_scalar_control_words) accept each of its loads on its own over the exact complete "
+                    "owner graph (straight-line register copies only, read only as R2 of a direct call of the "
+                    "pinned CpuSet wrapper, no copy in R0, R1 or R3 at any call, bit 24 set) and the BIOS wrapper "
+                    "summary recorded each of those calls at the owner's own call site with exactly that R2")
+
+
 def calls_field(schema):
     return FRAME_FIELD if schema in FRAME_SCHEMAS else CALLS_FIELD
 
@@ -240,6 +256,27 @@ def reached_words(data, address, instructions):
     return {offset: (value, sorted(sites)) for offset, (value, sites) in words.items()}
 
 
+def _owner_graph(data, address, mapping, instructions, words, branches_expected, owner_switch):
+    """(graph instructions, edges, word partition) of the exact complete owner graph, or None and the refusal.
+
+    The graph has no table, or exactly that of owner_switch, this owner's completed switch (numeric_hardware).
+    """
+    import owner_admission_profile as owner
+    import owner_graph_profile as graph
+    from owner_switch_buffer_profile import OwnerSwitch
+    if owner_switch is not None and (type(owner_switch) is not OwnerSwitch or owner_switch.complete is not True or
+                                     owner_switch.key[:2] != (bytes(data), address)):
+        return None, "numeric hardware words beside an owner switch require that owner's completed switch"
+    refinement = owner.refine(data, address, mapping)
+    graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
+    expected = ({}, branches_expected or {}) if owner_switch is None else (owner_switch.key[3], owner_switch.branches)
+    if (table_words, branches) != expected or set(graph_instructions) != {item.address for item in instructions}:
+        return None, "numeric hardware words require the exact complete owner graph"
+    partition = {"words": [{"address": address + offset, "value": value, "load_sites": sites,
+                            "switch_word": False} for offset, (value, sites) in sorted(words.items())]}
+    return (graph_instructions, edges, partition), None
+
+
 def numeric_hardware(data, address, mapping, instructions, calls, words, remaining, *, branches_expected=None,
                      owner_switch=None):
     """The owner rule's numeric hardware class, over the exact complete owner graph.
@@ -253,19 +290,60 @@ def numeric_hardware(data, address, mapping, instructions, calls, words, remaini
     the register value wherever the frame depends on it.
     """
     import owner_admission_profile as owner
-    import owner_graph_profile as graph
-    from owner_switch_buffer_profile import OwnerSwitch
-    if owner_switch is not None and (type(owner_switch) is not OwnerSwitch or owner_switch.complete is not True or
-                                     owner_switch.key[:2] != (bytes(data), address)):
-        raise ValueError("numeric hardware words beside an owner switch require that owner's completed switch")
-    refinement = owner.refine(data, address, mapping)
-    graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
-    expected = ({}, branches_expected or {}) if owner_switch is None else (owner_switch.key[3], owner_switch.branches)
-    if (table_words, branches) != expected or set(graph_instructions) != {item.address for item in instructions}:
-        raise ValueError("numeric hardware words require the exact complete owner graph")
-    partition = {"words": [{"address": address + offset, "value": value, "load_sites": sites,
-                            "switch_word": False} for offset, (value, sites) in sorted(words.items())]}
+    found, refusal = _owner_graph(data, address, mapping, instructions, words, branches_expected, owner_switch)
+    if found is None:
+        raise ValueError(refusal)
+    graph_instructions, edges, partition = found
     return owner.numeric_hardware_words(graph_instructions, edges, calls, partition, address, remaining)
+
+
+def bios_controls(data, address, mapping, instructions, calls, words, untyped, proof, *, branches_expected=None,
+                  owner_switch=None):
+    """The default path's BIOS scalar control class: [[offset, value, [[load, [uses]], ...]], ...] (CONTROL_CONTRACT).
+
+    ``untyped`` holds the word offsets no earlier class took (no typed literal, no owner switch word, no numeric
+    hardware word: owner_admission_profile.numeric_hardware_words leaves out every word with a load a recogniser
+    accepts, so such a word reaches this class or stays untyped).  A word is a control when each of its loads,
+    taken on its own, is accepted by exactly one recogniser, and every use that recogniser reports is a CpuSet
+    call the BIOS wrapper summaries recorded at that site, at the owner's own call, with R2's bits exactly the
+    word.  Without the exact complete owner graph or with the policy off the class takes nothing, so the word
+    keeps the untyped-word refusal.
+    """
+    from bios_cpuset_fill_profile import ADDRESS as CPUSET, saved_scalar_control_words, scalar_control_words
+    candidates = [offset for offset in untyped if words[offset][0] & 1 << 24 and words[offset][1]]
+    summaries = getattr(proof, "bios_summaries", None)
+    if not DEFAULT_CONTROLS.enabled or not candidates or summaries is None:
+        return []
+    try:
+        found, _ = _owner_graph(data, address, mapping, instructions, words, branches_expected, owner_switch)
+    except ValueError:
+        return []
+    if found is None:
+        return []
+    graph_instructions, edges, partition = found
+    # The owner's own summarised CpuSet calls: a walked callee's record (a `nested` one) is never the owner's.
+    recorded = {record["site"]: record["control"] for record in summaries.memory.values()
+                if record["target"] == CPUSET and "nested" not in record}
+    rows = []
+    for offset in candidates:
+        value, sites = words[offset]
+        exact = [value, 0xFFFFFFFF ^ value]
+        observations = []
+        for site in sites:
+            row = {"address": address + offset, "value": value, "load_sites": [site], "switch_word": False}
+            scalar = scalar_control_words(graph_instructions, edges, calls, {"words": [row]}, address)
+            saved = saved_scalar_control_words(graph_instructions, edges, calls, {"words": [row]}, address)
+            if len(scalar) + len(saved) != 1:
+                break
+            # scalar rows hold [load, use] pairs, saved rows [load, [uses]]: one load each here.
+            ((load, uses),) = [(pair[0], [pair[1]]) for pair in scalar[0][2]] if scalar else saved[0][2]
+            if load != site - address or not uses or \
+                    any(recorded.get(address + use) != exact for use in uses):
+                break
+            observations.append([load, sorted(uses)])
+        else:
+            rows.append([offset, value, observations])
+    return rows
 
 
 def prove(data, address, rom, mapping, objects, calls, data_relocations, function_relocations=None, *,
@@ -464,6 +542,14 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         if hardware:
             manifest["numeric_hardware_words"] = owner.numeric_hardware_record(hardware)
     untyped = sorted(remaining - {row[0] for row in hardware})
+    # A word that is only the R2 of the owner's summarised CpuSet calls is that control, a number (bios_controls).
+    controls = bios_controls(data, address, mapping, instructions, calls, words, untyped, proof,
+                             branches_expected=frame.BRANCHES if frame is not None else None,
+                             owner_switch=proof.owner_switch if OWNER_SWITCH_HARDWARE.enabled else None)
+    if controls:
+        manifest["bios_scalar_control_words"] = dict(schema=CONTROL_SCHEMA, words=controls,
+                                                     contract=CONTROL_CONTRACT)
+        untyped = sorted(set(untyped) - {row[0] for row in controls})
     outside = sorted(set(literals) - {offset for offset in domain if not rom_mirror.mirror(words[offset][0])})
     if untyped or outside:
         raise ValueError("data-buffer address literals require exact typed object/function coverage: " +
