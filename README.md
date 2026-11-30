@@ -3715,9 +3715,12 @@ see "Fixed hardware addresses as numbers in BIOS fill owners") is a number;
 it is computed over the exact complete owner graph, which must agree with the
 reached instructions. A second exception is the BIOS scalar control class
 (`bios-scalar-control-words-v1`, `data_buffer_profile.bios_controls`). An
-untyped address-domain word with bit 24 set (a CpuSet fill control such as
-`0x05000080`) is that control, a number, when each of its loads, taken on its
-own, is accepted by one of the BIOS scalar control recognisers
+untyped address-domain word that is a well-formed CpuSet fill control (bit 24
+set and no bit outside the count bits 0-20, bit 24 and bit 26, the bits the
+BIOS wrapper summary admits: in the address domain that is
+`0x05000000`-`0x051FFFFF`, inside the hardware window, such as `0x05000080`) is
+that control, a number, when each of its loads, taken on its own, is accepted
+by one of the BIOS scalar control recognisers
 (`bios_cpuset_fill_profile.scalar_control_words`,
 `saved_scalar_control_words`: the load reaches the CpuSet call solely as its R2
 argument, directly or through R4-R7, on a straight fall-through run, with no
@@ -3725,9 +3728,10 @@ copy in R0, R1 or R3 at any call), and the BIOS wrapper summary recorded each
 of those calls at the owner's own call site with exactly that R2. It is
 computed over the same exact complete owner graph. Without that graph, at a
 CpuSet call the summary did not record (one that receives no local address,
-so the summary never sees it), with one load that is not such a control, or
-with `DEFAULT_CONTROLS` off, the word still needs typed provenance and is
-refused. The words go to the data buffer manifest's
+so the summary never sees it), with one load that is not such a control, with
+a reserved bit set (an IWRAM, OAM or other value with bit 24 is never taken),
+or with `DEFAULT_CONTROLS` off, the word still needs typed provenance and is
+refused, also beside a word the class takes in the same function. The words go to the data buffer manifest's
 `bios_scalar_control_words` record (schema, each word with its loads and the
 calls each reaches, contract), as numeric hardware words go to
 `numeric_hardware_words`; there is no separate report line, and replay

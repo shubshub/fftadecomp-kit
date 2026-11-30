@@ -68,6 +68,18 @@ UNSUMMARISED = HEADER + """void func_08000200(u16 value)
     func_0814186C(data_02000000, data_02000000 + 0x80, 0x%(control)08X);
 }
 """
+# One accepted fill control beside a second word (rv-nbown's TWO_WORDS).
+TWO_WORDS = HEADER + """void func_08000200(u16 value)
+{
+    u16 buffer[4];
+    u32 zero;
+
+    func_08000400(value, buffer);
+    data_02000000[0] = buffer[0];
+    zero = 0;
+    func_0814186C(&zero, data_02000000 + 0x80, 0x%(control)08X);
+%(second)s}
+"""
 UNTYPED = "data-buffer address literals require exact typed object/function coverage: untyped word 0x"
 
 
@@ -226,6 +238,31 @@ class DefaultBiosControlTests(unittest.TestCase):
         _, instructions = decoded(root)
         self.assertTrue(any(item.mnemonic == "str" for item in instructions.values()))
 
+    def test_a_control_with_a_reserved_bit_keeps_the_refusal(self):
+        # IWRAM (bit 25), the IWRAM stack region, OAM (bit 25) and a palette value with bit 21: each reaches R2 of
+        # a summarised CpuSet fill only, and each is refused for a bit outside the count, fill and width bits.
+        for value in (0x03000040, 0x03007E00, 0x07000040, 0x05200040):
+            with self.subTest(value=f"0x{value:08X}"):
+                root = self.fixture(f"reserved_{value:08X}", FILL % dict(control=value, extra=""))
+                code, output, report = run(root)
+                self.assertNotEqual(code, 0, output)
+                self.assertIsNone(report)
+                self.assertRegex(output, UNTYPED + f"[0-9A-F]{{8}} = 0x{value:08X}")
+
+    def test_a_rejected_word_beside_an_accepted_control_keeps_its_refusal(self):
+        # rv-nbown's Q4 and Q5: the accepted 0x05000040 fill does not carry the other word with it.
+        for name, second, value in (
+                ("unsummarised", "    func_0814186C(data_02000000, data_02000000 + 0x100, 0x05000080);\n",
+                 0x05000080),
+                ("stored", "    *(u32 *)(data_02000000 + 4) = 0x03000040;\n", 0x03000040)):
+            with self.subTest(case=name):
+                root = self.fixture(f"beside_{name}", TWO_WORDS % dict(control=CONTROL, second=second))
+                code, output, report = run(root)
+                self.assertNotEqual(code, 0, output)
+                self.assertIsNone(report)
+                self.assertRegex(output, UNTYPED + f"[0-9A-F]{{8}} = 0x{value:08X}")
+                self.assertNotRegex(output, UNTYPED + f"[0-9A-F]{{8}} = 0x{CONTROL:08X}")
+
     def test_an_unsummarised_cpuset_call_keeps_the_refusal(self):
         root = self.fixture("unsummarised", UNSUMMARISED % dict(control=CONTROL))
         code, output, report = run(root)
@@ -354,10 +391,21 @@ class ControlClassUnitTests(unittest.TestCase):
         self.assertEqual(self.classify(words, proof, scalar={0x10: [[self.WORD, CONTROL, [[0x0E, 0x12]]]]}), [])
         self.assertEqual(self.classify(words, proof, saved={0x10: [[self.WORD, CONTROL, [[0x10, []]]]]}), [])
 
-    def test_only_untyped_fill_candidates_are_classified(self):
+    def test_only_untyped_well_formed_fill_candidates_are_classified(self):
         scalar = {0x10: [[self.WORD, CONTROL ^ (1 << 24), [[0x10, 0x12]]]]}
         copy = {self.WORD: (CONTROL ^ (1 << 24), [A + 0x10])}
         self.assertEqual(self.classify(copy, Proof(recorded(0x12, CONTROL ^ (1 << 24))), scalar=scalar), [])
+        # Every bit outside the count (0-20), fill (24) and width (26) bits is reserved: never a candidate.
+        for bit in (*range(21, 24), 25, *range(27, 32)):
+            value = CONTROL | 1 << bit
+            with self.subTest(bit=bit):
+                self.assertEqual(self.classify({self.WORD: (value, [A + 0x10])}, Proof(recorded(0x12, value)),
+                                               scalar={0x10: [[self.WORD, value, [[0x10, 0x12]]]]}), [])
+        # The widest well-formed value in the address domain is taken.
+        widest = 0x051FFFFF
+        self.assertEqual(self.classify({self.WORD: (widest, [A + 0x10])}, Proof(recorded(0x12, widest)),
+                                       scalar={0x10: [[self.WORD, widest, [[0x10, 0x12]]]]}),
+                         [[self.WORD, widest, [[0x10, [0x12]]]]])
         words = {self.WORD: (CONTROL, [A + 0x10])}
         self.assertEqual(self.classify(words, Proof(recorded(0x12)), untyped=[],
                                        scalar={0x10: [[self.WORD, CONTROL, [[0x10, 0x12]]]]}), [])
