@@ -5,6 +5,8 @@ the entry branch, the ARM reset code, MAIN, BOOT, the copier and its CpuSet call
 and agbcc's call-via thunks, and a small image (a clear and three probes) the copier copies to
 0x03005E78.  No game ROM is needed.
 """
+import collections
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -629,6 +631,180 @@ class IwramImageTests(unittest.TestCase):
         with patch.object(watch, "PROBE_BUDGET", work - 1):
             with self.assertRaises(ValueError):
                 self.prove()
+
+    @contextlib.contextmanager
+    def counted(self):
+        """Count, while the block runs, the callee-saved checker's repeats (each entry into the mode that walks
+        every image call), its walks (``run``, any mode), its walks per mode, and its summary probes per probed
+        callee (``run`` in PROBE mode: one per round of a summary's fixpoint)."""
+        import callee_saved_watch as watch
+        counts = {"repeats": 0, "runs": 0, "modes": collections.Counter(), "probes": collections.Counter()}
+        image_mode, run = watch.Checker._image_mode, watch.Checker.run
+
+        def entering(checker, walk):
+            if walk and not checker.walk_images:
+                counts["repeats"] += 1
+            return image_mode(checker, walk)
+
+        def running(checker, root, start, mode, *args, **kwargs):
+            counts["runs"] += 1
+            counts["modes"][mode] += 1
+            if mode == watch.PROBE:
+                counts["probes"][root] += 1
+            return run(checker, root, start, mode, *args, **kwargs)
+
+        with patch.object(watch.Checker, "_image_mode", entering), patch.object(watch.Checker, "run", running):
+            yield counts
+
+    def test_a_rolled_back_check_restores_the_other_modes_results(self):
+        # dead_register rolls the checker back to a snapshot it took in the first mode, across checks that may
+        # have been repeated in the mode that walks every image call.  That mode's summaries rest on the image
+        # calls it resolved, which the rollback drops from the proof: they go too.  Here func_a (which saves
+        # and clears R4 and calls func_s, img_quiet through _call_via_r2) is checked in that mode after the
+        # snapshot; after the rollback the same check summarises func_s again and resolves its image call
+        # again.
+        import callee_saved_watch as watch
+        func_s = f"push {{lr}}\nldr r2, ={self.QUIET}\ns_call:\nbl 0x{R2:08X}\npop {{r0}}\nbx r0\n.ltorg\n.global s_call"
+        func_a = "push {r4, lr}\nmovs r4, #0\nmovs r0, #0\nbl func_s\npop {r4}\npop {r0}\nbx r0"
+        self.build_functions(self.keeping_frame_across("func_a"), {"func_s": func_s, "func_a": func_a})
+        proof = self.prove()
+        checker = watch.checker_for(proof)
+
+        def walked_check():
+            checker._image_mode(True)
+            try:
+                watch.Checker._call(checker, self.symbols["func_a"], frozenset({4}))
+            finally:
+                checker._image_mode(False)
+
+        saved = checker._snapshot()
+        walked_check()
+        self.assertIn(self.symbols["s_call"], {call[0] for call in iwram.calls(proof)})
+        checker._rollback(saved)
+        self.assertNotIn(self.symbols["s_call"], {call[0] for call in iwram.calls(proof)})
+        with self.counted() as counts:
+            walked_check()
+        self.assertEqual(counts["probes"][self.symbols["func_s"]], 1)
+        self.assertIn(self.symbols["s_call"], {call[0] for call in iwram.calls(proof)})
+
+    def test_a_rollback_keeps_the_other_modes_results_from_before_its_snapshot(self):
+        # func_a's check (func_s: img_quiet through _call_via_r2) is made in the mode that walks every image
+        # call before the snapshot, func_b's (func_t: the same) after it.  The rollback returns that mode's
+        # caches to the snapshot: func_a's result stays, and its check walks nothing; func_b's goes, and its
+        # check summarises func_t and resolves its image call again, after each rollback to the snapshot.
+        import callee_saved_watch as watch
+
+        def calling(name, label):
+            return (f"push {{lr}}\nldr r2, ={self.QUIET}\n{label}:\nbl 0x{R2:08X}\npop {{r0}}\nbx r0\n.ltorg\n"
+                    f".global {label}")
+        def holding(callee):
+            return f"push {{r4, lr}}\nmovs r4, #0\nmovs r0, #0\nbl {callee}\npop {{r4}}\npop {{r0}}\nbx r0"
+        self.build_functions(self.keeping_frame_across("func_a"),
+                             {"func_s": calling("func_s", "s_call"), "func_a": holding("func_s"),
+                              "func_t": calling("func_t", "t_call"), "func_b": holding("func_t")})
+        proof = self.prove()
+        checker = watch.checker_for(proof)
+
+        def walked_check(name):
+            checker._image_mode(True)
+            try:
+                watch.Checker._call(checker, self.symbols[name], frozenset({4}))
+            finally:
+                checker._image_mode(False)
+
+        def resolved():
+            return {call[0] for call in iwram.calls(proof)}
+
+        walked_check("func_a")
+        saved = checker._snapshot()
+        walked_check("func_b")
+        self.assertIn(self.symbols["t_call"], resolved())
+        checker._rollback(saved)
+        self.assertNotIn(self.symbols["t_call"], resolved())
+        self.assertIn(self.symbols["s_call"], resolved())
+        with self.counted() as counts:
+            walked_check("func_a")
+        self.assertEqual(counts["runs"], 0)
+        with self.counted() as counts:
+            walked_check("func_b")
+        self.assertEqual(counts["probes"][self.symbols["func_t"]], 1)
+        self.assertIn(self.symbols["t_call"], resolved())
+        # The snapshot is unchanged by what followed it: a second rollback to it drops func_b's result again.
+        checker._rollback(saved)
+        self.assertNotIn(self.symbols["t_call"], resolved())
+        with self.counted() as counts:
+            walked_check("func_b")
+        self.assertEqual(counts["probes"][self.symbols["func_t"]], 1)
+
+    def test_a_rollback_drops_a_continuation_the_other_mode_proved(self):
+        # func_k hands back the watched R4 in R0, so a check of the call to it at k_call in func_h goes on to
+        # prove func_h's code after the call (a continuation): func_h passes that R0 to img_quiet through
+        # _call_via_r2 at tail_call, which the mode that walks every image call walks.  A check of func_k alone
+        # is made in that mode before the snapshot (so the snapshot holds that mode's caches), the check of the
+        # call after it; after the rollback the continuation is walked again and resolves its image call again:
+        # a continuation the rollback left in that mode's cache would skip both.
+        import callee_saved_watch as watch
+        func_k = "adds r0, r4, #0\nbx lr"
+        func_h = (f"push {{r4, lr}}\nmovs r4, #0\nk_call:\nbl func_k\nldr r2, ={self.QUIET}\ntail_call:\n"
+                  f"bl 0x{R2:08X}\npop {{r4}}\npop {{r0}}\nbx r0\n.ltorg\n.global k_call\n.global tail_call")
+        self.build_functions(self.keeping_frame_across("func_h"), {"func_k": func_k, "func_h": func_h})
+        proof = self.prove()
+        checker = watch.checker_for(proof)
+
+        def walked_check(**call):
+            checker._image_mode(True)
+            try:
+                return watch.Checker._call(checker, self.symbols["func_k"], frozenset({4}), **call)
+            finally:
+                checker._image_mode(False)
+        at_k_call = dict(caller=self.symbols["func_h"], site=self.symbols["k_call"])
+
+        def resolved():
+            return {call[0] for call in iwram.calls(proof)}
+
+        self.assertEqual(walked_check(), {0: 4})
+        self.assertNotIn(self.symbols["tail_call"], resolved())
+        self.assertIsNotNone(checker._other_caches)              # the snapshot below holds that mode's caches
+        saved = checker._snapshot()
+        with self.counted() as first:
+            self.assertEqual(walked_check(**at_k_call), {0: 4})
+        self.assertEqual(first["modes"][watch.CONT], 1)
+        self.assertIn(self.symbols["tail_call"], resolved())
+        checker._rollback(saved)
+        self.assertNotIn(self.symbols["tail_call"], resolved())
+        with self.counted() as again:
+            self.assertEqual(walked_check(**at_k_call), {0: 4})
+        self.assertEqual(again["modes"][watch.CONT], 1)
+        self.assertIn(self.symbols["tail_call"], resolved())
+
+    def test_a_replaced_inspection_leaves_no_result_of_the_other_mode_behind(self):
+        # func_b is FORGOTTEN_CALLBACK: a check of it with R4 watched is refused in the first mode and admitted
+        # repeated with img_quiet walked.  The owner first hands its frame to func_e, which writes it (the
+        # proof's evidence of a buffer call).  func_c (inspected: the owner passes it its frame in R1, which
+        # it overwrites unread) keeps its own frame in R4 across func_b, so its inspection makes that check
+        # and resolves the image call; the dead-register fallback then replaces the inspection and rolls the
+        # checker back, dropping the image call from the proof.  The owner then keeps its frame in R4 across
+        # func_b, the same check.  Its repeat must walk img_quiet again and state the image call: a result the
+        # rolled-back inspection left in the other mode's cache would admit it without either.
+        func_b = self.FORGOTTEN_CALLBACK.replace("first:\n", "first:\n.global first\n", 1)
+        func_c = (f"push {{r4, lr}}\nsub sp, #8\nmovs r1, #0\nmov r4, sp\n{self.ZERO}bl func_b\nadd sp, #8\n"
+                  "pop {r4}\npop {r0}\nbx r0")
+
+        def run(with_c):
+            calls = "mov r0, sp\nbl func_e\n" + ("mov r1, sp\nmovs r0, #0\nbl func_c\n" if with_c else "")
+            owner = (f"push {{r4, lr}}\nsub sp, #8\n{calls}mov r4, sp\n{self.ZERO}bl func_b\nmovs r0, #0\n"
+                     "movs r1, #1\nstrh r1, [r4]\nadd sp, #8\npop {r4}\npop {r0}\nbx r0\n.ltorg")
+            self.build_functions(owner, {"func_b": func_b, "func_c": func_c, "func_cb": "bx lr",
+                                         "func_e": "movs r1, #0\nstr r1, [r0]\nbx lr"})
+            with self.counted() as counts:
+                proof = self.prove()
+            return {call[0] for call in iwram.calls(proof)}, counts
+
+        alone, _ = run(False)
+        self.assertIn(self.symbols["first"], alone)
+        after, counts = run(True)
+        self.assertEqual(counts["repeats"], 2)
+        self.assertIn(self.symbols["first"], after)
 
     def test_a_check_the_first_mode_admits_is_not_repeated(self):
         # The 0x08019A8C shape: func_f overwrites the low half of a frame word holding a frame address,

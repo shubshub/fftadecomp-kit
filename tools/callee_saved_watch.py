@@ -767,8 +767,8 @@ def chain_registers(links):
 
 
 # A checker state ``Checker._rollback`` returns to: the ``_TRANSACTION`` fields, the trace length, the probe
-# budget and the proof's image calls.
-Snapshot = collections.namedtuple("Snapshot", "fields trace probe_work image_calls")
+# budget, the proof's image calls and the other image mode's caches.
+Snapshot = collections.namedtuple("Snapshot", "fields trace probe_work image_calls other")
 
 class Checker:
     """The callee-saved check of one verification, memoised per call shape."""
@@ -954,16 +954,21 @@ class Checker:
             setattr(self, name, value)
         self.walk_images = walk
 
+    @staticmethod
+    def _copied(value):
+        if isinstance(value, dict):
+            return {key: set(item) if isinstance(item, set) else item for key, item in value.items()}
+        return type(value)(value)
+
     def _snapshot(self):
         """The state ``_rollback`` returns to: every field in ``_TRANSACTION`` (its sets of records
-        copied), the trace length, the probe budget and the proof's image calls."""
-        def copied(value):
-            if isinstance(value, dict):
-                return {key: set(item) if isinstance(item, set) else item for key, item in value.items()}
-            return type(value)(value)
-        return Snapshot({name: copied(getattr(self, name)) for name in self._TRANSACTION},
+        copied), the trace length, the probe budget, the proof's image calls and the other image mode's
+        caches (a check repeated in that mode fills them, and they rest on the image calls it resolved)."""
+        return Snapshot({name: self._copied(getattr(self, name)) for name in self._TRANSACTION},
                         None if self.trace is None else len(self.trace), self.probe_work,
-                        None if self.image_calls is None else set(self.image_calls))
+                        None if self.image_calls is None else set(self.image_calls),
+                        None if self._other_caches is None else
+                        {name: self._copied(value) for name, value in self._other_caches.items()})
 
     def recorded_since(self, saved):
         """Whether the checks since ``_snapshot`` ``saved`` stated a premise or walked a boot-image call."""
@@ -971,9 +976,10 @@ class Checker:
                     set(self.image_calls or ()) - (saved.image_calls or set()))
 
     def _rollback(self, saved):
-        """Return to a ``_snapshot``, in place: the proof holds the image-call ledger, and the other
-        mode's caches are kept apart (``_image_mode``)."""
-        fields, trace, work, image_calls = saved
+        """Return to a ``_snapshot``, in place (the proof holds the image-call ledger), and the other
+        image mode's caches too (``_image_mode`` keeps them apart): a check rolled back in one mode may
+        have been repeated in the other, and what that left there rests on image calls the rollback drops."""
+        fields, trace, work, image_calls, other = saved
         for name, value in fields.items():
             current = getattr(self, name)
             current.clear()
@@ -987,6 +993,7 @@ class Checker:
         if image_calls is not None:
             self.image_calls.clear()
             self.image_calls.update(image_calls)
+        self._other_caches = None if other is None else {name: self._copied(value) for name, value in other.items()}
 
     def _call(self, target, watched, constants=None, *, caller=None, site=None, known=None):
         """``call`` in the current image mode."""
