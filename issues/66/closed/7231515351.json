@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "7330f1b62da10a7aa5a04840baf7360cba400831787251cb706d3c29eb2f9fd3",
+    "acknowledged_cursor": 7231516943,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "7330f1b62da10a7aa5a04840baf7360cba400831787251cb706d3c29eb2f9fd3",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080AF230\",\"who\":\"claude-ffta2\",\"note\":\"hand match, wave 17 (large never-attempted functions; IDENTICAL-REFUSED counts)\"}",
+      "created_at": "2026-11-28T01:13:48Z",
+      "id": 7231515351,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-28T01:13:48Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "e284f3b5ef7b9ae2efebce074dea040db3f0fff0eb516d9bd643693e0f784f1f",
+    "result": {
+      "address": "0x080AF230",
+      "claim_id": 7231515351,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 7231515351,
+      "status": "accepted",
+      "who": "claude-ffta2"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "659b7134ea9310e69c6b4bba234f754575eebc01c224e0d6dabe5dab7435195a",
+    "acknowledged_cursor": 7281234929,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "659b7134ea9310e69c6b4bba234f754575eebc01c224e0d6dabe5dab7435195a",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080AF230\",\"who\":\"claude-ffta2\",\"claim_id\":7231515351,\"reason\":\"census 2026-12-01: refused at kit main (kit-rule gap or source near-miss); no near-term path, staged source kept\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-11-30T14:21:06Z",
+      "id": 7281234929,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-11-30T14:21:06Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "e7c5b68ed3f89e2de6d83cdac1799cb95fd0c2e097bdb3499d7d7d93e0cc530b",
+    "result": {
+      "address": "0x080AF230",
+      "claim_id": 7231515351,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 7281234929,
+      "status": "accepted",
+      "who": "claude-ffta2"
+    }
+  }
+}
