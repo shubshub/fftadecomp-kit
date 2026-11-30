@@ -1,4 +1,4 @@
-"""agbcc far jumps beside the owner switch (owner_switch_buffer_profile.FAR_JUMPS, the kit's X1 rule).
+"""agbcc far jumps beside the owner switch (owner_switch_buffer_profile.FAR_JUMPS, the kit's far-jump rule).
 
 Assembled owners are walked with owner_switch_buffer_profile.walk under the plain stack-argument proof
 (test_owner_switch_thunks' fixture), so each hostile LR flow and target can be written down directly.
@@ -73,7 +73,8 @@ class AssembledFarJumpTests(unittest.TestCase):
         self.assertNotIn("far_default", record)
         line, = owner.lines()
         self.assertIn("; " + owner_switch.FAR_JUMPS_RULE.format(schema=far_jump.SCHEMA, count=3), line)
-        # The walk took each through X1's own branch: its instructions are marked for every successor rule.
+        # The walk took each through the far-jump rule's own branch: its instructions are marked for every
+        # successor rule.
         self.assertEqual({item.address: item.far_jump_target for item in walked
                           if getattr(item, "far_jump_target", None) is not None}, owner.far_jumps)
         self.assertEqual(far_jump.record(walked, A), record["far_jumps"]["edges"])
@@ -89,7 +90,7 @@ class AssembledFarJumpTests(unittest.TestCase):
         self.assertIn(owner_switch.FAR_JUMPS_RULE.format(schema=far_jump.SCHEMA, count=1), line)
 
     def test_the_far_default_is_kept_as_before(self):
-        # Every BL reaches the guard's own default: the far default rule takes them, not X1.
+        # Every BL reaches the guard's own default: the far default rule takes them, not the far-jump rule.
         f = self.owner(guard="cmp r0, #2\nbls dispatch\nbl default\n", case0="movs r0, #1\nb tail",
                        case1="movs r0, #2\nb tail", case2="movs r0, #3\nb tail")
         proof = self.walk(f, active=False)
@@ -332,8 +333,8 @@ u32 func_08000200(u32 phase, u32 value)
 
 @unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
 class OwnerSwitchRouteReachTests(unittest.TestCase):
-    """X1's successor-site reach check (test_far_jumps.FarJumpNativeTests, default routes) on the routes
-    whose owner switch walk takes far jumps: each is issued and replayed in process under a profiler, and
+    """The far-jump rule's successor-site reach check (test_far_jumps.FarJumpNativeTests, default routes) on
+    the routes whose owner switch walk takes far jumps: each is issued and replayed in process under a profiler, and
     every successor-computing kit function it runs must honour far jumps (not SELECTOR)."""
 
     ROUTES = (("far default off", "far", far_default.FAR_SWITCH % dict(parameters="", before=""), "FAR_DEFAULT"),

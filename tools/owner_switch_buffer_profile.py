@@ -156,13 +156,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
-# agbcc's far jumps beside the owner switch: the kit's X1 rule (far_jump_profile) on the owner's own walk.
+# agbcc's far jumps beside the owner switch: the far-jump rule (far_jump_profile) on the owner's own walk.
 FAR_JUMPS_RULE = ('far jumps ({schema}): {count}, each the canonical pair to an instruction of the owner graph '
-                  'that is no symbol start, walked by X1')
+                  'that is no symbol start, walked by that rule')
 
 
 class FarJumps:
-    """Same-owner BLs of the owner switch as X1 far jumps; False restores `owner switch excludes local BL control`."""
+    """Same-owner BLs of the owner switch as far jumps; False restores `owner switch excludes local BL control`."""
     enabled = True
 
 
@@ -170,12 +170,13 @@ FAR_JUMPS = FarJumps()
 
 
 def far_jumps(instructions, address, end, branches, calls, starts):
-    """{site: target} of the owner graph's same-owner BLs once each is X1's far-jump candidate.
+    """{site: target} of the owner graph's same-owner BLs once each is a far-jump candidate.
 
     branches are owner_graph_profile.graph's same-owner BL edges, instructions its decoded code
     ranges (a table, pool or pointer word is never one).  Each site must be far_jump.target's
     canonical pair with no call binding; each target an instruction of the owner graph and no mapped
-    symbol start.  The walk takes them through X1's own branch, which marks them and proves LR dead.
+    symbol start.  The walk takes them through the far-jump rule's own branch, which marks them and proves LR
+    dead.
     """
     import far_jump_profile as far_jump
     require(FAR_JUMPS.enabled and far_jump.POLICY.enabled and branches, 'owner switch excludes local BL control')
@@ -300,7 +301,7 @@ class OwnerSwitch:
         self.returns_end = bool(self.returns) and not any(edges[site] for site in self.returns)
         require(plain or not branches, 'owner switch excludes local BL control')
         # The walk takes the far default arm as a jump; match.verify_leaf_instructions re-derives it.
-        # Several tables, or any BL the far default rule refuses, take every same-owner BL as an X1
+        # Several tables, or any BL the far default rule refuses, take every same-owner BL as a
         # far jump instead (far_jumps); the two are never mixed.
         self.far_jumps = {}
         try:
@@ -411,7 +412,8 @@ class OwnerSwitch:
 
     @staticmethod
     def far_jumps_detail(record):
-        """The owner switch line's statement of its X1 far jumps; their edges are X1's own `* far jumps:` line."""
+        """The owner switch line's statement of its far jumps; their edges are the far-jump rule's own
+        `* far jumps:` line."""
         if 'far_jumps' not in record:
             return ''
         jumps = record['far_jumps']

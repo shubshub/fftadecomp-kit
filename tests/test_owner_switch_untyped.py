@@ -415,8 +415,8 @@ def shapes(root, patches=()):
 
 @unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
 class NativeShape(unittest.TestCase):
-    """match.py's default path on compiled untyped owners: two tables or X1 far jumps refuse with UNTYPED_SHAPE;
-    one table with its far default arm is admitted."""
+    """match.py's default path on compiled untyped owners: two tables or far jumps (thumb-same-owner-far-jump-v1)
+    refuse with UNTYPED_SHAPE; one table with its far default arm is admitted."""
 
     @classmethod
     def setUpClass(cls):
@@ -452,7 +452,8 @@ class NativeShape(unittest.TestCase):
         self.assertShapeRefused(code, report)
 
     def test_an_untyped_owner_with_far_jumps_refuses(self):
-        # Without the far default rule, X1 takes the guard's far BL and every other same-owner BL as far jumps.
+        # Without the far default rule, the far-jump rule takes the guard's far BL and every other same-owner BL
+        # as far jumps.
         code, report, built = shapes(self.far, [(owner_switch.FAR_DEFAULT, 'enabled', False)])
         self.assertTrue(any(count == 1 and jumps for count, jumps in built), built)
         self.assertShapeRefused(code, report)

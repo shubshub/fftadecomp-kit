@@ -655,7 +655,7 @@ class FrameWordsAnalysis(sip.Analysis):
             target = site + 4 + (offset - 0x800000 if offset & 0x400000 else offset)
             state = state.copy()
             if site in self.far_jumps:
-                # X1: a far jump the core walked changes PC and LR only (no callee, no clobber).
+                # A far jump the core walked changes PC and LR only (no callee, no clobber).
                 outgoing = super().step(state, site)
                 for _, after in outgoing:
                     after.ids[14] = None

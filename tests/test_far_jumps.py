@@ -265,12 +265,12 @@ class FarJumpWalkTests(unittest.TestCase):
             walk(jump(tail=half(0xB500, 0xBC02, 0xBC04, 0x4710)))
 
     def test_the_continuation_in_lr_is_never_read_on_any_later_path(self):
-        # rv-X1 M03/R33: 20e movs r0,#1; 210 mov r0, lr: the read is one instruction past the target.
+        # 20e movs r0,#1; 210 mov r0, lr: the read is one instruction past the target.
         with self.assertRaisesRegex(ValueError, r"far jump: the continuation in LR is read at 0x08000210"):
             walk(jump(tail=half(0x2001, 0x4670, 0xBC02, 0x4708)))
 
     def test_an_instruction_that_reads_and_writes_lr_reads_it_first(self):
-        # rv-X1 M14/R27: 20e add lr, r0 reads the continuation before it writes LR.
+        # 20e add lr, r0 reads the continuation before it writes LR.
         with self.assertRaisesRegex(ValueError, r"far jump: the continuation in LR is read at 0x0800020E"):
             walk(jump(tail=half(0x4486, 0x4672, 0xBC02, 0x4708)))
 
@@ -446,7 +446,7 @@ def stack_walk(root_code, calls, callees):
     return instructions, proof
 
 
-# rv-X1 C09: 200 push {lr}; 202 sub sp,#8; 204 mov r1,sp; 206 bl 400 (a buffer call); 20a mov r1,sp; 20c bl 214
+# 200 push {lr}; 202 sub sp,#8; 204 mov r1,sp; 206 bl 400 (a buffer call); 20a mov r1,sp; 20c bl 214
 # (the far jump, r1 = sp across it); 210 movs r0,#0; 212 nop; 214 bl 410 (gets r1 = sp); 218 movs r1,#0;
 # 21a add sp,#8; 21c pop {r0}; 21e bx r0
 ROOT_ALIAS_ACROSS = body(half(0xB500, 0xB082, 0x4669), bl(0x08000206, 0x08000400), half(0x4669),
@@ -458,7 +458,7 @@ STORES_RAW = half(0x8008, 0x80C8, 0x4770)            # strh r0,[r1]; strh r0,[r1
 
 class AliasAcrossFarJumpTests(unittest.TestCase):
     def test_a_frame_alias_crosses_the_jump_and_keeps_its_bounds(self):
-        # rv-X1 M17: the jump changes no register but LR, so r1 = sp reaches the call at 214 and the
+        # The jump changes no register but LR, so r1 = sp reaches the call at 214 and the
         # callee is walked with it: in bounds it is admitted and inspected ...
         instructions, proof = stack_walk(ROOT_ALIAS_ACROSS, ROOT_ALIAS_CALLS,
                                          [(0x08000400, STORES_RAW), (0x08000410, STORES_RAW)])
@@ -471,7 +471,7 @@ class AliasAcrossFarJumpTests(unittest.TestCase):
 
 
 class LifetimeTests(unittest.TestCase):
-    """K5 (closure_slot_profile.check_lifetime) over a walked root with a far jump (rv-X1 L01/L01b/L02)."""
+    """K5 (closure_slot_profile.check_lifetime) over a walked root with a far jump."""
     # 200 push {lr}; 202 sub sp,#8; 204 add sp,#8 (the release); 206 cmp r0,#0; 208 beq 20e; 20a the far jump
     # (or b 212; nop); 20e movs r0,#1; 210 b 216; 212 sub sp,#8 (an allocation after the release); 214 add sp,#8;
     # 216 pop {r1}; 218 bx r1
@@ -537,7 +537,7 @@ OUTSIDE = "strh r0, [r1, #8]\nbx lr"
 # A callee with a far jump of its own (+2 -> +8), and the same reading the continuation.
 CALLEE_FAR = "push {lr}\nbl 1f\nmovs r0, #9\n1: strh r0, [r1]\nstrh r0, [r1, #6]\npop {r0}\nbx r0"
 CALLEE_LR = "push {lr}\nbl 1f\nmovs r0, #9\n1: mov r2, lr\nstrh r0, [r1]\nstrh r0, [r1, #6]\npop {r0}\nbx r0"
-# rv-X1's K5 cases: the adapter releases its frame, then branches to a new allocation (6:) or past it.
+# The K5 cases: the adapter releases its frame, then branches to a new allocation (6:) or past it.
 K5_RELEASE = "sub sp, #8\nadd sp, #8\ncmp r0, #0\nbeq 5f\n"
 K5_TAIL = "5: movs r3, #0\nb 7f\n6: sub sp, #8\nadd sp, #8\n7: "
 K5_NO_REALLOCATION = "5: movs r3, #0\nb 7f\n6: movs r3, #1\n7: "
@@ -643,7 +643,7 @@ class FarJumpNativeTests(unittest.TestCase):
                                   large=True, function_literal_thunks=True))
 
     def test_closure_lifetime_follows_a_callee_far_jump(self):
-        # rv-X1 K5: the adapter (walked in the closure-slot retry) releases its frame, then reaches a new
+        # K5: the adapter (walked in the closure-slot retry) releases its frame, then reaches a new
         # allocation through a far jump: the lifetime check must follow the jump as it follows a B.
         for name, jump in (("k5_far", "bl 6f"), ("k5_near", "b 6f")):
             with self.subTest(name):

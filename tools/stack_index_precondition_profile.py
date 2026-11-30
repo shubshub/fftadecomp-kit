@@ -626,7 +626,7 @@ class Analysis:
         self.check = False
         self.switch_site = None
         self.switch_edges = ()
-        # X1 (far_jump_profile): the far jumps the core walk took, site -> target; set by prove_words.
+        # The far jumps the core walk took (far_jump_profile), site -> target; set by prove_words.
         self.far_jumps = {}
         thresholds = {0, MASK}
         for bit in range(33):

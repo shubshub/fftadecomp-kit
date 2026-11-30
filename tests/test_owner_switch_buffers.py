@@ -204,7 +204,7 @@ class OwnerSwitchTests(unittest.TestCase):
 
     # Obligation 3: a closed owner graph without local BL; runtime thunks stay the walk's refusal.
 
-    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, X1 on the owner walk) take
+    # The owner switch's far jumps (owner_switch_buffer_profile.FAR_JUMPS, the far-jump rule on the owner walk) take
     # these BLs; with that rule off, this rule's own refusal stands (test_owner_switch_far_jumps).
     @patch.object(owner_switch.FAR_JUMPS, "enabled", False)
     def test_local_bl_is_refused(self):
