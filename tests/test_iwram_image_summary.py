@@ -471,7 +471,7 @@ class WalkTests(unittest.TestCase):
                                f"0x03005E78 at 0x{site:08X}: count 16, destination sp+0; returns r2=sp+16; "
                                f"keeps none; drops r0=sp+0; pointer words 0; contract 4 cases {digest}")
         self.assertIn(line, proof.loop_replay_lines())
-        # E's line and premise stay; the routine's bytes are a dependency, as a walked callee's are.
+        # The image rule's line and premise stay; the routine's bytes are a dependency, as a walked callee's are.
         self.assertTrue(any(text.startswith(iwram.FIELD) for text in iwram.lines(proof)))
         self.assertEqual(proof.dependencies[CLEAR], bytes(proof.span(CLEAR)))
         self.assertEqual(proof.iwram_image_calls, {(site, CLEAR)})
