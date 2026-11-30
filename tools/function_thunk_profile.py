@@ -503,6 +503,7 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                         # The reviewed fresh-block entries go with them (fresh_block_profile).
                         import fresh_block_profile as fresh_block
                         import default_stack_index_profile as default_index
+                        import call_via_premise_profile as call_via_premise
                         default_route = buffer_stack_arguments is True and unit_arguments is None
                         make_proof = lambda: BufferCallProof(
                             rom, mapping, stack_arguments=buffer_stack_arguments, loop_replay=True,
@@ -512,7 +513,8 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             forward_slots=buffer_stack_arguments is True,
                             fresh_blocks=fresh_block.snapshot(root) if default_route else None,
                             stack_index_premises=default_index.snapshot(root) if buffer_stack_arguments is True
-                            else None)
+                            else None,
+                            call_via_premises=call_via_premise.snapshot(root) if default_route else None)
                         plain = lambda candidate: verify_leaf_instructions(
                             got, address, True, calls, buffer_proof=candidate, incoming_narrow_reads=True)
                         import function_literal_exit_scratch_profile as function_exit

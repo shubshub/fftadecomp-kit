@@ -76,6 +76,7 @@ import callee_stack_index_profile as callee_index
 import released_scratch_profile as released_scratch
 import iwram_image_profile as iwram_image
 import fresh_block_profile as fresh_block
+import call_via_premise_profile as call_via_premise
 import readonly_initializer_profile as readonly
 import standing_premise
 import stack_pointer_compare_profile as sp_compare
@@ -2669,9 +2670,11 @@ def verify_function_addresses(data, address, rom, mapping, data_mapping, manifes
     return instructions, CALL_SUMMARY if calls else "closed leaf CFG"
 
 
-def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None, *, root=None):
+def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None,
+                            call_via_premises=None, *, root=None):
     """``premises``: the decomp's reviewed stack-index premise file, for the default retry;
-    ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile); ``root``: the decomp
+    ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile);
+    ``call_via_premises``: its reviewed call-via premise file (call_via_premise_profile); ``root``: the decomp
     root the report is for, which the closure-slot retry's K6 requires (closure_slot_profile)."""
     import default_stack_index_profile as default_index
     calls, literals = function_address_bindings(data, address, rom, mapping, None, manifest,
@@ -2681,7 +2684,8 @@ def verify_function_buffers(data, address, rom, mapping, manifest, premises=None
 
     make_proof = lambda: FunctionBufferCallProof(
         rom, mapping, stack_arguments=True, loop_replay=True, dead_registers=True, call_via_targets=True,
-        forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises)
+        forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises,
+        call_via_premises=call_via_premises)
     if make_proof().span(address) != data:
         raise ValueError("function-buffer caller requires an exact complete mapped span")
     # The default retries: a variable stack index (default_stack_index_profile) or closure words
@@ -4105,14 +4109,16 @@ Ledgers = collections.namedtuple("Ledgers", (
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
     "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
-    "closure_captures", "forward_reserved_records", "conflicted_joins", "released_joins", "callee_index_retries"))
+    "closure_captures", "forward_reserved_records", "conflicted_joins", "released_joins", "callee_index_retries",
+    "call_via_premise_uses"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
 # * "premise": records whose report lines state a premise.  The inspection is premise-bearing when one is new:
 #   a loop replay that trusts a register across an unwalked call, a BIOS summary, a call-via target resting on
 #   crossed calls, a forwarded-slot release or trusted call, a store bound (STORE premise; its measure pass ends
-#   paths unverified), a motion wrapper summary, a boot-image call or summary, or a fresh-block row;
+#   paths unverified), a motion wrapper summary, a boot-image call or summary, a fresh-block row or a call-via
+#   premise row;
 # * "evidence": premise-free records, dropped with a replaced inspection as the refused-inspection fallback drops
 #   them (the call is then one the walk does not inspect);
 # * "kept": the released-scratch rule's ledgers, which a later call of an inner callee reads; a replaced
@@ -4129,7 +4135,8 @@ LEDGER_KINDS = dict(
     store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
     image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence",
-    conflicted_joins="evidence", released_joins="evidence", callee_index_retries="premise")
+    conflicted_joins="evidence", released_joins="evidence", callee_index_retries="premise",
+    call_via_premise_uses="premise")
 
 
 def _ledger_premised(name, before, after):
@@ -4203,7 +4210,7 @@ class BufferCallProof:
     def __init__(self, rom, mapping, stack_arguments=False, *, discarded_exit_scratch=None, bios_fill_proof=None,
                  loop_replay=False, bios_wrappers=False, copy_helper_index=None,
                  switch_callee_index=None, dead_registers=False, call_via_targets=False, forward_slots=False,
-                 fresh_blocks=None, stack_index_premises=None):
+                 fresh_blocks=None, stack_index_premises=None, call_via_premises=None):
         # Exact call-via targets (call_via_target_profile) on the default route only: its
         # constructors and their replays opt in; every other route keeps the thunk refusal.
         self.call_via_targets = call_via_targets is True
@@ -4282,6 +4289,20 @@ class BufferCallProof:
         self.fresh_block_entries = fresh_block.parse(fresh_blocks)
         self.fresh_block_checked = {}
         self.fresh_block_uses = set()
+        if call_via_premises is not None:
+            # call_via_premise_profile: the decomp's reviewed config/call_via_premises.json bytes, on exactly
+            # the proofs that take fresh-block entries (it names one exact call-via target per row).
+            if stack_arguments is not True or type(self) not in (BufferCallProof, FunctionBufferCallProof) or \
+                    self.call_via_targets is not True:
+                raise ValueError("call-via premises require the plain or function-literal stack-argument proof "
+                                 "with call-via targets")
+        self.call_via_premises = call_via_premises
+        self.call_via_premise_entries = call_via_premise.parse(call_via_premises)
+        self.call_via_premise_checked = {}
+        self.call_via_premise_uses = set()
+        # (callee, the call that entered its walk) for every active callee walk, innermost last: a call-via
+        # premise row applies only in the walk its entering call began (call_via_premise_profile).
+        self.call_via_entered = []
         self.discarded_exit_scratch_sites = set()
         self.rom = rom
         self.entries = json.loads(mapping) if mapping is not None else []
@@ -4598,7 +4619,8 @@ class BufferCallProof:
             (dict(self.image_summaries.contracts), dict(self.image_summaries.observations)),
             closure_captures=closure.capture_snapshot(self),
             conflicted_joins=set(self.conflicted_joins), released_joins=set(self.released_joins),
-            callee_index_retries=set(self.callee_index_retries))
+            callee_index_retries=set(self.callee_index_retries),
+            call_via_premise_uses=set(self.call_via_premise_uses))
 
     def _premised_since(self, saved, now=None):
         """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
@@ -4630,6 +4652,7 @@ class BufferCallProof:
             self.motion_summaries.restore(saved.motion)
         self.iwram_image_calls = set(saved.iwram_image_calls)
         self.fresh_block_uses = set(saved.fresh_block_uses)
+        self.call_via_premise_uses = set(saved.call_via_premise_uses)
         if self.default_forwarding:
             for ledger, values in ((self.forward_slot_records, saved.forward_slot_records),
                                    (self.forward_trusted_calls, saved.forward_trusted_calls),
@@ -4709,6 +4732,7 @@ class BufferCallProof:
         self.active.add(address)
         if self.forward_reserved is not None:
             self.forward_reserved[address] = set()
+        self.call_via_entered.append((address, site))
         # No entry survives from an earlier pass: an early return below records none.
         self.callee_clobbers.pop(address, None)
         self.callee_trusted.pop(address, None)
@@ -5177,6 +5201,7 @@ class BufferCallProof:
             self.active.remove(address)
             if self.forward_reserved is not None:
                 self.forward_reserved.pop(address, None)
+            self.call_via_entered.pop()
 
     def forwarded_frame_change(self, aliases, before, after, by_address, *, writes, site=None):
         """Apply an SP move from ``before`` to ``after`` words to forwarded slots and released words.
@@ -5406,6 +5431,7 @@ class BufferCallProof:
         lines.extend(forwarded_slots_profile.lines(self))
         lines.extend(iwram_image.lines(self))
         lines.extend(fresh_block.lines(self))
+        lines.extend(call_via_premise.lines(self))
         lines.extend(released_scratch.lines(self))
         lines.extend(far_jump.lines(self))
         return lines
@@ -5464,6 +5490,11 @@ class BufferCallProof:
             # Only a walk that forwarded a reviewed fresh-block word adds the entry it relied on.
             digest.update(len(fresh).to_bytes(8, "little"))
             digest.update(fresh)
+        premised = call_via_premise.fingerprint_payload(self)
+        if premised is not None:
+            # Only a walk that resolved a call through a reviewed call-via premise row adds the entry it relied on.
+            digest.update(len(premised).to_bytes(8, "little"))
+            digest.update(premised)
         image = iwram_image.fingerprint_payload(self)
         if image is not None:
             # Only a walk that called into the boot IWRAM image adds its evidence and premise.
@@ -8456,6 +8487,7 @@ def main():
                                                   data_relocations, function_relocations,
                                                   index=empty_index, premises=default_index.snapshot(ROOT),
                                                   fresh_blocks=fresh_block.snapshot(ROOT),
+                                                  call_via_premises=call_via_premise.snapshot(ROOT),
                                                   readonly_initializer=readonly_binding or None, root=ROOT)
                         else:
                             # The buffer proof binds a call-via call by its canonical thunk name (T1);
@@ -8466,7 +8498,7 @@ def main():
                                 for site, target in sorted(calls.items())])
                             verified_instructions, buffer_proof = verify_function_buffers(
                                 got, addr, rom, mapping, buffer_manifest, default_index.snapshot(ROOT),
-                                fresh_block.snapshot(ROOT), root=ROOT)
+                                fresh_block.snapshot(ROOT), call_via_premise.snapshot(ROOT), root=ROOT)
                             address_manifest = buffer_manifest
                     except ValueError as buffer_error:
                         raise ValueError(f"{address_error}; "
@@ -8511,7 +8543,8 @@ def main():
                         switch_callee_index=inert_spin.index_snapshot(ROOT), dead_registers=True,
                         call_via_targets=default_route, forward_slots=True,
                         fresh_blocks=fresh_block.snapshot(ROOT) if default_route else None,
-                        stack_index_premises=default_index.snapshot(ROOT))
+                        stack_index_premises=default_index.snapshot(ROOT),
+                        call_via_premises=call_via_premise.snapshot(ROOT) if default_route else None)
                     # A frame-buffer owner's R2/R3 exit scratch (function_literal_exit_scratch_profile).
                     stack_buffer_walk = lambda proof: function_exit.walk(
                         proof, got, addr, mapping, lambda: verify_leaf_instructions(
@@ -8540,6 +8573,7 @@ def main():
                                           premises=default_index.snapshot(ROOT),
                                           store_bound_premises=store_bound.snapshot(ROOT),
                                           fresh_blocks=fresh_block.snapshot(ROOT),
+                                          call_via_premises=call_via_premise.snapshot(ROOT),
                                           readonly_initializer=readonly_binding or None, root=ROOT)
             if readonly_binding and data_buffer_evidence is None:
                 raise ValueError("a read-only initialiser is admitted only with data-buffer evidence")

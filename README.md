@@ -2265,6 +2265,51 @@ A report that relied on it prints the row and the review text verbatim on
 one `* buffer fresh block premise:` line and binds both into its buffer
 fingerprint. Synthetic boundaries are in `tests/test_fresh_block_premises.py`.
 
+### One proved callback for a call-via site
+
+`0x08005C04` sends a message to a task: it reads the task's callback with
+`ldr r3, [r0]` and calls it through `_call_via_r3` with the caller's message,
+often a frame object. The callback comes from the heap, so the walk has no
+value for `r3` (no exact fact and no strict value) and refuses the call.
+
+Which callback the task holds at one particular call is a fact about game
+state that a review can prove from the ROM: the writers of the field the
+task comes from, the creator that stored the callback, and that nothing
+rewrites it. It is admitted only through a reviewed, per-address entry in
+the decomp's `config/call_via_premises.json` (`call_via_premise_profile`,
+on exactly the proofs that take fresh-block entries). An entry is keyed by
+the function holding the entering call. Each row names the call `V`
+(`bl F`), the function `F`, the call-via site `S` in `F`, its register, the
+object register and word offset the register is loaded from, and exactly
+one target. The kit checks each row against the bytes and refuses the
+entry when anything differs:
+- `V` lies in the keyed function and is `bl F`; `F` and the keyed function
+  are unique indexed Thumb entries;
+- `S` lies in `F` and is `bl _call_via_rN` for the row's register, a
+  canonical thunk;
+- on every path of `F` from its entry to `S`, `rN` holds the word loaded
+  from `[entry R<object> + offset]` and nothing else (a forward walk joining
+  every path; control flow it cannot follow refuses), and no call (a `bl`
+  out of `F`, an SWI) and no store other than a PUSH lies on any path that
+  reaches `S`, so the premise is about exactly that load: the word the
+  object holds when `F` is entered;
+- the target is an odd indexed Thumb entry the call-via rule accepts, outside
+  `F` and the keyed function (a callback that re-enters either is a
+  recursion the walk does not model);
+- each `(V, S)` pair is listed once in the file.
+
+A row is consulted only at `S` in the callee walk that `V` began, and only
+when the call-via rule has no exact value of its own: a fact or a strict
+value always wins. The call is then checked as `bl target`, the way an
+exact call-via target is (kind `premise`, origin `V`): the callback is
+walked from the call's state and refuses as any callee does. A report that
+relied on a row prints the row and the review text verbatim on one
+`* buffer call-via reviewed premise:` line with the schema
+`call-via-premise-target-v1` and binds both into its buffer fingerprint.
+The field is its own: the `* buffer call-via premise:` lines are the
+call-via rule's unproved crossing premises.
+Synthetic boundaries are in `tests/test_call_via_premises.py`.
+
 ### A compiler read-only initialiser on the default path
 
 agbcc lowers a local aggregate with a constant initialiser
