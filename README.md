@@ -1933,9 +1933,9 @@ LDM or STM through its own frame addresses refuses when it touches a reserved
 word (`forwarded buffer pointer word is reachable through the callee's own
 frame addresses: ... reaches a reserved forwarded pointer word`), and so does
 every access in the walk of a callee given one of those addresses, at any
-depth; a copy-helper, motion-wrapper, BIOS or runtime summary that would take
-one refuses outright (it proves no extent against the words), and so does a
-variable stack index in the callee. Incoming-word reads by SP stay the
+depth; a copy-helper, motion-wrapper, boot-image routine, BIOS or runtime
+summary that would take one refuses outright (none checks its extent against
+the words), and so does a variable stack index in the callee. Incoming-word reads by SP stay the
 alias-path walk's. The re-run only refuses: its records are dropped, no
 premise is added, and the callee's own addresses kept in R4-R11 across a call
 are trusted as before.
@@ -1954,7 +1954,8 @@ it. Both are bound into the
 buffer proof fingerprint only when something was forwarded, so every other
 report keeps its fingerprint. `tests/test_default_forwarded_slots.py` covers
 each rule with assembled bodies, `tests/test_forwarded_reserved_words.py` the
-reserved words, with assembled bodies and two forwarders compiled by agbcc.
+reserved words, with assembled bodies and two forwarders compiled by agbcc, and
+`tests/test_forwarded_reserved_image.py` the boot-image summary beside them.
 
 ### Dead stack-address registers at calls
 
