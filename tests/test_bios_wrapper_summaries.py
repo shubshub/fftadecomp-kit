@@ -23,6 +23,7 @@ import bios_wrapper_summary_profile as bios
 
 BASE = match.ROM_BASE
 CALLEE = BASE + 0x100
+INNER = BASE + 0x200
 WRAPPERS = {
     0x08141860: "ArcTan2", 0x08141864: "BgAffineSet", 0x08141868: "CpuFastSet",
     0x0814186C: "CpuSet", 0x08141870: "Div", 0x08141874: "DivRem",
@@ -58,6 +59,20 @@ def owner(body, frame=8, after="movs r0, #0"):
             f"{body}\n{after}\n" + EPILOGUE.format(frame=frame))
 
 
+# The owner hands &local (entry-SP offset -16 of its 4-word frame) to the callee at 0x100.
+OWNER_PASSES_LOCAL = ("push {r4, lr}\nsub sp, #8\nmov r0, sp\nbl callee\nmovs r0, #0\nadd sp, #8\npop {r4}\n"
+                      "pop {r1}\nbx r1")
+
+
+def own_fill(control="movs r2, #1\nlsls r2, r2, #24\nadds r2, #16", source="mov r0, sp\nmovs r1, #5\nstrh r1, [r0]\n"
+             "movs r1, #6\nlsls r1, r1, #24\n", after="movs r0, #0", stored=True, tail=""):
+    """A walked callee that (``stored``) writes the owner's halfword through R0 and then calls CpuSet with
+    a halfword of its own 4-word frame (entry-SP offset -16) as the source and 0x06000000 as the destination."""
+    store = "movs r1, #0\nstrh r1, [r0]\n" if stored else ""
+    return (f"push {{r4, lr}}\nsub sp, #8\n{store}{source}{control}\nbl CpuSet\n{after}\n"
+            f"{tail}add sp, #8\npop {{r4}}\npop {{r1}}\nbx r1")
+
+
 def fill(control="movs r2, #1\nlsls r2, r2, #24\nadds r2, #16", source="mov r0, sp",
          target="CpuSet", after="movs r0, #0", frame=8, before=""):
     """The 0800DAB8 shape: a local fill value, an external destination in R5."""
@@ -76,11 +91,15 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def build(self, caller, callee="bx lr", bodies=None, rows=None):
+    def build(self, caller, callee="bx lr", bodies=None, rows=None, inner=None):
+        """``inner``: a third function at 0x200 (INNER), for walks two callees deep."""
         bodies = dict(BODIES, **(bodies or {}))
-        labels = [label for name in ("caller", "callee", *WRAPPERS.values()) for label in (name, name + "_end")]
+        functions = ("caller", "callee") + (("inner",) if inner is not None else ())
+        labels = [label for name in (*functions, *WRAPPERS.values()) for label in (name, name + "_end")]
         text = (".syntax unified\n.arch armv4t\n.thumb\n.text\n.global " + ", ".join(labels) + "\n"
                 f"caller:\n{caller}\n.align 2\n.ltorg\ncaller_end:\n.org 0x100\ncallee:\n{callee}\ncallee_end:\n")
+        if inner is not None:
+            text += f".org 0x200\ninner:\n{inner}\ninner_end:\n"
         for address, name in sorted(WRAPPERS.items()):
             text += f".org 0x{address - BASE:x}\n{name}:\n{bodies[name]}\n{name}_end:\n"
         assembly = self.root / "fixture.s"
@@ -95,7 +114,7 @@ class BiosWrapperSummaryTests(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
         image = match.elf_image((self.root / "f.elf").read_bytes())
         symbols = {symbol["name"]: symbol["value"] for symbol in image["symbols"]}
-        names = ("caller", "callee", *WRAPPERS.values())
+        names = (*functions, *WRAPPERS.values())
         entries = rows if rows is not None else [
             {"rom": f"0x{symbols[name]:08X}", "end": f"0x{symbols[name + '_end']:08X}", "mode": "thumb"}
             for name in names]
@@ -295,6 +314,203 @@ class BiosWrapperSummaryTests(unittest.TestCase):
                   "bl CpuSet\nmovs r0, #0\npop {r4}\npop {r1}\nbx r1")
         self.refused(r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is "
                      r"summarised only at the owner's own call", caller, callee)
+
+    # A walked callee's own memory-wrapper calls (NESTED_OWN_POLICY) -------------
+
+    def test_a_walked_callees_own_fill_is_discharged_over_its_cfg(self):
+        # The 0810EC04 shape: the owner hands &local to a callee, which writes it and then fills an
+        # external destination from a halfword of its own frame.
+        proof = self.walk(OWNER_PASSES_LOCAL, own_fill(), stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["routine"], site["source"], site["destination"], site["unit"], site["count"],
+                          site["killed"]), ("CpuSet", [-16, 2], None, 2, None, [0]))
+        self.assertEqual(site["control"], [0x01000010, 0xFFFFFFFF ^ 0x01000010])
+        self.assertEqual(site["nested"], dict(callee=CALLEE, end=CALLEE + len(self.callee_bytes()), depth=1))
+        self.assertTrue(CALLEE < site["site"] < site["nested"]["end"])
+        self.assertFalse(proof.bios_summaries.pending or proof.bios_summaries.nested_pending)
+        self.assertEqual(proof.inspected_frames, [])
+        summary, gbatek, outputs, trusted, manifest, nested = proof.bios_summary_lines()
+        self.assertEqual([gbatek, outputs, trusted], PREMISE_LINES)
+        self.assertEqual(summary, f"* buffer BIOS summaries: `{bios.SCHEMA}` {bios.CONTRACT}")
+        self.assertEqual(json.loads(manifest.split("`")[1])["memory_sites"], [site])
+        self.assertEqual(nested, f"* buffer BIOS nested call: CpuSet at 0x{site['site']:08X} is the own call of "
+                                 f"walked callee 0x{CALLEE:08X} (span end 0x{site['nested']['end']:08X}, walk "
+                                 "depth 1): every local address it receives is in that callee's own frame "
+                                 "(offsets from its entry SP), and the call is discharged over that callee's "
+                                 "complete CFG by the owner rule's control-word, span and kill proofs, with the "
+                                 "callee as the owner of its frame")
+
+    def callee_bytes(self):
+        rows = {int(row["rom"], 16): int(row["end"], 16) for row in json.loads(self.mapping)}
+        return self.rom[CALLEE - BASE:rows[CALLEE] - BASE]
+
+    def test_an_owner_call_has_no_nested_key_or_line(self):
+        proof = self.walk(fill())
+        (site,) = self.memory(proof)
+        self.assertNotIn("nested", site)
+        self.assertFalse([line for line in proof.bios_summary_lines()
+                          if line.startswith("* buffer BIOS nested call")])
+
+    def test_a_callee_two_deep_is_the_owner_of_its_own_frame(self):
+        # The owner's address goes through the callee to the inner function, which fills from its own halfword.
+        callee = "push {r4, lr}\nbl inner\nmovs r0, #0\npop {r4}\npop {r1}\nbx r1"
+        proof = self.walk(OWNER_PASSES_LOCAL, callee, inner=own_fill(), stack_arguments=True)
+        (site,) = self.memory(proof)
+        self.assertEqual((site["nested"]["callee"], site["nested"]["depth"], site["source"]), (INNER, 2, [-16, 2]))
+
+    def test_an_owner_address_handed_down_keeps_the_refusal(self):
+        # The callee passes the owner's own address on as the CpuSet source: not the callee's own call.
+        callee = ("push {r4, lr}\nmovs r1, #6\nlsls r1, r1, #24\nmovs r2, #1\nlsls r2, r2, #24\nadds r2, #2\n"
+                  "bl CpuSet\nmovs r0, #0\npop {r4}\npop {r1}\nbx r1")
+        self.refused(r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is "
+                     r"summarised only at the owner's own call", OWNER_PASSES_LOCAL, callee, stack_arguments=True)
+
+    def test_an_owner_address_inside_an_inner_walk_keeps_the_refusal(self):
+        # The callee hands its OWN local to the inner function, whose CpuSet then receives an address of a
+        # frame other than its own while the callee's frame walk is still running: still refused.
+        callee = ("push {r4, lr}\nsub sp, #8\nmovs r1, #0\nstrh r1, [r0]\nmov r0, sp\nbl inner\nmovs r0, #0\n"
+                  "add sp, #8\npop {r4}\npop {r1}\nbx r1")
+        inner = ("push {r4, lr}\nmovs r1, #6\nlsls r1, r1, #24\nmovs r2, #1\nlsls r2, r2, #24\nadds r2, #2\n"
+                 "bl CpuSet\nmovs r0, #0\npop {r4}\npop {r1}\nbx r1")
+        self.refused(r"buffer callee 0x08000200: buffer callee 0x0814186C: BIOS memory wrapper is "
+                     r"summarised only at the owner's own call", OWNER_PASSES_LOCAL, callee, inner=inner,
+                     stack_arguments=True)
+
+    def test_the_nested_frame_is_the_innermost_running_frame_walk(self):
+        self.build(fill())
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        summaries = proof.bios_summaries
+        self.assertIsNone(summaries.nested_frame(proof, CALLEE + 4))
+        proof.inspected_frames = [(BASE, BASE + 0x20), (CALLEE, CALLEE + 0x20)]
+        self.assertEqual(summaries.nested_frame(proof, CALLEE + 4), (CALLEE, CALLEE + 0x20))
+        for site in (CALLEE - 2, CALLEE + 0x20, BASE + 4):
+            with self.subTest(site=site):
+                self.assertIsNone(summaries.nested_frame(proof, site))
+        with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.assertIsNone(summaries.nested_frame(proof, CALLEE + 4))
+        summaries.owner = (b"", BASE, {}, {})
+        self.assertIsNone(summaries.nested_frame(proof, CALLEE + 4))
+        # A proof built without the base constructor has no running frame walk.
+        self.assertIsNone(bios.BiosWrapperSummaries().nested_frame(object(), CALLEE + 4))
+
+    def test_the_policy_object_restores_the_nested_refusal(self):
+        with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.refused(r"buffer callee 0x08000100: buffer callee 0x0814186C: BIOS memory wrapper is "
+                         r"summarised only at the owner's own call", OWNER_PASSES_LOCAL, own_fill(),
+                         stack_arguments=True)
+        # Without the stack-argument walk the callee's own frame is walked without the proof: unchanged.
+        self.refused(r"buffer callee 0x08000100: stack aliases cannot cross calls in caller-clobbered registers",
+                     OWNER_PASSES_LOCAL, own_fill())
+
+    def test_nested_calls_keep_every_owner_obligation(self):
+        # Each refusal is the owner rule's, raised when the callee's own frame walk ends.
+        prefix = r"buffer callee 0x08000100: buffer callee 0x0814186C: "
+        local_copy = "mov r1, sp\nmovs r0, #6\nlsls r0, r0, #24\n"
+        for name, callee, pattern in (
+                ("span past the callee's frame", own_fill(source=local_copy, control="movs r2, #16", stored=False),
+                 "buffer access is unaligned or outside allocated local words"),
+                ("unknown control", own_fill(source=local_copy, control="adds r2, r4, #0", stored=False),
+                 "BIOS copy source or local destination requires the whole control word on every path"),
+                ("carried register read", own_fill(after="adds r3, r0, #0\nmovs r0, #0\nmovs r3, #0"),
+                 "R0 carried a local pointer into BIOS CpuSet and is not written before any read, call or "
+                 "return"),
+                ("local in R2", own_fill(control="mov r2, sp"),
+                 "BIOS memory wrapper refuses a local pointer outside R0, R1 and the non-argument R3 and R12")):
+            with self.subTest(name=name):
+                self.refused(prefix + pattern, OWNER_PASSES_LOCAL, callee, stack_arguments=True)
+
+    def test_a_nested_call_that_stays_pending_refuses(self):
+        self.build(OWNER_PASSES_LOCAL, own_fill())
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        key = (CALLEE + 0x10, 0x0814186C, -16, None, ((False, False, True),) * 4, (), ())
+        proof.bios_summaries.nested_pending[key] = (CALLEE, CALLEE + 0x30, 1)
+        self.assertTrue(proof.bios_summaries.observed())
+        for method in ("fingerprint", "bios_summary_lines"):
+            with self.subTest(method=method), self.assertRaisesRegex(ValueError, "in a walked callee was not "
+                                                                                 "discharged"):
+                getattr(proof, method)()
+        # Another function's walk does not discharge it, and the owner's finish leaves it pending.
+        proof.bios_summaries.finish_nested(self.body, BASE, {}, {})
+        proof.bios_summaries.finish(self.body, BASE, {}, {})
+        self.assertIn(key, proof.bios_summaries.nested_pending)
+        # Its own callee's walk with another span end refuses rather than discharge it.
+        with self.assertRaisesRegex(ValueError, "BIOS nested call frame is not its callee's complete span"):
+            proof.bios_summaries.finish_nested(b"\x00" * 0x20, CALLEE, {}, {})
+        # A site that is not the callee's direct wrapper BL refuses in the callee's terms.
+        decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
+        decoder.detail = True
+        data = self.callee_bytes()
+        instructions = {item.address: item for item in decoder.disasm(data, CALLEE)}
+        edges = {address: (address + item.size,) if address + item.size in instructions else ()
+                 for address, item in instructions.items()}
+        proof.bios_summaries.nested_pending.clear()
+        proof.bios_summaries.nested_pending[(CALLEE, 0x0814186C, -16, None, ((False, False, True),) * 4, (), ())] = \
+            (CALLEE, CALLEE + len(data), 1)
+        with self.assertRaisesRegex(ValueError, "BIOS CpuSet site is not its direct BL in the walked callee CFG"):
+            proof.bios_summaries.finish_nested(data, CALLEE, instructions, edges)
+
+    def test_an_aborted_pass_drops_its_nested_records(self):
+        # Loop replay: a nested record made by the aborted joined pass never enters the evidence.
+        self.build(OWNER_PASSES_LOCAL, own_fill())
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True)
+        with self.assertRaisesRegex(ValueError, "snapshot of all four"):
+            proof.bios_summaries.restore(proof.bios_summaries.copy()[:3])
+        calls = []
+        original = match.BufferCallProof._check_arguments
+
+        def aborted(self, address, *args, replay, **context):
+            # Only the walk of the callee is aborted once (its wrapper call takes no _check_arguments pass).
+            calls.append((address, replay))
+            if address == CALLEE and not replay:
+                self.bios_summaries.nested_pending["stale"] = (CALLEE, CALLEE + 2, 1)
+                raise match._LoopReplayRequired()
+            return original(self, address, *args, replay=replay, **context)
+        with patch.object(match.BufferCallProof, "_check_arguments", aborted):
+            proof.check_arguments(CALLEE, {match.ARM_REG_R0: -8}, [(False, False, True)] * 2, {},
+                                  frozenset(), site=BASE + 4)
+        self.assertEqual([call for call in calls if call[0] == CALLEE], [(CALLEE, False), (CALLEE, True)])
+        self.assertNotIn("stale", proof.bios_summaries.nested_pending)
+        (site,) = self.memory(proof)
+        self.assertEqual(site["nested"]["callee"], CALLEE)
+
+    def test_a_refused_inspection_the_dead_register_rule_replaces_leaves_no_record(self):
+        # The callee writes R0 (its own &local) before reading the owner's address, makes its nested CpuSet
+        # call, and then lets its own frame address escape to memory: the inspection refuses after the nested
+        # record, the dead-register rule turns the call into an alias-free one, and the record goes with it.
+        escape = "mov r1, sp\nstr r1, [r4]\n"
+        callee = own_fill(stored=False, tail=escape)
+        self.build(OWNER_PASSES_LOCAL, callee)
+        proof = match.BufferCallProof(self.rom, self.mapping, stack_arguments=True, loop_replay=True,
+                                      bios_wrappers=True, dead_registers=True)
+        match.verify_leaf_instructions(self.body, BASE, True, buffer_proof=proof, call_resolver=proof.target,
+                                       incoming_narrow_reads=True)
+        self.assertTrue(proof.dead_registers.calls)
+        self.assertFalse(proof.bios_summaries.observed())
+        self.assertEqual(proof.bios_summary_lines(), [])
+        proof.fingerprint()
+        # Without the dead-register rule the same callee refuses outright.
+        self.refused(r"buffer callee 0x08000100: unsupported stack-alias use or escape", OWNER_PASSES_LOCAL,
+                     callee, stack_arguments=True)
+
+    def test_report_replay_binds_the_nested_call(self):
+        proof = self.walk(OWNER_PASSES_LOCAL, own_fill(), stack_arguments=True)
+        lines = proof.bios_summary_lines()
+        nested = lines[-1]
+        self.assertTrue(self.accepted(self.report(proof), stack_arguments=True))
+        for name, edited in (("no nested line", lines[:-1]),
+                             ("nested line twice", lines + [nested]),
+                             ("depth edited", lines[:-1] + [nested.replace("walk depth 1", "walk depth 2")]),
+                             ("callee edited", lines[:-1] + [nested.replace(f"0x{CALLEE:08X}", f"0x{INNER:08X}")]),
+                             ("manifest without nested", lines[:4] + [lines[4].replace('"nested":', '"nest":')]
+                              + lines[5:])):
+            with self.subTest(edit=name):
+                self.assertNotEqual(edited, lines)
+                self.assertFalse(self.accepted(self.report(proof, lines=edited), stack_arguments=True))
+        with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.assertFalse(self.accepted(self.report(proof), stack_arguments=True))
 
     def test_unproved_or_invalid_controls_refuse(self):
         unknown = "adds r2, r6, #0"
@@ -890,11 +1106,11 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         # A report check without buffer evidence refuses every line that starts with evidence.BUFFER_LINES, and
         # one with it compares every such line with the recomputed proof
         # (test_closed_report_replay.BufferLineTests replays each check).  The three summary lines, the
-        # non-argument line and the call-kill line are such lines.
+        # non-argument line, the call-kill line and the nested-call line are such lines.
         tree = ast.parse((ROOT / "tools" / "bios_wrapper_summary_profile.py").read_text())
         written = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
                    and isinstance(node.value, str) and node.value.startswith("* ")]
-        self.assertEqual(len(written), 5)
+        self.assertEqual(len(written), 6)
         for line in written:
             with self.subTest(line=line):
                 self.assertTrue(line.startswith(evidence.BUFFER_LINES))
@@ -907,8 +1123,8 @@ class BiosWrapperSummaryTests(unittest.TestCase):
         kinds = sorted(node.value.split(":")[0] for node in ast.walk(tree) if isinstance(node, ast.Constant)
                        and isinstance(node.value, str) and node.value.startswith("* "))
         self.assertEqual(kinds, ["* buffer BIOS call kill", "* buffer BIOS manifest",
-                                 "* buffer BIOS non-argument register", "* buffer BIOS premise",
-                                 "* buffer BIOS summaries"])
+                                 "* buffer BIOS nested call", "* buffer BIOS non-argument register",
+                                 "* buffer BIOS premise", "* buffer BIOS summaries"])
         admission = (ROOT / "tools" / "owner_admission_profile.py").read_text()
         for kind in kinds:
             with self.subTest(kind=kind):
@@ -1271,6 +1487,79 @@ class NonArgumentNativeTests(unittest.TestCase):
         self.assertIn("R3 carried a local pointer into BIOS CpuSet and is not written before any read, call or "
                       "return", output)
 
+
+
+# ---- a walked callee's own CpuSet call through match.py (NESTED_OWN_POLICY) ----------------------------
+# The owner hands &local to func_08000400, which stores through it and then fills an external destination
+# from a halfword of its own frame (agbcc's CpuFill16 shape; 0810EC04 in the ROM).
+NESTED_C = """typedef unsigned int u32;
+extern void func_08000400(u32 *out);
+u32 func_08000200(void)
+{
+    u32 local;
+
+    func_08000400(&local);
+    return local;
+}
+"""
+NESTED_CALLEE = (".set CpuSet, 0x0814186C\npush {r4, lr}\nsub sp, #8\nmovs r1, #0\nstr r1, [r0]\nmov r0, sp\n"
+                 "movs r1, #5\nstrh r1, [r0]\nmovs r1, #6\nlsls r1, r1, #24\nmovs r2, #1\nlsls r2, r2, #24\n"
+                 "adds r2, #16\nbl CpuSet\nmovs r0, #0\nadd sp, #8\npop {r4}\npop {r1}\nbx r1")
+
+
+@unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
+class NestedOwnNativeTests(unittest.TestCase):
+    setUp = BiosWrapperNativeTests.setUp
+    build = BiosWrapperNativeTests.build
+    run_match = BiosWrapperNativeTests.run_match
+    replays = BiosWrapperNativeTests.replays
+
+    def run_policy_off(self):
+        """match.py on the owner with NESTED_OWN_POLICY disabled (the matcher before the rule)."""
+        environment = dict(os.environ, FFTA_ROM=str(self.root / "baserom.bin"), PYTHONDONTWRITEBYTECODE="1")
+        command = [sys.executable, "-c",
+                   "import runpy, sys; sys.path.insert(0, sys.argv[1]); import bios_wrapper_summary_profile as b; "
+                   "b.NESTED_OWN_POLICY.enabled = False; "
+                   "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+                   str(ROOT / "tools"), str(ROOT / "tools/match.py"), "--root", str(self.root), "0x08000200"]
+        result = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=600)
+        report = self.root / "docs/match/08000200.md"
+        return result.returncode, result.stdout + result.stderr, report.read_text() if report.exists() else None
+
+    def test_a_callees_own_fill_is_issued_and_replayed_with_its_line(self):
+        self.build(NESTED_C, NESTED_CALLEE)
+        code, output, report = self.run_match()
+        self.assertEqual(code, 0, output)
+        lines = report.splitlines()
+        self.assertIn(f"* verification: `{evidence.STACK_BUFFER_SCHEMA}`", lines)
+        (manifest,) = [line for line in lines if line.startswith("* buffer BIOS manifest: ")]
+        (site,) = json.loads(manifest.split("`")[1])["memory_sites"]
+        self.assertEqual((site["routine"], site["source"], site["destination"], site["killed"]),
+                         ("CpuSet", [-16, 2], None, [0]))
+        self.assertEqual((site["nested"]["callee"], site["nested"]["depth"]), (0x08000400, 1))
+        self.assertTrue(0x08000400 < site["site"] < site["nested"]["end"])
+        (nested,) = [line for line in lines if line.startswith("* buffer BIOS nested call: ")]
+        self.assertEqual(lines[lines.index(manifest) + 1], nested)
+        self.assertTrue(nested.startswith(f"* buffer BIOS nested call: CpuSet at 0x{site['site']:08X} is the own "
+                                          "call of walked callee 0x08000400 "), nested)
+        self.assertTrue(self.replays(report))
+        for name, edited in (("no nested line", report.replace(nested + "\n", "")),
+                             ("nested line twice", report.replace(nested, nested + "\n" + nested)),
+                             ("depth edited", report.replace(nested, nested.replace("walk depth 1", "walk depth 0"))),
+                             ("record edited", report.replace(manifest, manifest.replace('"depth":1', '"depth":2')))):
+            with self.subTest(edit=name):
+                self.assertNotEqual(edited, report)
+                self.assertFalse(self.replays(edited))
+        with patch.object(bios.NESTED_OWN_POLICY, "enabled", False):
+            self.assertFalse(self.replays(report))
+
+    def test_with_the_policy_off_the_owner_is_refused_at_issue(self):
+        self.build(NESTED_C, NESTED_CALLEE)
+        code, output, report = self.run_policy_off()
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        self.assertIn("buffer callee 0x08000400: buffer callee 0x0814186C: BIOS memory wrapper is summarised only "
+                      "at the owner's own call", output)
 
 if __name__ == "__main__":
     unittest.main()

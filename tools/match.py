@@ -4237,6 +4237,10 @@ class BufferCallProof:
         self.dependencies = {}
         self.far_jumps = {}           # an inspected callee's far jumps (far_jump_profile.observe)
         self.active = set()
+        # (callee, span end) of each callee whose own frame `inspect` is walking, innermost last: a BIOS
+        # memory wrapper called there with the callee's own locals is that callee's own call
+        # (bios_wrapper_summary_profile.NESTED_OWN_POLICY).
+        self.inspected_frames = []
         self.stack_arguments = stack_arguments
         # (return site, entry-SP offset) of the root's frame address left in R12, under the stated
         # premise (r12_exit_scratch_profile): kept by the default path's two stack-argument proofs
@@ -4411,10 +4415,17 @@ class BufferCallProof:
             return delegated
         # The caller's exact call-target facts in R0-R3 (call_via_target_profile), only when there are any.
         entry = {"entry_constants": entry_constants} if entry_constants else {}
-        instructions = verify_leaf_instructions(data, address, True,
-                                                buffer_proof=self if self.stack_arguments else None,
-                                                call_resolver=self.resolve_call,
-                                                runtime_summaries=self.runtime_summaries, **entry)
+        frames = getattr(self, "inspected_frames", None)
+        if frames is None:              # a proof built without BufferCallProof.__init__
+            frames = self.inspected_frames = []
+        frames.append((address, address + len(data)))
+        try:
+            instructions = verify_leaf_instructions(data, address, True,
+                                                    buffer_proof=self if self.stack_arguments else None,
+                                                    call_resolver=self.resolve_call,
+                                                    runtime_summaries=self.runtime_summaries, **entry)
+        finally:
+            frames.pop()
         far_jump.observe(self, address, instructions)
         if closure.active(self):
             # K5: no walked callee allocates frame after releasing it (the selector's lifetime check).
@@ -7004,6 +7015,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                    instructions.values())
     if getattr(buffer_proof, "bios_summaries", None) is not None and not buffer_proof.active:
         buffer_proof.bios_summaries.finish(data, address, instructions, edges)
+    elif getattr(buffer_proof, "bios_summaries", None) is not None:
+        # A walked callee's own memory-wrapper calls, over its own complete CFG (NESTED_OWN_POLICY).
+        buffer_proof.bios_summaries.finish_nested(data, address, instructions, edges)
     if dma_fills is not None:
         dma_fills.finish(data, address, instructions, edges, predecessors)
     if cursor_records:

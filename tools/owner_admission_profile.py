@@ -260,7 +260,8 @@ def selected(report):
                 # The BIOS wrapper summaries a restoring owner applied, likewise recomputed.
                 fields == [f'* verification: `{OPTIONAL_SCHEMA}`'] and
                 line.startswith(('* buffer BIOS summaries: ', '* buffer BIOS premise: ', '* buffer BIOS manifest: ',
-                                 '* buffer BIOS non-argument register: ', '* buffer BIOS call kill: ')) or
+                                 '* buffer BIOS non-argument register: ', '* buffer BIOS call kill: ',
+                                 '* buffer BIOS nested call: ')) or
                 # The root's R12 exit scratch (#588), from the manifest; replay re-renders the report.
                 line.startswith('* buffer exit scratch r12: '))
             for line in report.splitlines()):
