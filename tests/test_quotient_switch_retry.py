@@ -9,6 +9,7 @@ the fixed agbcc, as in test_division_leaf_summary.
 """
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -19,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 import match
+import match_evidence as evidence
+import data_buffer_profile as data_buffer
 import divsi3_profile as divsi3
+import owner_switch_buffer_profile as owner_switch_buffer
 import signed_remainder_leaf_profile as leaf
 # Modules, not their classes: importing a TestCase class would make it run here again.
 import test_signed_remainder_leaf as base
@@ -32,9 +36,36 @@ FRAME = "switch evidence excludes fixed frames and runtime call thunks"
 # The branch walk's own refusal of FRAMED and NO_TABLE (kit main 8b757471e gives exactly this text for both, and
 # for FRAMED under the framed selector): the local handed to the callee crosses its call.
 BRANCH = "stack aliases cannot cross calls in caller-clobbered registers"
-# Where the retry stops for FRAMED: its default switch walk binds each summarised __divsi3 site to the pinned entry,
-# which function-address evidence refuses, and the owner-switch retry needs typed data, which FRAMED has none of.
+# Where the retry's default switch walk refuses FRAMED: it binds each summarised __divsi3 site to the pinned entry,
+# which function-address evidence refuses. The owner switch then takes FRAMED without typed objects
+# (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED); with that off, the retry stops here.
 RETRY_REASON = "division runtime requires its canonical versioned proof"
+# The lines that admit FRAMED: the data-buffer proof over its fixed frame and the buffer handed to the callee, its
+# one guarded table, the three quotients as summarised __divsi3 leaves, and a manifest with no typed data.
+ADMITTED = (
+    f"* verification: `{data_buffer.SCHEMA}`",
+    "* frame premise: `untracked-pointer-frame-v1`; unproved premise: ",
+    "* stack frame: fixed Thumb frames and bounded stack aliases with return provenance\n",
+    "* buffer calls: ROM-checked bounded register and stack buffer arguments with returned alias provenance\n",
+    f"{leaf.DIVISION_LINE}`{leaf.DIVISION_SUMMARY_SCHEMA}` __divsi3 0x081426B8 (72 instructions, ",
+    f"{leaf.DIVISION_LINE}call 0x0800023C (0x08000200+0x3C) __divsi3: divisor 10 (positive-signed32-constant-divisor); "
+    "dead scratch discarded: none\n",
+    f"{leaf.DIVISION_LINE}call 0x0800024A (0x08000200+0x4A) __divsi3: divisor 3 (positive-signed32-constant-divisor); "
+    "dead scratch discarded: none\n",
+    f"{leaf.DIVISION_LINE}call 0x08000266 (0x08000200+0x66) __divsi3: divisor 9 (positive-signed32-constant-divisor); "
+    "dead scratch discarded: none\n",
+    "* data buffer calls: no object literals beside the ROM-checked version-2 buffer proof; every reached RAM/ROM "
+    "address word is the owner switch's own table pointer or a bound read-only initialiser word, and every other "
+    "reached word a number (numeric hardware words included)\n",
+    '* data buffer manifest: `{"calls":[[48,"func_08000400"],[60,"__divsi3"],[74,"__divsi3"],[84,"func_08000400"],'
+    '[102,"__divsi3"]],"data":[],"functions":[]}`\n',
+    "**MATCH - byte identical** - 120/120 bytes\n",
+)
+# The owner switch line: its one table, with the table's own hash, and the dispatch as the table pointer's only load.
+OWNER_SWITCH = re.compile(r"^\* buffer owner switch: `" + re.escape(owner_switch_buffer.POLICY) +
+                          r"` 0x08000200: dispatch at 0x08000212, bound 4, 5 successors, table [0-9a-f]{16}; "
+                          r"table pointer: only PC load is the dispatch, case uses of the table registers unchecked$",
+                          re.MULTILINE)
 # A framed table owner: a local handed to a callee, quotients by constants, no typed data, literal or thunk.
 FRAMED = HEADER + """extern void func_08000400(u16 value, u16 *out);
 u32 func_08000200(u32 phase, int value)
@@ -117,13 +148,38 @@ class QuotientSwitchRetryTests(unittest.TestCase):
         self.assertEqual(leaf.QUOTIENT_SWITCH_EXCLUSION + ": ", PREFIX)
 
     def test_a_framed_table_owner_refused_by_the_branch_is_retried(self):
-        # The branch's walk refuses the owner; the retry runs (its suffix), and stops in its default switch
-        # walk, at the summarised __divsi3 call binding; without typed data the owner switch is not tried.
+        # The branch's walk refuses the owner and the retry runs from that prefixed refusal. Its default switch
+        # walk refuses the summarised __divsi3 call binding, and the owner switch without typed objects admits it.
         code, output, report = base.run(self.framed)
-        self.assertNotEqual(code, 0, output)
-        self.assertIsNone(report)
-        self.assertIn(f"compile failed:\n{PREFIX}{BRANCH}{leaf.DIVISION_RETRY}{RETRY_REASON}\n", output)
-        code, output = base.cli(self.framed)
+        self.assertEqual(code, 0, output)
+        self.assertIn("verdict MATCH - byte identical", output)
+        for line in ADMITTED:
+            self.assertIn(line, report)
+        self.assertEqual(len(OWNER_SWITCH.findall(report)), 1, report)
+        code, output, _ = base.run(self.framed, "--check-report", "--no-write")
+        self.assertEqual(code, 0, output)
+        self.assertIn("identical to the saved docs/match/08000200.md", output)
+        # The replay status.py's verify runs on the written report, and a forged divisor fails it.
+        forged = report.replace("divisor 10 (positive-signed32-constant-divisor)",
+                                "divisor 11 (positive-signed32-constant-divisor)")
+        self.assertNotEqual(forged, report)
+        with patch.dict(os.environ, FFTA_ROM=str(self.framed / "baserom.bin")):
+            self.assertTrue(evidence.report_matches(report, str(self.framed), 0x08000200))
+            self.assertFalse(evidence.report_matches(forged, str(self.framed), 0x08000200))
+        # In process: one retry, started by the prefixed branch refusal.
+        refusals = []
+        retry = leaf.Policy.retry
+
+        def counted(policy, main, refusal):
+            refusals.append(refusal)
+            return retry(policy, main, refusal)
+        with patch.object(leaf.Policy, "retry", counted):
+            code, output = base.cli(self.framed)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(refusals, [f"compile failed:\n{PREFIX}{BRANCH}"])
+        # Without the untyped owner switch, the retry stops at the call binding.
+        with patch.object(owner_switch_buffer.OWNER_SWITCH_UNTYPED, "enabled", False):
+            code, output = base.cli(self.framed)
         self.assertEqual(code, f"compile failed:\n{PREFIX}{BRANCH}{leaf.DIVISION_RETRY}{RETRY_REASON}")
 
     def test_the_branch_alone_keeps_its_plain_refusal_when_the_policies_are_off(self):
