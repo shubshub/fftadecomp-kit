@@ -889,26 +889,36 @@ class CaptureTests(unittest.TestCase):
         closure.capture_call(proof, 0x08000502, R2T, 0x08000700, slot)
         passes = []
 
-        import callee_saved_watch as watch
-        walked = watch.checker_for(proof).slot_walked
-        walked.add((0x08000500, 0x08000502, 0x08000700))            # before the inspection: stands
 
         def walk(address, arguments, stack, incoming, protected, *, replay, **context):
             passes.append(replay)
             if not replay:
                 closure.capture_call(proof, 0x08000506, R2T, 0x08000700, slot)
-                walked.add((0x08000500, 0x08000506, 0x08000700))
                 raise match._LoopReplayRequired()
             closure.capture_call(proof, 0x08000508, R2T, 0x08000800, slot)
-            walked.add((0x08000500, 0x08000508, 0x08000800))
             return closure.WordResult({}, {})
         with patch.object(proof, "_check_arguments", side_effect=walk):
             proof._replayed_arguments(0x08000400, {}, [], {}, frozenset())
         self.assertEqual(passes, [False, True])
         self.assertEqual(closure.capture_close(proof, outer), {((), 0x08000502): 0x08000700,
                                                                ((), 0x08000508): 0x08000800})
-        self.assertEqual(walked, {(0x08000500, 0x08000502, 0x08000700), (0x08000500, 0x08000508, 0x08000800)})
-        self.assertIs(watch.checker_for(proof).slot_walked, walked)       # restored in place
+
+    def test_a_ledger_restore_leaves_the_check_s_rows_with_its_cached_result(self):
+        # rv-k6 R-CL1: a check's rows (slot_walked) move with its cached result, in the checker's own
+        # transaction.  A ledger restore between two identical checks leaves both: the second is a cache
+        # hit that runs nothing, and the row of the walk its result rests on is still stated.
+        import callee_saved_watch as watch
+        proof = self.nested_rom()
+        closure.activate(proof, 0x08000300, bytes(8), closure.TRIGGER)
+        checker = watch.checker_for(proof)
+        here = {((0x08000302,), 0x08000342): 0x08000400}
+        saved = proof._snapshot_ledgers()
+        self.assertIsNotNone(saved.closure_captures)
+        checker.call(0x08000300, frozenset({5}), slot_targets=here)
+        proof._restore_ledgers(saved)
+        checker.call(0x08000300, frozenset({5}), slot_targets=here)
+        self.assertEqual(checker.slot_walked, {(0x08000340, 0x08000342, 0x08000400)})
+        self.assertEqual(checker.premises, set())
 
     def test_outside_this_rule_nothing_is_captured(self):
         plain = match.BufferCallProof(bytes(0x1000), b"[]", stack_arguments=True, call_via_targets=True)

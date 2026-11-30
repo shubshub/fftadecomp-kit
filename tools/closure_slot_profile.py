@@ -208,35 +208,29 @@ def capture_abort(proof):
 
 
 def capture_snapshot(proof):
-    """The open captures' visits and the calls the callee-saved check walked at closure-word targets
-    (``slot_walked``), as ``capture_restore`` takes them (BufferCallProof._snapshot_ledgers): a pass that is
-    aborted and walked again (a loop replay, a callee's retry) or replaced restores its ledgers, and with them
-    these, so only the pass that stands leaves visits and walked calls.  None outside this rule."""
+    """The open captures' visits, as ``capture_restore`` takes them (BufferCallProof._snapshot_ledgers): a
+    pass that is aborted and walked again (a loop replay, a callee's retry) or replaced restores its ledgers,
+    and with them the captures, so only the pass that stands leaves visits.  None outside this rule.  The
+    calls the callee-saved check walked at closure-word targets (``slot_walked``) are not here: they are
+    that checker's rows, which move with its cached results (its own transaction, Checker._rollback)."""
     if not active(proof):
         return None
-    import callee_saved_watch as watch
-    return (tuple((capture, {key: frozenset(outcomes) for key, outcomes in capture["outcomes"].items()},
-                   capture["valid"]) for capture in proof.closure_slots.captures),
-            frozenset(watch.checker_for(proof).slot_walked))
+    return tuple((capture, {key: frozenset(outcomes) for key, outcomes in capture["outcomes"].items()},
+                  capture["valid"]) for capture in proof.closure_slots.captures)
 
 
 def capture_restore(proof, saved):
-    """Return the open captures and the walked calls to ``saved`` (``capture_snapshot``), in place.  The
-    captures are those open when it was taken, as each closes in a ``finally``; else this refuses.  A capture
-    voided since stays void (``capture_abort``): a restore drops visits, it never makes a capture usable again."""
+    """Return the open captures to ``saved`` (``capture_snapshot``), in place.  They are the captures open
+    when it was taken, as each closes in a ``finally``; else this refuses.  A capture voided since stays
+    void (``capture_abort``): a restore drops visits, it never makes a capture usable again."""
     if saved is None:
         return
-    import callee_saved_watch as watch
-    opened, walked = saved
     captures = proof.closure_slots.captures
-    if len(opened) != len(captures) or any(capture is not now for (capture, _, _), now in zip(opened, captures)):
+    if len(saved) != len(captures) or any(capture is not now for (capture, _, _), now in zip(saved, captures)):
         raise ValueError("closure slots: call captures restored out of order")
-    for capture, outcomes, valid in opened:
+    for capture, outcomes, valid in saved:
         capture["outcomes"] = {key: set(values) for key, values in outcomes.items()}
         capture["valid"] = capture["valid"] and valid
-    checker = watch.checker_for(proof)
-    checker.slot_walked.clear()
-    checker.slot_walked.update(walked)
 
 
 def summary_result(proof, words):
