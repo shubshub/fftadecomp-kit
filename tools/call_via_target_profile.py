@@ -43,8 +43,11 @@ line per site.  Every resolution is a report line and part of the buffer fingerp
 
 Image table words (``TABLES``, one policy line).  A reached PC-relative pool word A is a
 ``TableAddress`` fact when A is word-aligned cartridge ROM outside every indexed span and the
-ROM word at A names a routine of the derived boot IWRAM image (iwram_image_profile.name): only
-the image's function table at 0x0836D4B8 does, in this ROM.  ``ldr rD, [rB, #imm]`` with a
+ROM word at A is one of the boot image's three routine entries exactly as its function table
+names them (``IMAGE_ENTRIES``: the clear, fill and copy, Thumb, unmirrored), inside the derived
+image (iwram_image_profile.name).  A mirror, an address inside a routine or any other word is no
+table word.  In this ROM exactly the table's three words at 0x0836D4B8 hold those values (no
+other aligned or unaligned ROM word does).  ``ldr rD, [rB, #imm]`` with a
 ``TableAddress`` T in rB then gives the ``CallTarget`` W, the ROM word at T + imm, when that
 address passes the same test.  Both values are cartridge ROM bytes at fixed addresses, which
 nothing writes, so the fact is exact.  A table address joins, dies, is copied and crosses
@@ -71,6 +74,8 @@ class Policy:
 POLICY = Policy()      # T1: function literals beside canonical call-via thunks
 TARGETS = Policy()     # T2: exact call-via targets in the default buffer walks
 TABLES = Policy()      # T2's boot IWRAM image function-table words (TableAddress)
+# The boot image's routine entries as its function table at 0x0836D4B8 names them: clear, fill and copy (Thumb).
+IMAGE_ENTRIES = frozenset((0x03005E79, 0x03005EAD, 0x03005EE9))
 
 
 class CallTarget(int):
@@ -193,8 +198,8 @@ def entry(proof, value):
 
 def table_word(proof, address):
     """The ROM word at ``address`` when ``address`` is a word of the boot IWRAM image's function table:
-    word-aligned cartridge ROM outside every indexed span whose word names a derived image routine
-    (iwram_image_profile.name, which records nothing); else None."""
+    word-aligned cartridge ROM outside every indexed span whose word is one of ``IMAGE_ENTRIES``
+    inside the derived image (iwram_image_profile.name, which records nothing); else None."""
     import match
     import iwram_image_profile as iwram_image
     if not TABLES.enabled or type(address) not in (int, TableAddress) or address % 4 or \
@@ -206,7 +211,7 @@ def table_word(proof, address):
         return None
     import struct
     word = struct.unpack_from("<I", proof.rom, address - match.ROM_BASE)[0]
-    return word if iwram_image.name(proof, word) is not None else None
+    return word if word in IMAGE_ENTRIES and iwram_image.name(proof, word) is not None else None
 
 
 def function_of(proof, site):

@@ -876,6 +876,208 @@ class WalkTests(unittest.TestCase):
         self.assertEqual(record["kept"], [[12, -24]])
 
 
+@unittest.skipUnless(TOOLS, "ARM binutils required")
+class BoundaryTests(unittest.TestCase):
+    """Exact boundaries of the caller checks and of the table fact's revisits (from the independent review)."""
+    setUp = WalkTests.setUp
+    build = WalkTests.build
+    rebuild = WalkTests.rebuild
+    proof = WalkTests.proof
+    walk = WalkTests.walk
+    walk_built = WalkTests.walk_built
+    refused = WalkTests.refused
+    sites = WalkTests.sites
+    records = WalkTests.records
+    captured = WalkTests.captured
+    again = WalkTests.again
+
+    def test_a_range_starting_in_the_last_byte_of_a_pointer_word_refuses(self):
+        proof, calls = self.captured()
+        for name in ("clear", "copy"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "destination overlaps a pointer-bearing"):
+                    self.again(proof, calls, name, {R0: -21}, count=4, protected=frozenset({-24}))
+                self.assertEqual(dict(self.again(proof, calls, name, {R0: -20}, count=4,
+                                                 protected=frozenset({-24}))),
+                                 {R2: -16} if name == "clear" else {R3: -16})
+        with self.assertRaisesRegex(ValueError, "source overlaps a pointer-bearing word"):
+            self.again(proof, calls, "copy", {R1: -21}, count=4, protected=frozenset({-24}))
+        self.assertEqual(dict(self.again(proof, calls, "copy", {R1: -20}, count=4, protected=frozenset({-24}))),
+                         {R1: -16})
+
+    def test_a_return_carrying_first_word_is_never_written(self):
+        proof, calls = self.captured()
+        marked = list(calls["clear"]["stack"])
+        marked[0] = (True,) + tuple(marked[0][1:])
+        for name in ("clear", "copy"):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "destination overlaps a pointer-bearing or return-carrying"):
+                    self.again(proof, calls, name, {R0: -24}, count=1, stack=marked)
+                self.again(proof, calls, name, {R0: -20}, count=4, stack=marked)
+
+    def test_one_byte_overlaps_refuse_and_adjacent_ranges_pass(self):
+        proof, calls = self.captured()
+        for destination, source in ((-24, -17), (-17, -24)):
+            with self.subTest(destination=destination, source=source):
+                with self.assertRaisesRegex(ValueError, "image routine source and destination overlap"):
+                    self.again(proof, calls, "copy", {R0: destination, R1: source}, count=8)
+        self.assertEqual(dict(self.again(proof, calls, "copy", {R0: -24, R1: -16}, count=8)), {R1: -8, R3: -16})
+        self.assertEqual(dict(self.again(proof, calls, "copy", {R0: -16, R1: -24}, count=8)), {R1: -16, R3: -8})
+
+    def test_an_entry_alias_in_an_overwritten_register_is_replaced_not_kept(self):
+        proof, calls = self.captured()
+        # The clear writes R2 = dst before any read: an R2 alias at the call is not handed back.
+        self.assertEqual(dict(self.again(proof, calls, "clear", {R0: -24, R2: -12}, count=8)), {R2: -16})
+        # The copy writes R3 = dst before any read.
+        self.assertEqual(dict(self.again(proof, calls, "copy", {R1: -24, R3: -12}, count=8)), {R1: -16})
+        self.assertEqual(dict(self.again(proof, calls, "copy", {R0: -24, R3: -12}, count=8)), {R3: -16})
+        record = [r for r in proof.image_summaries.observations.values()
+                  if r["routine"] == "copy" and r["source"] == -24 and r["count"] == 8 and r["destination"] is None]
+        self.assertEqual(record[-1]["dropped"], [[3, -12]])
+
+    def test_every_offset_and_count_returns_the_exact_end(self):
+        proof, calls = self.captured()
+        for start in range(-24, -8):
+            for count in range(1, -8 - start + 2):
+                fits = start + count <= -8
+                for name, register, key in (("clear", R0, R2), ("copy", R0, R3), ("copy", R1, R1)):
+                    with self.subTest(name=name, start=start, count=count, register=register):
+                        if fits:
+                            self.assertEqual(dict(self.again(proof, calls, name, {register: start}, count=count)),
+                                             {key: start + count})
+                        else:
+                            with self.assertRaisesRegex(ValueError, "outside allocated local words"):
+                                self.again(proof, calls, name, {register: start}, count=count)
+
+    LOOP = (f"ldr r4, =0x{TABLE:08X}\n"
+            f"1: ldr r2, [r4]\nmov r0, sp\nmovs r1, #8\nbl 0x{VIA2:08X}\nmovs r2, #0\n"
+            "bl leaf\ncmp r0, #0\nbne 1b")
+
+    def test_a_crossing_that_reaches_the_load_only_round_a_loop_is_checked(self):
+        # On the first visit of the loop head R4's table address has crossed nothing; the back edge brings the
+        # clear's and the leaf's crossings.  The join must grow the fact and the walk revisit, so the leaf is
+        # walked with R4 watched: one that writes R4 is refused, one that does not is named on the line.
+        proof = self.walk(owner(self.LOOP))
+        line = call_via.lines(proof)[0]
+        self.assertRegex(line, rf"crossed .*->0x{self.symbols['leaf']:08X}:r4")
+        self.assertRegex(line, r"crossed .*->0x03005E78:r4")
+        with self.assertRaisesRegex(ValueError, r"R4 does not hold its value at the return"):
+            self.walk(owner(self.LOOP), leaf="movs r4, #0")
+
+    # The same, with a clear before the loop, so LR, R0-R3 and the frame are in the same state at the loop head
+    # on its first visit and on the back edge: only the table address's crossings grow there.
+    ONLY_CROSSINGS = (f"ldr r4, =0x{TABLE:08X}\n"
+                      f"ldr r2, [r4]\nmov r0, sp\nmovs r1, #8\nbl 0x{VIA2:08X}\nmovs r2, #0\n"
+                      f"1: ldr r2, [r4]\nmov r0, sp\nmovs r1, #8\nbl 0x{VIA2:08X}\nmovs r2, #0\n"
+                      "bl leaf\nmovs r2, #0\ncmp r0, #0\nbne 1b")
+
+    def test_a_join_that_grows_only_the_crossings_is_revisited(self):
+        proof = self.walk(owner(self.ONLY_CROSSINGS))
+        loop_site = self.sites(VIA2)[1]
+        line = next(text for text in call_via.lines(proof) if f"0x{loop_site:08X} in" in text)
+        self.assertRegex(line, rf"crossed .*->0x{self.symbols['leaf']:08X}:r4")
+        with self.assertRaisesRegex(ValueError, r"R4 does not hold its value at the return"):
+            self.walk(owner(self.ONLY_CROSSINGS), leaf="movs r4, #0")
+
+
+@unittest.skipUnless(TOOLS, "ARM binutils required")
+class TableScopeTests(unittest.TestCase):
+    """A table address only for the image's three routine entries as its table names them."""
+    setUp = WalkTests.setUp
+    build = WalkTests.build
+    rebuild = WalkTests.rebuild
+    proof = WalkTests.proof
+    walk = WalkTests.walk
+    walk_built = WalkTests.walk_built
+    records = WalkTests.records
+
+    STRAY = ".balign 4\n.global stray\nstray:\n    .word 0x03005EE9\n    .word 0x0300DEE9\n    .word 0x03005E91\n"
+
+    def stray(self):
+        self.build(owner(clear() + "\nmovs r2, #0"), after_owner=self.STRAY)
+        proof = self.proof()
+        stray = self.symbols["stray"]
+        # The words are where the fixture put them, outside every indexed span, and an exact routine entry
+        # there is a table word, so a None below is the word's value, not its location.
+        self.assertEqual([int.from_bytes(self.rom[stray - BASE + 4 * i:stray - BASE + 4 * i + 4], "little")
+                          for i in range(3)], [0x03005EE9, 0x0300DEE9, 0x03005E91])
+        self.assertTrue(all(call_via.function_of(proof, stray + 4 * i) is None for i in range(3)))
+        self.assertEqual(call_via.table_word(proof, stray), 0x03005EE9)
+        self.assertEqual(call_via.table_word(proof, TABLE), 0x03005E79)
+        return proof, stray
+
+    def test_a_word_naming_an_address_inside_a_routine_is_not_a_table_word(self):
+        proof, stray = self.stray()
+        self.assertIsNone(call_via.table_word(proof, stray + 8), "0x03005E91 is inside the clear, not a routine")
+
+    def test_a_mirror_word_outside_the_table_is_not_a_table_word(self):
+        proof, stray = self.stray()
+        self.assertIsNone(call_via.table_word(proof, stray + 4), "0x0300DEE9 is a mirror, not the table's word")
+
+    def test_a_non_table_word_held_across_a_call_does_not_resolve(self):
+        # strict_known forgets r4 at the leaf call; only a TableAddress fact on `stray` could resolve the thunk.
+        body = (f"ldr r4, =stray\nbl leaf\nldr r3, [r4]\nmov r0, sp\nldr r1, =0x02000000\nmovs r2, #8\n"
+                f"bl 0x{VIA3:08X}\nmovs r3, #0")
+        self.build(owner(body), after_owner=".balign 4\n.global stray\nstray:\n    .word 0x0300DEE9\n")
+        self.assertIsNone(call_via.function_of(self.proof(), self.symbols["stray"]))
+        with self.assertRaisesRegex(ValueError, "non-leaf indirect control flow requires linked CFG verification"):
+            self.walk_built()
+
+    def test_a_table_word_needs_the_derived_image_and_an_exact_proof(self):
+        self.build(owner(clear() + "\nmovs r2, #0"))
+        self.assertEqual(call_via.table_word(self.proof(), TABLE), CLEAR + 1)
+        # The cartridge entry branch no longer reaches the reset code: no derived image, no table word.
+        self.rom[0:4] = struct.pack("<I", 0xEA00002F)
+        with self.assertRaises(ValueError):
+            iwram.derive(bytes(self.rom), self.entries)
+        self.assertIsNone(call_via.table_word(self.proof(), TABLE))
+
+    def test_the_pool_rule_makes_a_fact_only_of_a_table_word(self):
+        # extra_constant itself: a pool word naming the table is a table address; one naming a ROM word that is
+        # not an image routine entry (here leaf + 1, an indexed function) is no fact at all.
+        from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+        body = (f"ldr r4, =0x{TABLE:08X}\nldr r5, =rom_table\nbl leaf\nmovs r4, #0\nmovs r5, #0")
+        self.build(owner(body), after_owner=".balign 4\n.global rom_table\nrom_table:\n    .word leaf + 1\n")
+        proof = self.proof()
+        data = bytes(self.rom[OWNER - BASE:self.symbols["owner_end"] - BASE])
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        decoder.detail = True
+        loads = [instruction for instruction in decoder.disasm(data, OWNER)
+                 if instruction.mnemonic == "ldr" and instruction.op_str.startswith(("r4, [pc", "r5, [pc"))]
+        self.assertEqual(len(loads), 2)
+        table, other = (call_via.extra_constant(proof, load, data, OWNER, {}) for load in loads)
+        self.assertIs(type(table), call_via.TableAddress)
+        self.assertEqual(int(table), TABLE)
+        self.assertEqual(len(table.origins), 1)
+        self.assertIsNone(other)
+        self.assertIsNone(call_via.table_word(proof, self.symbols["rom_table"]))
+
+
+class RetailRomTests(unittest.TestCase):
+    """On the approved ROM, exactly the image table's three words hold the image's routine entries."""
+
+    def test_only_the_table_names_the_image_routines(self):
+        selected = os.environ.get("FFTA_ROM")
+        if not selected or not Path(selected).is_file():
+            raise unittest.SkipTest("FFTA_ROM must reference the approved ROM")
+        rom = Path(selected).read_bytes()
+        if hashlib.sha256(rom).hexdigest() != "43fc8204c6dceee58828aebc7af0c72eb807e99f35ad641c8bb0a4fa8b6edc19":
+            raise unittest.SkipTest("FFTA_ROM must reference the approved ROM")
+        hits = []
+        for value in call_via.IMAGE_ENTRIES:            # every occurrence, aligned or not
+            needle, at = struct.pack("<I", value), rom.find(struct.pack("<I", value))
+            while at != -1:
+                hits.append(BASE + at)
+                at = rom.find(needle, at + 1)
+        hits.sort()
+        self.assertEqual(hits, [0x0836D4B8, 0x0836D4BC, 0x0836D4C0])
+        self.assertEqual([struct.unpack_from("<I", rom, address - BASE)[0] for address in hits],
+                         [0x03005E79, 0x03005EE9, 0x03005EAD])
+        # The pinned routine bytes are the image's, at the ROM offsets the boot copy maps.
+        self.assertEqual(rom[0x08A38A2C - BASE:0x08A38A2C - BASE + 50], CLEAR_BODY)
+        self.assertEqual(rom[0x08A38A9C - BASE:0x08A38A9C - BASE + 62], COPY_BODY)
+
+
 class WiringTests(unittest.TestCase):
     def test_data_buffer_reports_accept_the_summary_line_and_replay_compares_it(self):
         import ast

@@ -3449,10 +3449,14 @@ against the proof's own `match` module (`call_via_target_profile.kit_match`):
 * The boot IWRAM image's function table (`0x0836D4B8`, whose words name the
   image's routines) is a fact of its own (`call_via_target_profile.TABLES`): a
   reached PC-relative pool word that is a word-aligned cartridge ROM address
-  outside every indexed span, whose ROM word names a routine of the derived
-  image, is a `TableAddress` fact, and `ldr rD, [rB, #imm]` with one in rB gives
-  the call-target fact of the ROM word at that address when it passes the same
-  test. Both are cartridge ROM bytes at fixed addresses. The table address
+  outside every indexed span, whose ROM word is one of the image's three
+  routine entries exactly as the table names them (`IMAGE_ENTRIES`: the clear,
+  fill and copy, Thumb, unmirrored) inside the derived image, is a
+  `TableAddress` fact, and `ldr rD, [rB, #imm]` with one in rB gives the
+  call-target fact of the ROM word at that address when it passes the same
+  test. A mirror, an address inside a routine or any other word is no table
+  word; in this ROM exactly the table's three words hold those values. Both
+  are cartridge ROM bytes at fixed addresses. The table address
   joins, dies, is copied and crosses calls as a call-target fact does, and the
   target loaded through it keeps its crossings, so every call it crossed in
   R4-R11 is checked by the callee-saved walk as below. This resolves image
