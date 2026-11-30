@@ -32,7 +32,8 @@ proves over the authenticated owner graph (the graph the walk must equal):
 * an instruction that reads a code-derived register makes every register it writes
   code-derived with the kinds it read, one that reads none clears what it writes; a call clears
   r0-r3 and r12 (its results are unknown values, as every walk models an ordinary call) and r4-r11
-  keep their state;
+  keep their state, except that r0 after a call the buffer walk summarised as a boot-image routine
+  (iwram_image_summary_profile) is the link register, which that routine returns in r0;
 * joins take the union, to the fixed point over the closed graph;
 * a ``bl _call_via_rN`` refuses when rN, or any other register the unknown target can see (r0-r12,
   the callee-saved r4-r11 included), may be code-derived;
@@ -213,8 +214,9 @@ class Provenance:
         summaries = self.proof.runtime_summaries
         runtimes = frozenset(target for target in self.owner.key[2].values()
                              if summaries is not None and summaries.covers(target))
+        import iwram_image_summary_profile as image_summary
         record = prove(data, address, instructions, edges, self.owner.layouts(), self.sites,
-                       frozenset(self.inspected), runtimes)
+                       frozenset(self.inspected), runtimes, linked=frozenset(image_summary.sites(self.proof)))
         self.record = close(record, self.proof)
         self.owner.record['thunks'] = self.record
         return self.record
@@ -229,7 +231,8 @@ def _kinds(instruction):
     return DISPATCH
 
 
-def prove(data, address, instructions, edges, layouts, sites, inspected=frozenset(), runtimes=frozenset()):
+def prove(data, address, instructions, edges, layouts, sites, inspected=frozenset(), runtimes=frozenset(),
+          linked=frozenset()):
     """The analysis itself, over exact instructions {site: capstone insn} and edges {site: successors}.
 
     layouts are the owner's table layouts (one, or several under owner_switch_buffer_profile.TABLES):
@@ -237,7 +240,9 @@ def prove(data, address, instructions, edges, layouts, sites, inspected=frozense
 
     inspected are the call sites the walk handed to the buffer proof; runtimes the targets the walk
     summarises (a division runtime's results are a function of its operands, so they keep the
-    operands' kinds instead of relying on the ordinary-call premise).  Returns the record with
+    operands' kinds instead of relying on the ordinary-call premise); linked the call sites whose
+    summarised callee returns its own entry LR in r0 (iwram_image_summary_profile), so r0 is the link
+    register after them.  Returns the record with
     ``relying``: every other call that receives a code-derived r0-r3/r12, for close().
     """
     from capstone.arm import (ARM_OP_MEM, ARM_REG_LR, ARM_REG_PC, ARM_REG_R0, ARM_REG_R1, ARM_REG_R2,
@@ -317,6 +322,11 @@ def prove(data, address, instructions, edges, layouts, sites, inspected=frozense
                 kinds = frozenset().union(*(tainted[argument] for argument in arguments))
                 outgoing.update({result: kinds for result in results})
             outgoing[ARM_REG_LR] = frozenset((LINK,))
+            if site in linked and not local:
+                # The summarised boot-image routine returns the call's own return address in r0.  Its
+                # other results hold no code address: the site is a `bl _call_via_rN`, and a thunk site
+                # with any code-derived register refused above, so nothing it copies or keeps was one.
+                outgoing[ARM_REG_R0] = frozenset((LINK,))
         else:
             literal = instruction.mnemonic == 'ldr' and any(
                 operand.type == ARM_OP_MEM and operand.mem.base == ARM_REG_PC for operand in instruction.operands)

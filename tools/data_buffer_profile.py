@@ -563,14 +563,15 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
 
 # Every unindented `* ` field a data-buffer report may carry; only the replay,
 # copy-summary, switch-callee, dead-register, signed-remainder, BIOS premise, BIOS non-argument register,
-# BIOS call kill, BIOS nested call, DMA fill premise, DMA fill destination premise, stack-index and call-via target
-# lines may repeat.
+# BIOS call kill, BIOS nested call, DMA fill premise, DMA fill destination premise, stack-index, call-via target and
+# image routine summary lines may repeat.
 # Anything else, or any indented field, refuses.
 FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* buffer calls",
           "* buffer proof SHA-256", "* buffer loop replay", "* buffer copy summary", "* buffer switch callee",
           "* buffer owner switch", "* buffer owner switch thunks", "* buffer owner switch thunks premise", "* buffer owner switch exit scratch",
           "* buffer dead register", "* buffer signed remainder", "* buffer division runtime", "* buffer split join",
-          "* buffer released scratch", "* buffer IWRAM image", "* buffer fresh block premise",
+          "* buffer released scratch", "* buffer IWRAM image", "* buffer image routine summary",
+          "* buffer fresh block premise",
           "* mapping SHA-256",
           "* control flow",
           "* buffer BIOS summaries", "* buffer BIOS premise", "* buffer BIOS manifest", "* buffer BIOS non-argument register",

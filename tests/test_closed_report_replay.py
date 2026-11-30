@@ -890,6 +890,7 @@ class BufferLineTests(BranchTests):
         "* buffer loop replay: `bounded-loop-replay-v2` callee 0x08000400 sites none writes sp+0:4; "
         "proved none; trusted none; pruned edges 0",
         "* buffer copy summary: `fixture` 0x08000400 at 0x08000002: forged",
+        "* buffer image routine summary: `fixture` clear 0x03005E78 at 0x08000002: forged",
         "* buffer switch callee: `fixture` 0x08000400: dispatch at 0x08000402",
         "* buffer owner switch: `fixture`",
         "* buffer BIOS summaries: `fixture` forged",

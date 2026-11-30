@@ -3838,7 +3838,7 @@ def join_word(previous, incoming):
     closure-slot walk holds such facts in words."""
     if previous is None or incoming is None or previous[0] != incoming[0]:
         return None
-    if isinstance(previous[1], call_via.CallTarget) or isinstance(incoming[1], call_via.CallTarget):
+    if isinstance(previous[1], call_via.FACTS) or isinstance(incoming[1], call_via.FACTS):
         # Never equality here: a fact equals a plain int of its value, and the plain path's value
         # has no crossing record (call_via.join refuses the mix, as for registers).
         joined = call_via.join(previous[1], incoming[1])
@@ -4071,14 +4071,14 @@ Ledgers = collections.namedtuple("Ledgers", (
     "loop_replays", "dependencies", "callee_clobbers", "callee_trusted", "far_jumps", "bios", "copies", "switches",
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
-    "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses"))
+    "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
 # * "premise": records whose report lines state a premise.  The inspection is premise-bearing when one is new:
 #   a loop replay that trusts a register across an unwalked call, a BIOS summary, a call-via target resting on
 #   crossed calls, a forwarded-slot release or trusted call, a store bound (STORE premise; its measure pass ends
-#   paths unverified), a motion wrapper summary, a boot-image call or a fresh-block row;
+#   paths unverified), a motion wrapper summary, a boot-image call or summary, or a fresh-block row;
 # * "evidence": premise-free records, dropped with a replaced inspection as the refused-inspection fallback drops
 #   them (the call is then one the walk does not inspect);
 # * "kept": the released-scratch rule's ledgers, which a later call of an inner callee reads; a replaced
@@ -4091,7 +4091,8 @@ LEDGER_KINDS = dict(
     split_joins="evidence", call_via_records="premise", call_via_effective="evidence", forward_slot_records="evidence",
     forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
     store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
-    released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise")
+    released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
+    image_summaries="premise")
 
 
 def _ledger_premised(name, before, after):
@@ -4140,6 +4141,8 @@ class BufferCallProof:
     copy_summaries = None
     # Default-path MotionSummaries (motion_wrapper_summary_profile), set with the copy summaries only.
     motion_summaries = None
+    # Default-path ImageSummaries (iwram_image_summary_profile), set with the copy summaries only.
+    image_summaries = None
     # Default-path SwitchCallees (switch_callee_profile), set per plain instance only.
     switch_callees = None
     # Default-path OwnerSwitch (owner_switch_buffer_profile), bound per plain instance only.
@@ -4189,6 +4192,8 @@ class BufferCallProof:
             self.copy_summaries = CopySummaries(rom, mapping, copy_helper_index)
             from motion_wrapper_summary_profile import MotionSummaries
             self.motion_summaries = MotionSummaries(rom, mapping)
+            from iwram_image_summary_profile import ImageSummaries
+            self.image_summaries = ImageSummaries(rom)
         if switch_callee_index is not None:
             from switch_callee_profile import SwitchCallees
             # Scratch and BIOS-fill policies already refuse stack arguments above.
@@ -4399,6 +4404,10 @@ class BufferCallProof:
         if self.motion_summaries is not None and self.motion_summaries.covers(address, arguments):
             return self.motion_summaries.call(self, address, arguments, stack, incoming, frozenset(slots),
                                               aliases, site=site, words=words)
+        if self.image_summaries is not None and self.image_summaries.covers(self, address, arguments):
+            # A call E resolved into the boot image's clear or copy (iwram_image_summary_profile).
+            return self.image_summaries.call(self, address, arguments, stack, incoming, frozenset(slots),
+                                             constants=constants or {}, site=site, words=words)
         return self.check_arguments(address, arguments, stack, incoming, frozenset(slots),
                                     constants=self.argument_constants(constants or {}), site=site,
                                     **self.word_context(words or {}, -4*len(stack), site,
@@ -4488,7 +4497,9 @@ class BufferCallProof:
             motion=self.motion_summaries.snapshot() if self.motion_summaries is not None else None,
             released_rows=set(self.released_scratch), released_kills=set(self.released_kills),
             released_unmarked=set(self.released_unmarked), released_calls=dict(self.released_calls),
-            iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses))
+            iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses),
+            image_summaries=None if self.image_summaries is None else
+            (dict(self.image_summaries.contracts), dict(self.image_summaries.observations)))
 
     def _premised_since(self, saved, now=None):
         """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
@@ -4546,6 +4557,11 @@ class BufferCallProof:
         if saved.copies is not None:
             for ledger, values in zip((self.copy_summaries.contracts, self.copy_summaries.observations),
                                       saved.copies):
+                ledger.clear()
+                ledger.update(values)
+        if saved.image_summaries is not None:
+            for ledger, values in zip((self.image_summaries.contracts, self.image_summaries.observations),
+                                      saved.image_summaries):
                 ledger.clear()
                 ledger.update(values)
         if saved.switches is not None:
@@ -5177,6 +5193,8 @@ class BufferCallProof:
             lines.extend(self.copy_summaries.lines())
         if self.motion_summaries is not None:
             lines.extend(self.motion_summaries.lines())
+        if self.image_summaries is not None:
+            lines.extend(self.image_summaries.lines())
         if self.switch_callees is not None:
             lines.extend(self.switch_callees.lines())
         if self.owner_switch is not None:
@@ -5288,6 +5306,10 @@ class BufferCallProof:
         if self.motion_summaries is not None and self.motion_summaries.observations:
             # Only a summarised motion-wrapper call adds this; every other fingerprint is unchanged.
             digest.update(json.dumps(self.motion_summaries.evidence(), sort_keys=True,
+                                     separators=(",", ":")).encode())
+        if self.image_summaries is not None and self.image_summaries.observations:
+            # Only a summarised image routine call adds this; every other fingerprint is unchanged.
+            digest.update(json.dumps(self.image_summaries.evidence(), sort_keys=True,
                                      separators=(",", ":")).encode())
         if self.switch_callees is not None and self.switch_callees.records:
             # Only an inspected jump-table callee adds this; every other fingerprint is unchanged.

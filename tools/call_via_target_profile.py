@@ -18,7 +18,9 @@ is passed), rN's value C is taken from:
 * a register fact the walk carries (``CallTarget``): a reached PC-relative pool word
   of the walked body that is an odd indexed Thumb ROM entry, a zero-offset copy of
   such a fact, or such a fact in R0-R3 at the call that entered this walk (both the
-  callee's alias walk and its core walk, ``BufferCallProof.inspect``, start with them); or
+  callee's alias walk and its core walk, ``BufferCallProof.inspect``, start with them),
+  or a word of the boot IWRAM image's function table loaded through a ``TableAddress``
+  fact (below); or
 * the calling function's own exact value at the site (``strict_known``: literals, ROM
   words at known addresses, copies and immediate arithmetic in registers, over every
   path from its entry; no value crosses a call or SWI, and no frame word is a value
@@ -38,6 +40,18 @@ checked by the callee-saved walk with the register it crossed in watched
 (``callee_saved_watch.Checker.call``): a walked callee must only save and restore it; a
 call the walk cannot resolve is admitted under that walk's recorded premise, one report
 line per site.  Every resolution is a report line and part of the buffer fingerprint.
+
+Image table words (``TABLES``, one policy line).  A reached PC-relative pool word A is a
+``TableAddress`` fact when A is word-aligned cartridge ROM outside every indexed span and the
+ROM word at A names a routine of the derived boot IWRAM image (iwram_image_profile.name): only
+the image's function table at 0x0836D4B8 does, in this ROM.  ``ldr rD, [rB, #imm]`` with a
+``TableAddress`` T in rB then gives the ``CallTarget`` W, the ROM word at T + imm, when that
+address passes the same test.  Both values are cartridge ROM bytes at fixed addresses, which
+nothing writes, so the fact is exact.  A table address joins, dies, is copied and crosses
+calls in R4-R11 exactly as a ``CallTarget`` does, and a target loaded through one keeps its
+crossings, so the callee-saved walk checks every call it crossed.  Its origins (``pool`` and
+``rom`` sites) are on the resolution's report line.  Other ROM tables of function pointers
+are not facts (a register offset never is either).
 """
 import json
 import os
@@ -56,6 +70,7 @@ class Policy:
 
 POLICY = Policy()      # T1: function literals beside canonical call-via thunks
 TARGETS = Policy()     # T2: exact call-via targets in the default buffer walks
+TABLES = Policy()      # T2's boot IWRAM image function-table words (TableAddress)
 
 
 class CallTarget(int):
@@ -85,18 +100,46 @@ class CallTarget(int):
         return f"CallTarget(0x{int(self):08X})"
 
 
+class TableAddress(int):
+    """The exact ROM address of a word of the boot IWRAM image's function table, the sites it came
+    from and the calls it crossed (see the module text).  Equal to a plain int of the same value;
+    two facts are equal only with equal origins and crossings, as for ``CallTarget``."""
+
+    def __new__(cls, value, origins=(), crossed=()):
+        fact = int.__new__(cls, value)
+        fact.origins = frozenset(origins)
+        fact.crossed = frozenset(crossed)
+        return fact
+
+    def __eq__(self, other):
+        if isinstance(other, TableAddress):
+            return int(self) == int(other) and self.origins == other.origins and self.crossed == other.crossed
+        return int(self) == other
+
+    def __ne__(self, other):
+        return not self == other
+
+    __hash__ = int.__hash__
+
+    def __repr__(self):
+        return f"TableAddress(0x{int(self):08X})"
+
+
+# The register facts this module carries; a fact never joins with a plain value or a fact of the other kind.
+FACTS = (CallTarget, TableAddress)
+
+
 def join(previous, incoming):
     """A join of two register facts: the previous value, or None when they differ.
 
-    Plain values join as before (kept only when equal); two call-target facts with the same
+    Plain values join as before (kept only when equal); two facts of one kind with the same
     value keep the value with the union of their origins and crossings."""
     if previous is None or incoming is None:
         return None
-    if isinstance(previous, CallTarget) or isinstance(incoming, CallTarget):
-        if not (isinstance(previous, CallTarget) and isinstance(incoming, CallTarget)) or \
-                int(previous) != int(incoming):
+    if isinstance(previous, FACTS) or isinstance(incoming, FACTS):
+        if type(previous) is not type(incoming) or type(previous) not in FACTS or int(previous) != int(incoming):
             return None
-        return CallTarget(previous, previous.origins | incoming.origins, previous.crossed | incoming.crossed)
+        return type(previous)(previous, previous.origins | incoming.origins, previous.crossed | incoming.crossed)
     return previous if previous == incoming else None
 
 
@@ -146,6 +189,24 @@ def entry(proof, value):
     if len(candidates) != 1 or candidates[0].get("mode") != "thumb" or int(candidates[0]["rom"], 16) != address:
         return None
     return address
+
+
+def table_word(proof, address):
+    """The ROM word at ``address`` when ``address`` is a word of the boot IWRAM image's function table:
+    word-aligned cartridge ROM outside every indexed span whose word names a derived image routine
+    (iwram_image_profile.name, which records nothing); else None."""
+    import match
+    import iwram_image_profile as iwram_image
+    if not TABLES.enabled or type(address) not in (int, TableAddress) or address % 4 or \
+            not match.ROM_BASE <= address <= match.ROM_BASE + len(proof.rom) - 4:
+        return None
+    address = int(address)
+    if any(isinstance(row, dict) and isinstance(row.get("rom"), str) and isinstance(row.get("end"), str) and
+           int(row["rom"], 16) & ~1 <= address < int(row["end"], 16) for row in proof.entries):
+        return None
+    import struct
+    word = struct.unpack_from("<I", proof.rom, address - match.ROM_BASE)[0]
+    return word if iwram_image.name(proof, word) is not None else None
 
 
 def function_of(proof, site):
@@ -325,13 +386,24 @@ def extra_constant(proof, instruction, data, address, constants):
             return None
         value = struct.unpack_from("<I", data, offset)[0]
         if entry(proof, value) is None:
-            return None
+            # A word of the image's function table (TABLES): its address, as a fact.
+            return TableAddress(value, {("pool", address + offset)}) if table_word(proof, value) is not None \
+                else None
         return CallTarget(value, {("pool", address + offset)})
+    if instruction.mnemonic == "ldr" and len(operands) == 2 and operands[0].type == match.ARM_OP_REG and \
+            operands[1].type == match.ARM_OP_MEM and operands[1].mem.index == 0 and \
+            operands[1].mem.base != match.ARM_REG_PC and \
+            isinstance(table := constants.get(operands[1].mem.base), TableAddress):
+        # A table word loaded at an immediate offset from an exact table address.
+        word = table_word(proof, int(table) + operands[1].mem.disp)
+        if word is None:
+            return None
+        return CallTarget(word, table.origins | {("rom", int(table) + operands[1].mem.disp)}, table.crossed)
     if instruction.mnemonic in ("add", "adds") and len(operands) == 3 and \
             operands[0].type == match.ARM_OP_REG and operands[1].type == match.ARM_OP_REG and \
             operands[2].type == match.ARM_OP_IMM and operands[2].imm == 0:
         value = constants.get(operands[1].reg)
-        return value if isinstance(value, CallTarget) else None
+        return value if isinstance(value, FACTS) else None
     return None
 
 
@@ -365,9 +437,9 @@ def cross(constants, site, target):
     recorded as (site, target, register number)."""
     import match
     for register, value in list(constants.items()):
-        if isinstance(value, CallTarget) and match.ARM_REG_R0 + 4 <= register <= match.ARM_REG_R0 + 11:
-            constants[register] = CallTarget(value, value.origins,
-                                             value.crossed | {(site, target, register - match.ARM_REG_R0)})
+        if isinstance(value, FACTS) and match.ARM_REG_R0 + 4 <= register <= match.ARM_REG_R0 + 11:
+            constants[register] = type(value)(value, value.origins,
+                                              value.crossed | {(site, target, register - match.ARM_REG_R0)})
 
 
 def resolve(proof, thunk, constants, site):
