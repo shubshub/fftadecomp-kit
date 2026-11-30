@@ -404,7 +404,8 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         # The function-literal path's own bindings: canonical function literals, direct calls,
         # canonical call-via thunks (call_via_target_profile T1), typed object words.
         bound, literals = match.function_address_bindings(data, address, rom, mapping, objects, manifest,
-                                                          allow_call_thunks=True)
+                                                          allow_call_thunks=True,
+                                                          leaf_runtimes=match.remainder_leaf.hosts_literals())
         if bound != calls:
             raise ValueError("data-buffer calls differ from their canonical bindings")
         if address == 0x0801A518:
