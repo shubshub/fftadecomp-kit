@@ -938,24 +938,17 @@ class Checker:
 
     # ---- entry points -------------------------------------------------------------------
     def call(self, target, watched, constants=None, *, caller=None, site=None, known=None, slot_targets=None):
-        """``_modes`` with ``slot_targets`` for this check: where the buffer walk resolved a call-via
-        call in this call's own subtree through a closure word, to one target on every visit
-        (closure_slot_profile.capture_close), {(chain, site): target}.  A call the check cannot
-        resolve itself at that chain and site is walked at that target instead of premised (``slot_target``)."""
-        previous = self.slot_targets
-        self.slot_targets = dict(slot_targets) if slot_targets else None
-        try:
-            return self._modes(target, watched, constants, caller=caller, site=site, known=known)
-        finally:
-            self.slot_targets = previous
-
-    def _modes(self, target, watched, constants=None, *, caller=None, site=None, known=None):
         """Check a call at ``site`` in ``caller`` made while ``watched`` (registers in R4-R11)
         hold owner stack addresses, and the caller's code after it.  ``constants`` (tests
         only) adds register values known at the call.  ``known``, when given, is the caller's
         register values at the call ({number: value}) and replaces ``known_at`` for this call
         only (call_via_target_profile passes its strict values).  Returns the copies
         {R0-R3/R12: watched register} the callee hands back.
+
+        ``slot_targets``: where the buffer walk resolved a call-via call in this call's own subtree
+        through a closure word, to one target on every visit (closure_slot_profile.capture_close),
+        {(chain, site): target}.  A call this check cannot resolve itself at that chain and site is
+        walked at that target instead of premised (``slot_target``), in this check only.
 
         With the boot IWRAM image (iwram_image_profile), the check first walks an image call only
         where leaving it unresolved would refuse, and otherwise keeps the call premise.  A check
@@ -970,7 +963,7 @@ class Checker:
         check the first mode admits is unchanged.  A top-level destination in the image keeps its
         call premise in both modes: the first mode cannot refuse such a call, so it is never
         repeated."""
-        arguments = dict(caller=caller, site=site, known=known)
+        arguments = dict(caller=caller, site=site, known=known, slot_targets=slot_targets)
         if self.image_target is None or self.walk_images:
             return self._call(target, watched, constants, **arguments)
         # One transaction per attempt: a refused attempt leaves nothing behind, neither a record a
@@ -1052,8 +1045,17 @@ class Checker:
             self.image_calls.update(image_calls)
         self._other_caches = None if other is None else {name: self._copied(value) for name, value in other.items()}
 
-    def _call(self, target, watched, constants=None, *, caller=None, site=None, known=None):
+    def _call(self, target, watched, constants=None, *, caller=None, site=None, known=None, slot_targets=None):
         """``call`` in the current image mode."""
+        previous = self.slot_targets
+        self.slot_targets = dict(slot_targets) if slot_targets else None
+        try:
+            return self._check(target, watched, constants, caller=caller, site=site, known=known)
+        finally:
+            self.slot_targets = previous
+
+    def _check(self, target, watched, constants=None, *, caller=None, site=None, known=None):
+        """``_call`` with ``slot_targets`` set."""
         watched = frozenset(watched)
         if not watched <= CALLEE_SAVED:
             raise ValueError("only R4-R11 are watched across a call")
