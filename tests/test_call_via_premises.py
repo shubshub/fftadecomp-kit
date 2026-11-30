@@ -211,6 +211,20 @@ class CallViaPremiseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prove(proof_rows)
 
+    def test_a_walk_entered_by_no_call_or_another_call_matches_no_row(self):
+        # The row's call must be the call that entered the walk: a walk entered with no call site, or from
+        # another address, matches no row even though the function, site and register agree.
+        self.build()
+        proof = self.prove_proof()
+        site, call, sender = self.symbols["site"], self.symbols["call"], self.symbols["sender"]
+        proof.call_via_entered[:] = [(sender, call)]
+        self.assertEqual(premise.value(proof, site, 3), (self.symbols["callback"] + 1, ("premise", call)))
+        for via in (None, 0, call - 4, call + 4):
+            with self.subTest(via=via):
+                proof.call_via_entered[:] = [(sender, via)]
+                self.assertIsNone(premise.value(proof, site, 3))
+        proof.call_via_entered[:] = []
+
     def test_the_register_must_be_the_word_the_row_names(self):
         self.build()
         self.refused("is not the word", self.entry(offset=4))
@@ -285,6 +299,9 @@ site:
         "a store elsewhere before the load": SENDER.replace("ldr r3, [r0]", "strb r2, [r1, #3]\nldr r3, [r0]"),
         "a store after the load": SENDER.replace("ldr r3, [r0]", "ldr r3, [r0]\nstr r2, [r1]"),
         "an SWI before the load": SENDER.replace("ldr r3, [r0]", "swi #0x0b\nldr r3, [r0]"),
+        "a block store before the load": SENDER.replace("ldr r3, [r0]", "stmia r2!, {{r1}}\nldr r3, [r0]"),
+        # a three-operand add of a nonzero immediate is not a copy of the object register
+        "an offset copy of the object register": SENDER.replace("ldr r3, [r0]", "adds r2, r0, #4\nldr r3, [r2]"),
     }
     ADMITTED_WORDS = {
         "a copy of the object register": SENDER.replace("ldr r3, [r0]", "adds r2, r0, #0\nmovs r0, #0\n"
@@ -475,32 +492,55 @@ site:
             self.prove(rows)                      # the entering call is what refuses it
 
 
+def _keyword_calls():
+    """(file, line, callee text, {keyword: value node}) for every call in the kit's tools."""
+    import ast
+    for path in sorted((ROOT / "tools").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call):
+                yield (path.name, node.lineno, ast.unparse(node.func),
+                       {keyword.arg: keyword.value for keyword in node.keywords})
+
+
 class WiringTests(unittest.TestCase):
     def test_every_construction_with_fresh_blocks_takes_the_call_via_premises(self):
-        # The reviewed call-via premise entries go exactly where the fresh-block entries go, under the same
-        # condition: the default route's proofs that take call-via targets, and their replays.
+        # The reviewed call-via premise entries go where the fresh-block entries go, under the same
+        # condition: the default route's proofs that take call-via targets, and their replays.  The one
+        # call that takes them without fresh-block entries is the owner switch's issuance (next test).
         import ast
         found = []
-        for path in sorted((ROOT / "tools").glob("*.py")):
-            for node in ast.walk(ast.parse(path.read_text())):
-                if not isinstance(node, ast.Call):
+        for name, line, callee, keywords in _keyword_calls():
+            if "fresh_blocks" not in keywords and "call_via_premises" not in keywords:
+                continue
+            found.append((name, line))
+            with self.subTest(path=name, line=line):
+                self.assertIn("call_via_premises", keywords)
+                if "fresh_blocks" not in keywords:
+                    self.assertEqual((name, callee), ("match.py", "data_buffer.prove"))
+                    self.assertIn("switch_relocations", keywords)
                     continue
-                keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-                if "fresh_blocks" not in keywords and "call_via_premises" not in keywords:
-                    continue
-                found.append((path.name, node.lineno))
-                with self.subTest(path=path.name, line=node.lineno):
-                    self.assertIn("fresh_blocks", keywords)
-                    self.assertIn("call_via_premises", keywords)
-                    fresh, premises = keywords["fresh_blocks"], keywords["call_via_premises"]
-                    if isinstance(fresh, ast.IfExp):
-                        self.assertIsInstance(premises, ast.IfExp)
-                        self.assertEqual(ast.dump(premises.test), ast.dump(fresh.test))
-                        self.assertIsInstance(premises.orelse, ast.Constant)
-                        self.assertIsNone(premises.orelse.value)
-                    else:
-                        self.assertNotIsInstance(premises, ast.IfExp)
-        self.assertEqual(len(found), 9, found)
+                fresh, premises = keywords["fresh_blocks"], keywords["call_via_premises"]
+                if isinstance(fresh, ast.IfExp):
+                    self.assertIsInstance(premises, ast.IfExp)
+                    self.assertEqual(ast.dump(premises.test), ast.dump(fresh.test))
+                    self.assertIsInstance(premises.orelse, ast.Constant)
+                    self.assertIsNone(premises.orelse.value)
+                else:
+                    self.assertNotIsInstance(premises, ast.IfExp)
+        self.assertEqual(len(found), 10, found)
+
+    def test_every_data_buffer_proof_issued_or_replayed_takes_the_call_via_premises(self):
+        # data_buffer_profile.verify_source replays every route with the entry file, so every issuance
+        # passes it too, the owner switch's included: a report issued without the rows would be refused
+        # by its own replay wherever a row applies.
+        import ast
+        proves = [(name, keywords) for name, _, callee, keywords in _keyword_calls()
+                  if (name, callee) in (("match.py", "data_buffer.prove"), ("data_buffer_profile.py", "prove"))]
+        self.assertEqual(sorted(name for name, _ in proves), ["data_buffer_profile.py"] + ["match.py"] * 3)
+        for name, keywords in proves:
+            with self.subTest(path=name):
+                self.assertIn("call_via_premises", keywords)
+                self.assertNotIsInstance(keywords["call_via_premises"], ast.IfExp)
 
     def test_every_function_buffer_replay_passes_both_files(self):
         import ast
@@ -546,6 +586,35 @@ void func_08000200(void *task)
 """
 NATIVE_SENDER = f"push {{lr}}\nadds r2, r0, #0\nadds r2, #0x18\nldr r3, [r0]\nbl 0x{R3:08X}\npop {{r1}}\nbx r1"
 NATIVE_CALLBACK = "movs r2, #1\nstrh r2, [r1]\nbx lr"
+# A typed-data owner with its own guarded jump table (owner_switch_buffer_profile), whose case 0 sends the
+# message: match.py issues it through the owner switch's data-buffer proof.
+SWITCH_OWNER_C = """typedef unsigned short u16;
+extern u16 data_02000000[];
+extern void func_08000400(void *task, u16 *message);
+int func_08000200(int phase, void *task)
+{
+    u16 message[4];
+
+    switch (phase) {
+    case 0:
+        message[0] = 0x103;
+        func_08000400(task, message);
+        return message[0];
+    case 1:
+        data_02000000[0] = 5;
+        return 1;
+    case 2:
+        data_02000000[1] = 6;
+        return 3;
+    case 3:
+        return 7;
+    case 4:
+        data_02000000[1] = 3;
+        return 2;
+    }
+    return 0;
+}
+"""
 
 try:
     from test_data_buffer_calls import A, build as data_buffer_tree, run as run_match, tools_present
@@ -555,8 +624,56 @@ except ImportError:            # pragma: no cover - the sibling fixtures are par
     tools_present = lambda: False
 
 
+def _bl_to(rom, start, length, target):
+    from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
+    found = [i.address for i in Cs(CS_ARCH_ARM, CS_MODE_THUMB).disasm(rom[start - BASE:start - BASE + length], start)
+             if i.mnemonic == "bl" and int(i.op_str.lstrip("#"), 16) == target]
+    assert len(found) == 1, found
+    return found[0]
+
+
 @unittest.skipUnless(tools_present(), "fixed compiler and ARM tools required")
 class SubprocessTests(unittest.TestCase):
+    def test_the_row_applies_on_the_owner_switch_route(self):
+        # The owner's own jump table goes through match.py's owner-switch data-buffer issuance; the report's
+        # replay (data_buffer_profile.verify_source) reads the entry file on every route, so the issuance
+        # must as well.  Linked with the owner's table as test_owner_switch_buffers.build_switch links it.
+        scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        real = match.link_calls
+
+        def with_switch(*args, **kwargs):
+            if len(args) < 11 and "switch_relocations" not in kwargs:
+                kwargs.update(switch_relocations={}, allow_switch_data=True)
+            return real(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory(prefix="call_via_premise_switch_", dir=scratch) as directory:
+            with patch.object(match, "link_calls", with_switch):
+                root = index_thunks(data_buffer_tree(Path(directory) / "tree", SWITCH_OWNER_C,
+                                                     [("func_08000400", NATIVE_SENDER),
+                                                      ("func_08000500", NATIVE_CALLBACK)], large=True))
+            code, output, text = run_match(root)
+            self.assertNotEqual(code, 0, output[-2000:])          # no row: the call-via call refuses
+            rom = (root / "baserom.bin").read_bytes()
+            call = _bl_to(rom, A, 0x100, 0x08000400)
+            site = _bl_to(rom, 0x08000400, 0x20, R3)
+            entry = {f"0x{A:08X}": {"review": REVIEW, "rows": [{
+                "call": f"0x{call:08X}", "function": "0x08000400", "site": f"0x{site:08X}", "register": "r3",
+                "object": "r0", "offset": 0, "target": "0x08000501"}]}}
+            (root / "config/call_via_premises.json").write_text(json.dumps(entry))
+            code, output, text = run_match(root)
+            self.assertEqual(code, 0, output[-2000:])
+            self.assertIn("* buffer owner switch: ", text)
+            lines = [line for line in text.splitlines() if line.startswith(premise.FIELD + ":")]
+            self.assertEqual(len(lines), 1, text)
+            self.assertIn(f"entered from 0x{call:08X} in 0x{A:08X}", lines[0])
+            with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+                self.assertTrue(match_evidence.report_matches(text, root, A))
+                edited = "".join(line + "\n" for line in text.splitlines() if not line.startswith(premise.FIELD))
+                self.assertFalse(match_evidence.report_matches(edited, root, A))
+                (root / "config/call_via_premises.json").write_text("{}")
+                self.assertFalse(match_evidence.report_matches(text, root, A))
+
     def test_the_row_applies_at_issuance_and_in_replay(self):
         # match.py as a subprocess issues the report as __main__ on the plain stack-argument route; the
         # replay fails without the premise line, with another review text or without the row.

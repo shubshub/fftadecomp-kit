@@ -8433,14 +8433,16 @@ def main():
                                                            rom[addr - ROM_BASE:addr - ROM_BASE + len(got)] == got):
                             raise
                         # The owner's own guarded table, under the typed-data version-2 buffer proof.  Its
-                        # callees' stack-index retries read the reviewed premise file, as the report's replay
-                        # (data_buffer_profile.verify_source) does.
+                        # callees' stack-index retries read the reviewed premise file and its callee walks the
+                        # reviewed call-via premise file, as the report's replay (data_buffer_profile.verify_source)
+                        # does.
                         import default_stack_index_profile as default_index
                         try:
                             verified_instructions, buffer_proof, data_buffer_schema, data_buffer_evidence = \
                                 data_buffer.prove(got, addr, rom, mapping, data_mapping, calls, data_relocations,
                                                   index=inert_spin.index_snapshot(ROOT),
                                                   premises=default_index.snapshot(ROOT),
+                                                  call_via_premises=call_via_premise.snapshot(ROOT),
                                                   switch_relocations=switch_relocations,
                                                   readonly_initializer=readonly_binding or None,
                                                   frame_thunks=frame_thunks_link is not None, root=ROOT)
