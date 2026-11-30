@@ -402,8 +402,9 @@ class SummaryTests(unittest.TestCase):
         mock.call.return_value = {}
         return mock
 
-    def test_copy_and_motion_summaries(self):
-        for name, kind in (("copy_summaries", "a copy helper"), ("motion_summaries", "a motion wrapper")):
+    def test_copy_motion_and_image_summaries(self):
+        for name, kind in (("copy_summaries", "a copy helper"), ("motion_summaries", "a motion wrapper"),
+                           ("image_summaries", "an image routine")):
             with self.subTest(name=name):
                 proof = proof_of()
                 setattr(proof, name, self.summary())

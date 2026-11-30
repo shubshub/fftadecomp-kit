@@ -4459,6 +4459,7 @@ class BufferCallProof:
                                               aliases, site=site, words=words)
         if self.image_summaries is not None and self.image_summaries.covers(self, address, arguments):
             # A call the image rule resolved into the boot image's clear or copy (iwram_image_summary_profile).
+            self.refuse_reserved_summary("an image routine")
             return self.image_summaries.call(self, address, arguments, stack, incoming, frozenset(slots),
                                              constants=constants or {}, site=site, words=words)
         return self.check_arguments(address, arguments, stack, incoming, frozenset(slots),
