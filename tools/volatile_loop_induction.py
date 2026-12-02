@@ -223,6 +223,21 @@ replay of the other compiles and every obligation are unchanged, and the run
 still ends (each instruction runs at most twice per path between cuts, and
 MAX_PATHS and MAX_STEPS still hold).  A run that met no bound is unchanged.
 
+Own-member stores (obligation 7, `own_member_stores`).  A store the barrier
+hides is not pinned content when it writes a pinned member, at that member's
+offset and width, a value whose every pinned load reads exactly that member
+(`winin_lo &= ~0x20;` inside a joined block or a loop).  Obligation 7 keeps a
+pinned member's content out of hidden memory because a later load of that
+memory would read a fresh symbol, so a store of it into the member (a
+self-assignment through memory) would escape rule 5.  Here the memory holding
+the content is the member itself: after the barrier every read of it is a load
+of the barrier's version, the member's value, which rule 5 compares with as
+before.  Content of another member, or of a load of another width or offset,
+still counts, and so does a store of a pinned member's content anywhere else.
+Every barrier asks the same question (InductionExecutor.behind): a loop's cut
+and back edge, and a join's opening and its meeting paths, so the rule applies
+at each.  The real compile's members passed this way are named in the record.
+
 Premise, printed in each record that relies on this: callees preserve r4-r11
 and sp, and leave their return address only in the register their ROM return
 sites jump through.
@@ -271,9 +286,10 @@ class Loops(tuple):
     record part (volatile_semantics.record finds it by its attribute)"""
     loop_induction = True
 
-    def __new__(cls, items, joins=(), escaped=(), wrappers=()):
+    def __new__(cls, items, joins=(), escaped=(), wrappers=(), own_stores=()):
         made = super().__new__(cls, items)
         made.joins, made.escaped, made.wrappers = list(joins), list(escaped), list(wrappers)
+        made.own_stores = list(own_stores)
         return made
 
     def __bool__(self):
@@ -287,6 +303,8 @@ class Loops(tuple):
             parts = [f"loops by relational induction at instructions {list(self)}"] if len(self) else []
             parts += [f"paths merged at instructions {self.joins}"] if self.joins else []
             parts += [f"cuts entered with the frame escaped at instructions {self.escaped}"] if self.escaped else []
+            parts += ["pinned members' own content stored back behind a barrier at offsets [" +
+                      ", ".join(f"{offset:#x}" for offset in self.own_stores) + "]"] if self.own_stores else []
             described.append(f"{', '.join(parts)} ({NAME}, premise: {PREMISE})")
         if self.wrappers:
             # only where the run needed it, so a record without it keeps its text
@@ -324,6 +342,9 @@ class LoopInduction:
     # rule B's cost bound: a decision an opened join absorbed no longer counts toward MAX_DECISIONS
     # (module docstring, absorbed decisions)
     absorbed_decisions = True
+    # obligation 7: a store of a pinned member's own content back into that member is not hidden
+    # pinned content (module docstring, own-member stores)
+    own_member_stores = True
 
     def compare(self, bound, real_assembly, stripped_assembly, preprocessed, symbol, declaration,
                 perturbed_assembly, interfaces):
@@ -398,7 +419,8 @@ class LoopInduction:
             return [result + (Loops(sorted(index + 1 for index in contexts[result[0]].used),
                                     joins=sorted(index + 1 for index in contexts[result[0]].joined),
                                     escaped=sorted(index + 1 for index in contexts[result[0]].entered_escaped),
-                                    wrappers=sorted(contexts[result[0]].wrappers_used)),)
+                                    wrappers=sorted(contexts[result[0]].wrappers_used),
+                                    own_stores=sorted(contexts[result[0]].own_stores)),)
                     if result[0] in contexts else result for result in results]
 
 
@@ -770,6 +792,7 @@ class Context:
         self.join_cuts = plain and bool(getattr(policy, "join_cuts", False))
         self.register_slots = bool(getattr(policy, "register_slots", False))
         self.absorbed_decisions = bool(getattr(policy, "absorbed_decisions", False))
+        self.own_member_stores = bool(getattr(policy, "own_member_stores", False))
         self.shapes, self.cuts, self.backs, self.used, self.returns = {}, {}, {}, set(), {}
         self.loops = None
         # cuts whose barrier is marked as hiding object content: (label, instruction)
@@ -799,6 +822,9 @@ class Context:
         # joins; the real instructions that were cut or entered escaped
         self.join_open, self.join_plan, self.join_backs, self.join_state = {}, {}, {}, {}
         self.joined, self.entered_escaped = set(), set()
+        # own-member stores: the pinned offsets of the real compile's stores a barrier hid that
+        # obligation 7 passed only as a member's own content
+        self.own_stores = set()
 
     def has_loops(self):
         functions, _ = vs.parse_assembly(self.texts["real"])
@@ -940,6 +966,27 @@ class InductionExecutor(vs.Executor):
             return True
         return any(self.pinned_content(part) for part in value[1:])
 
+    def own_member_store(self, entry):
+        """own-member stores: is the memory entry a store to a pinned member, at its offset and
+        width, of a value whose every pinned load reads exactly that member (its address and
+        width)?  Such a store puts back only the member's own content; after the barrier every
+        read of the member is a load of the barrier's version, which rule 5 still compares with
+        the member's value, so the store hides no pinned content obligation 7 protects"""
+        if not self.context.own_member_stores:
+            return False
+        offset = vs.object_offset(entry[2], self.symbol, self.size)
+        if offset not in self.pinned or entry[1] != self.pinned[offset]:
+            return False
+
+        def loads(value):
+            if not isinstance(value, tuple) or not value:
+                return True
+            if value[0] == "load" and len(value) > 2 and \
+                    vs.object_offset(value[2], self.symbol, self.size) in self.pinned:
+                return value[1] == entry[1] and value[2] == entry[2]
+            return all(loads(part) for part in value[1:])
+        return loads(entry[3])
+
     def behind(self):
         """what the stores a load stopped by a barrier placed now could have forwarded
         hold: (object content, pinned content, object or pinned content in a frame
@@ -961,7 +1008,12 @@ class InductionExecutor(vs.Executor):
                 # visible through a barrier until the frame escapes
                 frame = frame or holds or self.pinned_content(entry[3])
                 continue
-            pinned = pinned or self.pinned_content(entry[3])
+            if self.pinned_content(entry[3]):
+                if self.own_member_store(entry):
+                    if self.role == "real":
+                        self.context.own_stores.add(vs.object_offset(entry[2], self.symbol, self.size))
+                else:
+                    pinned = True
             # a store to the object forwards only to an object load, which carries the atom anyway
             content = content or (holds and not vs.contains(entry[2], atom))
         return content, pinned, frame

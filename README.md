@@ -8057,7 +8057,7 @@ must hold their entry values at every return. Untyped calls stay refused.
 The invariants the proof rests on are listed in the module's docstring.
 
 These rules carry the run further, each behind one switch on the policy object
-and each reached only where the run would refuse:
+and each reached only where the run would refuse or give up a cut:
 
 * **A loop that escapes the frame** (`escaped_loops`). Where the frame
   escapes inside a loop (a local's address passed to a callee, say), the loop
@@ -8108,6 +8108,20 @@ and each reached only where the run would refuse:
   bound is a cost bound only; the decision lists, the other compiles' replay
   and every obligation are unchanged, and the run still ends within the path
   and step bounds. It changes only a run that met the decision bound.
+* **Own-member stores** (`own_member_stores`). A store behind a barrier that
+  writes a pinned member, at its offset and width, a value whose every pinned
+  load reads exactly that member (`winin_lo &= ~0x20;` in a joined block or in
+  a loop) is not pinned content behind the barrier. The rule that refuses such
+  content keeps a member's value out of memory a later load would read back as
+  a fresh value, so a copy of it stored into a member could not be compared as
+  a self-assignment; here that memory is the member, and every later read of
+  it is compared with its value as before. A store of a member's content
+  anywhere else, or of another member's content, still counts. The check is
+  the one every barrier makes, so the rule applies alike at a loop's cut, at
+  its back edge, where a join's region opens and where its paths meet. Where
+  it applies, a join that was not cut before is cut, and a loop cut or back
+  edge that refused such a store before passes it; no saved report has such a
+  join or loop.
 
 A report that relies on it says so in the semantic record:
 `loops by relational induction at instructions [N, ...]
@@ -8115,8 +8129,10 @@ A report that relies on it says so in the semantic record:
 leave their return address only in the register their ROM return sites jump
 through)`, adding `paths merged at instructions [...]` and `cuts entered with
 the frame escaped at instructions [...]` where the two rules were used, and
-`BIOS wrappers returning through lr: func_X (SWI 0xNN Name)
-(bios-wrapper-return-v1, premise: ...)` where the wrapper rule was. A function it cannot prove keeps the bound's message, followed by
+`pinned members' own content stored back behind a barrier at offsets
+[0xNN, ...]` where own-member stores were passed, and `BIOS wrappers
+returning through lr: func_X (SWI 0xNN Name) (bios-wrapper-return-v1,
+premise: ...)` where the wrapper rule was. A function it cannot prove keeps the bound's message, followed by
 `; relational loop induction (kit#137): ` and the reason. The rule is on the
 default path because it only turns that refusal into an admission and prints
 its premise in each report that uses it; no saved report reaches a bound, so
