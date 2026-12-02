@@ -466,7 +466,9 @@ class BufferLoopReplayTests(unittest.TestCase):
             ("owner_admission_profile.py", "verify"),
             ("data_buffer_profile.py", "prove"),
             # The menu list's independent re-walk; its evidence carries loop_replay_lines().
-            ("menu_list_frame.py", "finish")})
+            ("menu_list_frame.py", "finish"),
+            # match.py's own plain root walk, re-run to re-derive the R12 exit join retry.
+            ("r12_exit_join_profile.py", "plain_refusal")})
         # Producers whose evidence neither states nor binds a replay stay plain.
         plain = {site[0] for site in found if not site[2]}
         self.assertTrue({"owner_runtime_profile.py", "match.py", "scheduler_leaf_output_profile.py"} <= plain)

@@ -66,6 +66,7 @@ import forwarded_slot_profile as forwarded_slots_profile
 import dma_fill_premise
 import far_jump_profile as far_jump
 import return_scratch_profile as return_scratch_profile
+import r12_exit_join_profile as r12_join
 import empty_body_profile as empty_body
 import library_units
 import rom_mirror
@@ -4210,6 +4211,13 @@ class BufferCallProof:
     index_policy = None
     # The default stack-index retry's record (default_stack_index_profile); None on every other walk.
     stack_index_retry = None
+    # The call-free R12 exit join retry's record and the root joins its walk saw (r12_exit_join_profile);
+    # None on every other walk.
+    r12_join_retry = None
+    r12_join_watch = None
+    # That retry's relaxation of the plain walk (r12_exit_join_profile.Modulo), set only on the plain proof
+    # of its re-run of the plain walk; None on every other walk.
+    r12_modulo = None
     # The closure-slot retry's words and record (closure_slot_profile); None on every other walk.
     closure_slots = None
     closure_retry = None
@@ -5468,6 +5476,8 @@ class BufferCallProof:
         if self.stack_index_retry is not None:
             import default_stack_index_profile as default_index
             lines.extend(default_index.lines(self.stack_index_retry))
+        if self.r12_join_retry is not None:
+            lines.extend(r12_join.lines(self.r12_join_retry))
         if self.store_bound_retry is not None:
             import store_bound_premise_profile as store_bound
             lines.extend(store_bound.lines(self.store_bound_retry))
@@ -5599,6 +5609,9 @@ class BufferCallProof:
             # Only a walk the default stack-index retry admitted adds this.
             digest.update(json.dumps(self.stack_index_retry, sort_keys=True,
                                      separators=(",", ":")).encode())
+        if self.r12_join_retry is not None:
+            # Only a walk the call-free R12 exit join retry admitted adds this.
+            digest.update(r12_join.payload(self.r12_join_retry))
         if self.store_bound_retry is not None:
             # Only a walk the reviewed store-bound retry admitted adds this.
             import store_bound_premise_profile as store_bound
@@ -5626,10 +5639,11 @@ class BufferCallProof:
         return digest.hexdigest()
 
     def buffer_evidence(self):
-        """An inspected buffer call, the default stack-index retry's record, or a runtime site the
-        default path's division leaf retry summarised (signed_remainder_leaf_profile.summarised_evidence)."""
+        """An inspected buffer call, the default stack-index retry's record, the call-free R12 exit join
+        retry's record, or a runtime site the default path's division leaf retry summarised
+        (signed_remainder_leaf_profile.summarised_evidence)."""
         return bool(self.dependencies) or self.stack_index_retry is not None or \
-            remainder_leaf.summarised_evidence(self)
+            self.r12_join_retry is not None or remainder_leaf.summarised_evidence(self)
 
     def index_copies(self):
         """Initialised local bytes for the default stack-index retry (default_stack_index_profile)."""
@@ -6318,6 +6332,12 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     alignment = 2 if thumb else 4
     states = {address: (frozenset({ARM_REG_LR}), (), (), call_via.check_entry(buffer_proof, entry_constants), (), ())}
     stack_arguments = buffer_proof is not None and buffer_proof.stack_arguments
+    # The call-free R12 exit join retry's re-run of the plain walk, modulo R12 (r12_exit_join_profile):
+    # R12's exits at the record's joins and its #588 return check, nothing else.
+    r12_modulo = getattr(buffer_proof, "r12_modulo", None)
+    if r12_modulo is not None and (type(r12_modulo) is not r12_join.Modulo or type(buffer_proof) is not BufferCallProof
+                                   or stack_arguments or thumb is not True):
+        raise ValueError("the plain walk modulo r12 is only the default path's plain Thumb walk")
     # Variable stack indices are deferred only in the owner a selector's policy names.
     bounded_index = buffer_proof.index_policy if buffer_proof is not None and thumb and \
         buffer_proof.index_policy is not None and buffer_proof.index_policy.applies(address, data) else None
@@ -6652,7 +6672,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 if aliases.keys() - {ARM_REG_R12}:
                     raise ValueError("local stack pointer escapes through a return register")
             import r12_exit_scratch_profile as r12_exit
-            r12_exit.check(aliases, current, buffer_proof, stack_arguments)
+            if r12_modulo is None or not r12_modulo.states(address, current, aliases):
+                r12_exit.check(aliases, current, buffer_proof, stack_arguments)
             returns.add(current)
             successors = ()
         elif local_branch:
@@ -7067,6 +7088,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
             if split_joins is not None and isinstance(state_key, split_join.Key) and type(target_key) is int:
                 target_key = split_joins.follow(state_key, successor, outgoing)
             previous = states.get(target_key)
+            if stack_arguments and buffer_proof.r12_join_watch is not None:
+                # Records the root's joins where only one side holds R12; changes nothing (r12_exit_join_profile).
+                buffer_proof.r12_join_watch.observe(address, current, successor, previous, outgoing)
             if previous is None:
                 merged = outgoing
             else:
@@ -7079,8 +7103,12 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     differing = {register for register in previous_aliases.keys() | incoming.keys()
                                  if previous_aliases.get(register) != incoming.get(register)}
                     if not thumb or not all(stack_alias_overwritten_before_use(
-                            data, address, successor, register, decoder) for register in differing):
-                        raise ValueError("inconsistent stack aliases at control-flow join")
+                            data, address, successor, register, decoder,
+                            exit_sites=frozenset() if r12_modulo is None else
+                            r12_modulo.exit_sites(address, successor, register, (previous_aliases, incoming)))
+                            for register in differing):
+                        # The same refusal, carrying the join for the call-free R12 retry (r12_exit_join_profile).
+                        raise r12_join.join_refusal(successor, previous_aliases, incoming)
                     incoming_aliases = tuple((register, offset) for register, offset in incoming_aliases
                                              if register not in differing)
                 previous_register_aliases = previous[2]
@@ -8621,6 +8649,11 @@ def main():
                         verified_instructions, buffer_proof = store_bound.walk(
                             stack_buffer_proof, stack_buffer_walk, got, addr, default_index.snapshot(ROOT),
                             store_bound.snapshot(ROOT), root=ROOT)
+                    elif r12_join.triggered(first_error, got, addr, calls) is not None:
+                        # A call-free body refused only at a join where IP holds its own frame address on
+                        # one path, dead to the returns: the stack-argument walk (r12_exit_join_profile).
+                        verified_instructions, buffer_proof = r12_join.retry(
+                            first_error, stack_buffer_walk, stack_buffer_proof, got, addr, calls, rom, ROOT)
                     else:
                         # A call-free body has no buffer call to inspect: only the stack-index retry.
                         verified_instructions, buffer_proof = default_index.retry(
@@ -8963,7 +8996,7 @@ def main():
             empty_profile=empty_profile, mapping=mapping, empty_index=empty_index, control_flow=control_flow,
             framed_profile=framed_profile, buffer_proof=buffer_proof,
             mapped=bool(linked_profile or data_profile or function_relocations or switch_relocations or spin_profile or
-                        buffer_proof.stack_index_retry is not None),
+                        buffer_proof.stack_index_retry is not None or buffer_proof.r12_join_retry is not None),
             self_sites=self_sites, data_profile=data_profile, data_mapping=data_mapping,
             data_buffer_evidence=data_buffer_evidence, address_manifest=address_manifest,
             switches=bool(switch_relocations) and quotient_evidence is None and buffer_proof.owner_switch is None,

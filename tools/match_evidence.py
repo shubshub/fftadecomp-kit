@@ -585,8 +585,14 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
             # closure words (closure_slot_profile), and then (store_bound_premise_profile) under the
             # owner's reviewed callee store bounds.
             import store_bound_premise_profile as store_bound
-            instructions, proof = store_bound.walk(make_proof, run, data, address, default_index.snapshot(root),
+            # Each proof keeps the joins the R12 exit join retry reads; the watch changes nothing in the walk.
+            import r12_exit_join_profile as r12_join
+            instructions, proof = store_bound.walk(lambda: r12_join.watched(make_proof(), address), run, data,
+                                                   address, default_index.snapshot(root),
                                                    store_bound.snapshot(root), root=root)
+            # A call-free walk with no evidence: the R12 exit join retry's record, re-derived from the
+            # default plain walk's refusal as match.py meets it (r12_exit_join_profile).
+            r12_join.rederive(proof, data, address, rom, r12_join.called(instructions), root)
         else:
             instructions = run(proof)
         from callee_saved_watch import LINE_PREFIX, premise_lines
@@ -601,9 +607,10 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
                 pass
             else:
                 return False
-        # A call-free walk is a buffer walk only when the default stack-index retry admitted it, and
-        # its report then says "closed leaf CFG" (report_matches admits that line for this schema only).
-        leaf = proof.stack_index_retry is not None and not any(
+        # A call-free walk is a buffer walk only when the default stack-index retry or the R12 exit join
+        # retry admitted it, and its report then says "closed leaf CFG" (report_matches admits that line
+        # for this schema only).
+        leaf = (proof.stack_index_retry is not None or getattr(proof, "r12_join_retry", None) is not None) and not any(
             item.mnemonic == "bl" and item.operands and not address < item.operands[0].imm < address + len(data)
             for item in instructions)
         if not (proof.buffer_evidence() and ("* control flow: closed leaf CFG" in lines) == leaf and
@@ -1983,9 +1990,11 @@ def legacy_report_closed(report, root, address, profile, parts):
     except (KeyError, TypeError, AttributeError):
         return False
     linked_data = profile in (DATA_SCHEMA, FRAMED_DATA_SCHEMA)
-    # match.py binds the function map of every walk the default stack-index retry admits, calls or not.
-    retried = profile == STACK_BUFFER_SCHEMA and \
-        getattr(parts.get("buffer_proof"), "stack_index_retry", None) is not None
+    # match.py binds the function map of every walk the default stack-index retry or the R12 exit join
+    # retry admits, calls or not.
+    retried = profile == STACK_BUFFER_SCHEMA and (
+        getattr(parts.get("buffer_proof"), "stack_index_retry", None) is not None or
+        getattr(parts.get("buffer_proof"), "r12_join_retry", None) is not None)
     return closed_report(report, root, address, dict(
         parts, schema=profile, mapped=called or linked_data or retried,
         control_flow=CALL_SUMMARY if called else "closed leaf CFG", data_profile=linked_data))

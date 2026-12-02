@@ -529,9 +529,14 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             # index, or with closure words (closure_slot_profile), and then under the
                             # owner's reviewed callee store bounds (store_bound_premise_profile).
                             import store_bound_premise_profile as store_bound
-                            instructions, proof = store_bound.walk(make_proof, run, got, address,
-                                                                   default_index.snapshot(root),
-                                                                   store_bound.snapshot(root), root=root)
+                            # Each proof keeps the joins the R12 exit join retry reads (r12_exit_join_profile).
+                            import r12_exit_join_profile as r12_join
+                            instructions, proof = store_bound.walk(
+                                lambda: r12_join.watched(make_proof(), address), run, got, address,
+                                default_index.snapshot(root), store_bound.snapshot(root), root=root)
+                            # A call-free walk with no evidence: the R12 exit join retry's record, re-derived
+                            # from the default plain walk's refusal as match.py meets it.
+                            r12_join.rederive(proof, got, address, rom, calls, root)
                         else:
                             proof = make_proof() if buffer_stack_arguments is not None else None
                             instructions = run(proof)
