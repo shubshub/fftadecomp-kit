@@ -144,10 +144,13 @@ class FunctionLiteralHostTests(unittest.TestCase):
                                "constant in r1 at 08000220")
 
     def test_a_table_beside_literals_stays_refused(self):
+        # The retry's link relinks the literals beside the table (owner_switch_literal_profile), and the
+        # function-literal schema then refuses an owner without a typed object.
         code, output = base.cli(self.fixture("switch", SWITCH))
         self.assertEqual(code, "compile failed:\ndivision evidence excludes literal, switch and thunk combinations"
                                f"{leaf.DIVISION_RETRY}switch evidence excludes object, callback and runtime-thunk "
-                               "bindings")
+                               "bindings; owner-switch function literals: data-buffer evidence requires typed named "
+                               "object relocations")
 
     @staticmethod
     def owner(root):

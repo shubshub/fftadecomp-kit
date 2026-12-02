@@ -1183,7 +1183,7 @@ class RootPlumbingTests(unittest.TestCase):
                "function_thunk_profile.py": {"store_bound.walk"},
                "closure_slot_profile.py": {"retry", "activate"}}
     EXPECTED = {"match.py": ["closure.walk", "data_buffer.prove", "data_buffer.prove", "data_buffer.prove",
-                             "store_bound.walk", "verify_function_buffers"],
+                             "data_buffer.prove", "store_bound.walk", "verify_function_buffers"],
                 "match_evidence.py": ["store_bound.walk", "verify_function_buffers"],
                 "store_bound_premise_profile.py": ["closure.walk"],
                 "data_buffer_profile.py": ["closure.retry", "closure.retry", "prove"],

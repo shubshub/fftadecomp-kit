@@ -133,8 +133,10 @@ def approved_rom():
     return data if hashlib.sha256(data).hexdigest() == APPROVED else None
 
 
-def build(root, source, callees=(("func_08000400", STORES),), objects=data_calls.OBJECTS, runtime=None):
-    """A complete tree as test_data_buffer_calls.build, plus the pinned division runtimes and thunks."""
+def build(root, source, callees=(("func_08000400", STORES),), objects=data_calls.OBJECTS, runtime=None, at=CALLEES,
+          table=None):
+    """A complete tree as test_data_buffer_calls.build, plus the pinned division runtimes and thunks.  The callees
+    sit at `at`; the owner's own `.rodata`, if `table` is given, at that address."""
     root = Path(root)
     for name in ("src", "include", "config", "symbols", "build"):
         (root / name).mkdir(parents=True, exist_ok=True)
@@ -151,7 +153,7 @@ def build(root, source, callees=(("func_08000400", STORES),), objects=data_calls
                 for index, (name, body) in enumerate(callees)))
     for command in (
             [match.DEFAULT_AS, "-mthumb-interwork", str(work / "callees.s"), "-o", str(work / "callees.o")],
-            [match.DEFAULT_LD, f"-Ttext=0x{CALLEES:08X}", "-e", names[0], str(work / "callees.o"),
+            [match.DEFAULT_LD, f"-Ttext=0x{at:08X}", "-e", names[0], str(work / "callees.o"),
              "-o", str(work / "callees.elf")],
             [match.DEFAULT_OBJCOPY, "-O", "binary", "--only-section=.text", str(work / "callees.elf"),
              str(work / "callees.bin")]):
@@ -160,7 +162,7 @@ def build(root, source, callees=(("func_08000400", STORES),), objects=data_calls
     symbols = {symbol["name"]: symbol["value"] for symbol in image["symbols"]}
     rom = bytearray(RUNTIME_SPAN[1] - BASE)
     code = (work / "callees.bin").read_bytes()
-    rom[CALLEES - BASE:CALLEES - BASE + len(code)] = code
+    rom[at - BASE:at - BASE + len(code)] = code
     rom[RUNTIME_SPAN[0] - BASE:] = runtime[RUNTIME_SPAN[0] - BASE:RUNTIME_SPAN[1] - BASE]
     for register in range(15):
         struct.pack_into("<HH", rom, match.RUNTIME_HELPERS[f"_call_via_r{register}"] - BASE,
@@ -194,12 +196,17 @@ def build(root, source, callees=(("func_08000400", STORES),), objects=data_calls
                                  if name in leaf.ENTRIES else
                                  match.RUNTIME_HELPERS.get(name) or int(name[len("func_"):], 16))
         linked = match.link_typed_targets(runner, workspace, args, "func_08000200", A, targets,
-                                          set(objects) & set(targets))
+                                          set(objects) & set(targets),
+                                          **({} if table is None else dict(readonly_initializer={"base": table})))
         symbol, offset = match.function_record(linked, "func_08000200", A, True)
         body = linked["text"][offset:offset + symbol["size"]]
     mapping = json.dumps(entries).encode()
-    assert A + len(body) <= CALLEES
+    assert A + len(body) <= at
     rom[A - BASE:A - BASE + len(body)] = body
+    if table is not None:
+        import rom_table_copy_profile as rom_copy
+        _, rodata, _ = rom_copy.rodata_section(original)
+        rom[table - BASE:table - BASE + len(rodata)] = rodata
     (root / "config/functions.json").write_bytes(mapping)
     (root / "symbols/functions.txt").write_text("".join(
         f"{int(entry['rom'], 16):08X} {int(entry['end'], 16):08X} "

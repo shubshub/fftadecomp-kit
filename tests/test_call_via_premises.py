@@ -527,7 +527,7 @@ class WiringTests(unittest.TestCase):
                     self.assertIsNone(premises.orelse.value)
                 else:
                     self.assertNotIsInstance(premises, ast.IfExp)
-        self.assertEqual(len(found), 10, found)
+        self.assertEqual(len(found), 11, found)
 
     def test_every_data_buffer_proof_issued_or_replayed_takes_the_call_via_premises(self):
         # data_buffer_profile.verify_source replays every route with the entry file, so every issuance
@@ -536,7 +536,7 @@ class WiringTests(unittest.TestCase):
         import ast
         proves = [(name, keywords) for name, _, callee, keywords in _keyword_calls()
                   if (name, callee) in (("match.py", "data_buffer.prove"), ("data_buffer_profile.py", "prove"))]
-        self.assertEqual(sorted(name for name, _ in proves), ["data_buffer_profile.py"] + ["match.py"] * 3)
+        self.assertEqual(sorted(name for name, _ in proves), ["data_buffer_profile.py"] + ["match.py"] * 4)
         for name, keywords in proves:
             with self.subTest(path=name):
                 self.assertIn("call_via_premises", keywords)
