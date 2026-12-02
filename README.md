@@ -8056,7 +8056,7 @@ never drops below it; the saved slots join each escape snapshot; and r4-r11
 must hold their entry values at every return. Untyped calls stay refused.
 The invariants the proof rests on are listed in the module's docstring.
 
-Three rules carry the run further, each behind one switch on the policy object
+These rules carry the run further, each behind one switch on the policy object
 and each reached only where the run would refuse:
 
 * **A loop that escapes the frame** (`escaped_loops`). Where the frame
@@ -8101,6 +8101,13 @@ and each reached only where the run would refuse:
   caller's return address is the premise each report using the rule prints.
   A unit admitted without it keeps its record, and a repeated run that
   refuses keeps the first refusal.
+* **Absorbed decisions** (`absorbed_decisions`). In the run with join cuts, a
+  decision made inside the region of a join the path opened stops counting
+  toward the per-path decision bound: every other arrival of its group ends
+  at that join, so such decisions no longer split the paths after it. The
+  bound is a cost bound only; the decision lists, the other compiles' replay
+  and every obligation are unchanged, and the run still ends within the path
+  and step bounds. It changes only a run that met the decision bound.
 
 A report that relies on it says so in the semantic record:
 `loops by relational induction at instructions [N, ...]
