@@ -251,21 +251,48 @@ the moved members) then hold different values there, and a comparison that
 reads one refuses.  The wrapper is the one bios-call-inputs-v1 reads inputs
 from (RomInterfaces.bios_wrapper: an indexed Thumb function, an SWI GBATEK
 lists in BIOS_CALLS), and this rule runs only inside that rule's retry
-(volatile_semantics._compare_with_bios, interfaces.bios), the last pass of the
-check: where the induction refuses there after meeting such a wrapper, it is
-run once more with the wrapper's one return site read from its bytes, the `bx
-lr` after the SWI.  GBATEK (BIOS Functions; THUMB.17) has the BIOS return to
-the instruction after the SWI and keep R2 and R4-R14 unchanged, the caller's
-lr among them, so the wrapper returns through lr; that the values it leaves in
-R0, R1 and R3 do not depend on the caller's return address is the premise the
-record prints with each wrapper.  A unit admitted without it, in either pass,
+(volatile_semantics._compare_with_bios, interfaces.bios), the check's second
+invocation (and its repeat by ROM-table calls, below): where the induction
+refuses there after meeting such a wrapper, it is run once more with the
+wrapper's one return site read from its bytes, the `bx lr` after the SWI.
+GBATEK (BIOS Functions; THUMB.17) has the BIOS return to the instruction after
+the SWI and keep R2 and R4-R14 unchanged, the caller's lr among them, so the
+wrapper returns through lr; that the values it leaves in R0, R1 and R3 do not
+depend on the caller's return address is the premise the record prints with
+each wrapper.  A unit admitted without it, in either pass,
 keeps its record, and a run that refuses again keeps the first refusal.
+
+ROM-table calls (rom_table_calls, rom-table-call-v1; volatile_table_calls).  A
+call through a typed function-pointer table (`bl _call_via_rN`, rN holding
+`load(4, S + k)`) has an opaque callee, so everything it may leave in r0-r3 is
+named by the call site, and a register the callee never touches can differ
+between compiles at the next call that compares it.  Where S is mapped into
+the cartridge ROM, the word at S + k fixes the callee: an exact indexed Thumb
+function, or the boot IWRAM image's clear routine with its pinned bytes
+(volatile_table_calls says exactly which).  The rule is a retry around both
+invocations of the check (volatile_semantics._compare_with_tables): the plain
+comparison and bios-call-inputs-v1's retry, with the BIOS wrapper rule inside
+it, first run with every such call opaque, and runs of this module only note
+the calls whose callee the ROM fixes and whose callee reads every register the
+prototype names.  Only where both invocations refused and a run noted such a
+call are they run once more, in the same order, with each such call resolved;
+the record of the pass that admits names the rules it used, this one among
+them, and a refusal there keeps the first refusal.  So a unit either
+invocation admits keeps its record.  The resolved call is a direct call to
+that callee (its ROM interface or pinned-byte interface, and its return form);
+a prototype naming a register the callee does not read refuses.  The record
+names each resolved call with its real instructions, and for the image routine
+the image premise and this module's callee premise naming the routine.  In
+match.py the escaped-local retry and identical-compile-v1 come after all of
+this, as they come after bios-call-inputs-v1's retry.
 """
 
+import contextvars
 import re
 import types
 
 import volatile_semantics as vs
+import volatile_table_calls as table_calls
 
 NAME = "relational-loop-induction-v1"
 PREMISE = ("callees preserve r4-r11 and sp, and leave their return address only in the register "
@@ -279,6 +306,10 @@ LOW = tuple(f"r{n}" for n in range(8))
 ALU = ("mov", "add", "sub", "neg", "mvn", "and", "orr", "eor", "bic", "mul", "lsl", "lsr", "asr", "ror")
 ALL_ARGUMENTS = frozenset(vs.ARGUMENT_REGISTERS)
 MAX_RERUNS = 16           # comparisons repeated to mark barriers (Retaint)
+# rom-table-call-v1 (volatile_table_calls): (resolve, met), set by volatile_semantics._compare_with_tables around
+# both invocations of the check: first (False, met), and each run collects the resolvable table calls it meets in
+# met; then, where both refused, (True, None), and the table calls are resolved.  None (outside it): neither
+TABLE_CALLS = contextvars.ContextVar("rom_table_calls", default=None)
 
 
 class Loops(tuple):
@@ -286,14 +317,15 @@ class Loops(tuple):
     record part (volatile_semantics.record finds it by its attribute)"""
     loop_induction = True
 
-    def __new__(cls, items, joins=(), escaped=(), wrappers=(), own_stores=()):
+    def __new__(cls, items, joins=(), escaped=(), wrappers=(), own_stores=(), tables=None):
         made = super().__new__(cls, items)
         made.joins, made.escaped, made.wrappers = list(joins), list(escaped), list(wrappers)
         made.own_stores = list(own_stores)
+        made.tables = dict(tables or {})
         return made
 
     def __bool__(self):
-        return bool(len(self) or self.joins or self.wrappers)
+        return bool(len(self) or self.joins or self.wrappers or self.tables)
 
     def describe(self):
         # kit#137: the rules a verdict used beyond the loop cuts are named only when used,
@@ -312,6 +344,9 @@ class Loops(tuple):
                              ", ".join(f"{target} (SWI {swi:#04x} {vs.BIOS_CALLS[swi][0]})"
                                        for target, swi in self.wrappers) +
                              f" ({WRAPPER_NAME}, premise: {WRAPPER_PREMISE})")
+        if self.tables:
+            # only where the run needed it, so a record without it keeps its text
+            described.append(table_calls.describe(self.tables))
         return ", ".join(described)
 
 
@@ -339,6 +374,10 @@ class LoopInduction:
     # reached only from a refusal, in bios-call-inputs-v1's retry, of a run that met an exact BIOS
     # wrapper (module docstring)
     bios_wrapper_returns = True
+    # reached only where the plain comparison and bios-call-inputs-v1's retry (with bios_wrapper_returns) both
+    # refused after a run met a call through a ROM function table whose callee the ROM fixes; both are then run
+    # again with those calls resolved (volatile_semantics._compare_with_tables, module docstring)
+    rom_table_calls = True
     # rule B's cost bound: a decision an opened join absorbed no longer counts toward MAX_DECISIONS
     # (module docstring, absorbed decisions)
     absorbed_decisions = True
@@ -354,7 +393,7 @@ class LoopInduction:
         try:
             return self._compare(*arguments, wrappers=False, met=met)
         except vs.SemanticError as error:
-            # only inside bios-call-inputs-v1's retry, the last pass (module docstring, BIOS wrappers)
+            # only inside bios-call-inputs-v1's retry (module docstring, BIOS wrappers)
             if not self.bios_wrapper_returns or not met or \
                     not (isinstance(interfaces, vs.RomInterfaces) and interfaces.bios):
                 raise
@@ -420,7 +459,8 @@ class LoopInduction:
                                     joins=sorted(index + 1 for index in contexts[result[0]].joined),
                                     escaped=sorted(index + 1 for index in contexts[result[0]].entered_escaped),
                                     wrappers=sorted(contexts[result[0]].wrappers_used),
-                                    own_stores=sorted(contexts[result[0]].own_stores)),)
+                                    own_stores=sorted(contexts[result[0]].own_stores),
+                                    tables=contexts[result[0]].tables_used),)
                     if result[0] in contexts else result for result in results]
 
 
@@ -812,6 +852,10 @@ class Context:
         # bios-wrapper-return-v1: on in the policy's repeated run; the exact BIOS wrappers whose
         # return form it read (target, SWI), and (off) the wrappers the run met, shared by the policy
         self.wrapper_returns, self.wrappers_used, self.wrappers_met = False, set(), set()
+        # rom-table-call-v1: resolve the table calls (the retry around both invocations), or collect the
+        # resolvable ones met (None: neither); the targets resolved so far, by called slot
+        self.table_calls, self.tables_met = TABLE_CALLS.get() or (False, None)
+        self.table_targets = {}
         self.reset()
 
     def reset(self):
@@ -825,6 +869,8 @@ class Context:
         # own-member stores: the pinned offsets of the real compile's stores a barrier hid that
         # obligation 7 passed only as a member's own content
         self.own_stores = set()
+        # rom-table-call-v1: {(called slot, Target): {real instructions}} of the calls resolved
+        self.tables_used = {}
 
     def has_loops(self):
         functions, _ = vs.parse_assembly(self.texts["real"])
@@ -854,6 +900,21 @@ class Context:
         if label == "layout-perturbed":
             real = vs.remap(real, self.atom, self.mapping)
         return real == other
+
+    def table_target(self, pointer, interfaces):
+        """rom-table-call-v1: the exact callee of a call through `pointer`, or None (volatile_table_calls).
+        While the calls are only noted, the callee is looked up on a fresh copy of the interfaces, so the run's
+        own (the BIOS wrappers it saw and used, which bios-call-inputs-v1's record lists) are what they are
+        without the rule"""
+        slot = table_calls.pointer_slot(pointer)
+        if slot is None:
+            return None
+        if slot not in self.table_targets:
+            if not self.table_calls and isinstance(interfaces, vs.RomInterfaces):
+                interfaces = vs.RomInterfaces(interfaces.rom, interfaces.functions, bios=interfaces.bios,
+                                              data_symbols=interfaces.data_symbols)
+            self.table_targets[slot] = table_calls.resolve(interfaces, pointer)
+        return self.table_targets[slot]
 
     def return_registers(self, target, interfaces):
         """the registers a callee's ROM return sites jump through; all of r0-r3 when unknown"""
@@ -1161,7 +1222,16 @@ class InductionExecutor(vs.Executor):
             self.trace[-1] = event + (("unnamed",) + unnamed,)
         offset = self.shape.offsets.get(record.index) if self.shape.offsets is not None else None
         site = ("site", offset) if offset is not None else ("site", self.role, record.index)
-        returned = self.context.return_registers(target, self.interfaces)
+        table = getattr(record, "table_call", None)
+        if table is not None:
+            # rom-table-call-v1: the resolved callee's return form, as for a direct call
+            returned = table.returns
+            if self.role == "real":
+                table_name, slot = table_calls.pointer_slot(target[1])
+                self.context.tables_used.setdefault((f"{table_name}[{slot // 4}]", table), set()).add(
+                    record.index + 1)
+        else:
+            returned = self.context.return_registers(target, self.interfaces)
         interface = getattr(record, "interface", None)
         for name in vs.ARGUMENT_REGISTERS:
             if returned is None:
@@ -1193,6 +1263,26 @@ class InductionExecutor(vs.Executor):
             address = vs.add(sp, 4 * (n - 4))
             self.memory.append(("store", 4, address, ("callee-argument", number, n, self.current(4, address)),
                                 None, False, True))
+
+    def table_call(self, target, count, record, text):
+        """rom-table-call-v1 (module docstring, ROM-table calls): in the retry around both invocations of the
+        check, the ROM interface of the exact callee of a call through a constant element of a function table in
+        ROM; before it, such a call is noted and stays opaque"""
+        if not self.context.table_calls and self.context.tables_met is None:
+            return None
+        found = self.context.table_target(target[1], self.interfaces)
+        if found is None:
+            return None
+        named = {f"r{n}" for n in range(min(count, 4))}
+        if not self.context.table_calls:
+            if named <= found.interface[0]:
+                self.context.tables_met.add(found)
+            return None
+        if not named <= found.interface[0]:
+            self.fail(text, f"the {count}-argument prototype of the called table names a register "
+                      f"{found.callee} does not read")
+        record.table_call = found
+        return found.interface
 
     def finish(self, text, record):
         for n in range(4, 12):

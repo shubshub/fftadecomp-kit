@@ -431,6 +431,13 @@ def allowlisted_volatile_semantics(root, address, args=None, runner=None, *, own
             interfaces = volatile_semantics.RomInterfaces(rom, json.loads(mapping))
         except ValueError:
             interfaces = None
+    if interfaces is not None:
+        # rom-table-call-v1 (volatile_table_calls): where the data symbols map a called function table;
+        # an unreadable mapping maps none, which leaves every table call opaque
+        try:
+            interfaces.data_symbols = parse_data_symbols(data_snapshot(root))
+        except (OSError, ValueError):
+            interfaces.data_symbols = None
     if getattr(args, "owner_runtime_profile", None) in ("bounded-buffer-bios-fill-source-v1",
             "bounded-buffer-bios-fill-local-source-semantics-v1",
             "bounded-buffer-bios-fill-overwritten-control-stores-v1"):

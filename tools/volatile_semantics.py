@@ -2203,6 +2203,12 @@ class Executor:
                       f"{arity}-argument prototype of {name}")
         return arity
 
+    def table_call(self, target, count, record, text):
+        """the ROM interface of a call through a typed function-pointer table, or None: the callee stays
+        opaque (indirect_arity).  volatile_loop_induction answers it only in rom-table-call-v1's retry around both
+        invocations of the check (_compare_with_tables)"""
+        return None
+
     def call(self, target, text, record, via=None):
         helpers, helper = DOUBLE_HELPERS.get(), None
         if isinstance(target, str) and target in RUNTIME_ARITY:
@@ -2247,6 +2253,9 @@ class Executor:
         interface = None
         if not trusted and isinstance(target, str) and self.interfaces is not None:
             interface = self.interfaces(target)
+        elif isinstance(target, tuple) and target[0] == "via":
+            # rom-table-call-v1: only the loop induction's runs in _compare_with_tables's retry resolve the callee
+            interface = self.table_call(target, count, record, text)
         if helper is not None:
             # exact: the pinned body reads only its argument words and writes these on every path
             record.guarded, record.derived = set(), target
@@ -2256,7 +2265,8 @@ class Executor:
             record.guarded = set() if trusted else set(ARGUMENT_REGISTERS) - named
         else:
             reads, writes = interface
-            record.guarded, record.derived = set(reads) - named, target
+            record.guarded, record.derived = set(reads) - named, target if isinstance(target, str) else \
+                record.table_call.callee
             record.interface = (reads, writes)
             record.conditional_interface = getattr(
                 self.interfaces, "conditional_premises", {}).get(target)
@@ -2846,6 +2856,33 @@ class BiosCalls(list):
     bios_calls = True
 
 
+def argument_dataflow(instructions, entry, returns, callee=None):
+    """(reads, writes, exact) of a callee's CFG {position: (reads, writes, successors, call target)}:
+    the argument registers some path from entry reads before writing them, and those every path writes
+    before a return site; ``callee(target)`` gives a call's own (reads, writes, exact).  RomInterfaces
+    and the boot image routines of rom-table-call-v1 (volatile_table_calls) share it."""
+    arguments = frozenset(ARGUMENT_REGISTERS)
+    written_at, pending, reads, ends, exact = {entry: frozenset()}, [entry], set(), None, True
+    while pending:
+        position = pending.pop()
+        read, write, successors, target = instructions[position]
+        if target is not None:
+            read, write, inner = callee(target)
+            exact = exact and inner
+        # the must-written sets only shrink, so each revisit can only add reads
+        written = written_at[position]
+        reads |= (read & arguments) - written
+        written = written | (write & arguments)
+        if position in returns:
+            ends = written if ends is None else ends & written
+        for successor in successors:
+            merged = written_at[successor] & written if successor in written_at else written
+            if written_at.get(successor) != merged:
+                written_at[successor] = merged
+                pending.append(successor)
+    return frozenset(reads), ends or frozenset(), exact
+
+
 class RomInterfaces:
     """which of r0-r3 an indexed Thumb callee reads, derived from its ROM bytes.
 
@@ -2869,16 +2906,18 @@ class RomInterfaces:
     Only ROM bytes and the function index are used, never source.
     """
 
-    def __init__(self, rom, functions, bios=False):
+    def __init__(self, rom, functions, bios=False, data_symbols=None):
         self.rom, self.functions = rom, functions
         self.cache, self.budget, self.names, self.inexact = {}, MAX_CALLEES, {}, {}
         # bios: answer exact BIOS wrappers from BIOS_CALLS (compare() retries with it);
         # seen: the wrappers a run met, used: those it answered from the table
         self.bios, self.bios_seen, self.bios_used = bios, set(), {}
+        # rom-table-call-v1 (volatile_table_calls): the data symbols' mapped addresses, or None
+        self.data_symbols = data_symbols
 
     def with_bios(self):
         """a fresh instance that answers exact BIOS wrappers from BIOS_CALLS"""
-        return RomInterfaces(self.rom, self.functions, bios=True)
+        return RomInterfaces(self.rom, self.functions, bios=True, data_symbols=self.data_symbols)
 
     def bios_wrapper(self, address):
         """the BIOS_CALLS number of an indexed Thumb `svc #n; bx lr` at address, or None"""
@@ -2937,26 +2976,9 @@ class RomInterfaces:
         except Exception:       # anything unmodelled fails closed
             self.cache[address] = UNKNOWN_INTERFACE
             return UNKNOWN_INTERFACE + (True,)
-        arguments = frozenset(ARGUMENT_REGISTERS)
-        written_at, pending, reads, ends, exact = {entry: frozenset()}, [entry], set(), None, True
-        while pending:
-            position = pending.pop()
-            read, write, successors, target = instructions[position]
-            if target is not None:
-                read, write, inner = self.summary(target, active + (address,))
-                exact = exact and inner
-            # the must-written sets only shrink, so each revisit can only add reads
-            written = written_at[position]
-            reads |= (read & arguments) - written
-            written = written | (write & arguments)
-            if position in returns:
-                ends = written if ends is None else ends & written
-            for successor in successors:
-                merged = written_at[successor] & written if successor in written_at else written
-                if written_at.get(successor) != merged:
-                    written_at[successor] = merged
-                    pending.append(successor)
-        result = (frozenset(reads), ends or frozenset())
+        reads, writes, exact = argument_dataflow(instructions, entry, returns,
+                                                 lambda target: self.summary(target, active + (address,)))
+        result = (reads, writes)
         (self.cache if exact else self.inexact)[address] = result
         return result + (exact,)
 
@@ -4472,12 +4494,45 @@ def compare(real_assembly, stripped_assembly, preprocessed, symbol, declaration,
     helpers = DOUBLE_HELPERS.get()
     if helpers is not None:
         helpers.used = set()
-    results = _compare_with_bios(real_assembly, stripped_assembly, preprocessed, symbol, declaration,
-                                 perturbed_assembly, interfaces)
+    results = _compare_with_tables(real_assembly, stripped_assembly, preprocessed, symbol, declaration,
+                                   perturbed_assembly, interfaces)
     if helpers is not None and helpers.used:
         calls = helpers.record()
         results = [result + (calls,) for result in results]
     return results
+
+
+def _compare_with_tables(real_assembly, stripped_assembly, preprocessed, symbol, declaration, perturbed_assembly,
+                         interfaces):
+    """rom-table-call-v1 (volatile_table_calls, volatile_loop_induction's ROM-table calls): a retry around both
+    invocations of _compare_with_bios, the plain comparison and bios-call-inputs-v1's retry.  They run first with
+    every call through a function table opaque, the induction's runs noting in `met` the calls whose callee the ROM
+    fixes; only where both refused and a run noted such a call are they run once more, in the same order, with those
+    calls resolved.  An admission there must name a resolved call, and a refusal there keeps the first refusal, so a
+    unit either invocation admits keeps its record.  match.py's escaped-local retry and identical-compile-v1 come
+    after this, as after bios-call-inputs-v1's retry."""
+    arguments = (real_assembly, stripped_assembly, preprocessed, symbol, declaration, perturbed_assembly, interfaces)
+    from volatile_loop_induction import POLICY, TABLE_CALLS
+    if POLICY is None or not POLICY.rom_table_calls:
+        return _compare_with_bios(*arguments)
+    met = set()
+    token = TABLE_CALLS.set((False, met))
+    try:
+        try:
+            return _compare_with_bios(*arguments)
+        except SemanticError as error:
+            if not met:
+                raise
+            TABLE_CALLS.set((True, None))
+            try:
+                results = _compare_with_bios(*arguments)
+            except SemanticError:
+                raise error from None
+            if not any(getattr(part, "tables", None) for result in results for part in result):
+                raise
+            return results
+    finally:
+        TABLE_CALLS.reset(token)
 
 
 def _compare_with_bios(real_assembly, stripped_assembly, preprocessed, symbol, declaration, perturbed_assembly,
