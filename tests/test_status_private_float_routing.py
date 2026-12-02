@@ -81,7 +81,7 @@ class StatusPrivateFloatRoutingTests(unittest.TestCase):
         with patch.object(status.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 [], 0, OUTPUT, '')) as native, \
                 patch.object(private_float, 'report_matches', return_value=False) as proof:
-            self.assertEqual(self.collect(), (1, 0, 8, 0, ['08000000: DOES NOT MATCH'], 0, 0))
+            self.assertEqual(self.collect(), (1, 0, 8, 0, ['08000000: match.py says MATCH, but the replay refuses the report (no reason recorded)'], 0, 0))
             native.assert_called_once()
             proof.assert_called_once_with(REPORT, str(self.root), ADDRESS)
 
@@ -129,7 +129,7 @@ class StatusPrivateFloatRoutingTests(unittest.TestCase):
         with patch.object(status.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 [], 0, OUTPUT, '')) as native, \
                 patch.object(private_float, 'build', side_effect=AssertionError('must not rebuild')) as build:
-            self.assertEqual(self.collect(), (1, 0, 8, 0, ['08000000: DOES NOT MATCH'], 0, 0))
+            self.assertEqual(self.collect(), (1, 0, 8, 0, ['08000000: match.py says MATCH, but the replay refuses the report (no reason recorded)'], 0, 0))
             native.assert_called_once()
             build.assert_not_called()
 

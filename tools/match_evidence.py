@@ -1,5 +1,6 @@
 """Source-bound metadata for cached, offline match reports."""
 
+import contextvars
 import hashlib
 import json
 import modsi3_profile as modsi3
@@ -514,6 +515,19 @@ def buffer_proof_lines(lines):
             and not line.startswith(BUFFER_HEAD_LINES)]
 
 
+# Why the replay of the last report_matches call in this context refused, when a replay's catch-all
+# caught the exception that refused it (legacy_report_control_flow, buffer_report_matches); None when
+# it refused at a plain check or accepted.  status.py prints it with the refusal
+# (shubshub/fftadecomp-kit#681).  Recording it changes no result: the replay still returns False.
+REPORT_REFUSAL = contextvars.ContextVar("report_refusal", default=None)
+
+
+def _refused(replay, error):
+    """False, after recording that ``replay`` refused on ``error`` (REPORT_REFUSAL)."""
+    REPORT_REFUSAL.set(f"{replay}: {type(error).__name__}: {error}")
+    return False
+
+
 def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, parts=None):
     from match import BufferCallProof, verify_leaf_instructions
 
@@ -601,8 +615,8 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
         if parts is not None:
             parts.update(instructions=instructions, buffer_proof=proof)
         return True
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        return _refused("buffer replay", error)
 
 
 def function_address_manifest(manifest):
@@ -1429,8 +1443,8 @@ def legacy_report_control_flow(lines, root, address, profile, parts=None):
                                           unit_arguments=library_units.report_arguments("\n".join(lines)))
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError,
-            RuntimeError, subprocess.SubprocessError):
-        return False
+            RuntimeError, subprocess.SubprocessError) as error:
+        return _refused("control-flow replay", error)
 
 
 def valid_match_verdict(report):
@@ -1632,8 +1646,10 @@ def report_matches(report, root, address):
 
     The standing frame premise line is checked and removed first (standing_premise.strip): it
     must be there exactly when the verified function holds a frame word, so every schema replay
-    below sees the text its writer rendered.
+    below sees the text its writer rendered.  A refusal a replay's catch-all caught leaves its reason
+    in REPORT_REFUSAL; every call starts with none.
     """
+    REPORT_REFUSAL.set(None)
     if not valid_match_verdict(report):
         return False
     import standing_premise
