@@ -735,6 +735,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "d29cb12ad5fc24df0a35b6aceb6668872e53792d57293ce9298687be4ddf99f5",
+        "acknowledged_cursor": 7349743240,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "d29cb12ad5fc24df0a35b6aceb6668872e53792d57293ce9298687be4ddf99f5",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08110FE0\",\"who\":\"w13-scout\",\"note\":\"set 13 no-kit rider: clamp_height() helper (hold lifted by user ruling 2026-12-03); recheck at set 12 tip\"}",
+          "created_at": "2026-12-02T15:06:51Z",
+          "id": 7349743240,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-02T15:06:51Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "7db7387c311db525bc97cdcf87bd34d1ea322ea7c62d171da76d751e93242907",
+        "result": {
+          "address": "0x08110FE0",
+          "claim_id": 7349743240,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 7349743240,
+          "status": "accepted",
+          "who": "w13-scout"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
