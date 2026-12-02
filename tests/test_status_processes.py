@@ -143,7 +143,7 @@ class ProcessVerificationTests(unittest.TestCase):
                 patch.object(status.subprocess, 'run', side_effect=invoke):
             self.assertEqual(self.collect(), (3, 1, 24, 8, [
                 '08000010: invalid saved complete-owner report',
-                '08000020: DOES NOT MATCH'], 0, 0))
+                '08000020: match.py says MATCH, but the replay refuses the report (no reason recorded)'], 0, 0))
         self.assertEqual((self.root / '08000000.replays').read_text(), 'valid\nvalid\n')
         self.assertEqual((self.root / '08000010.replays').read_text(), 'stale\n')
         self.assertEqual((self.root / '08000020.replays').read_text(), 'changed\nstale\n')

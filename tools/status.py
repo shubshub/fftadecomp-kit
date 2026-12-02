@@ -38,8 +38,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from threading import Lock, active_count
-from match_evidence import (report_matches, issued_report_pins, saved_selectors,
+from match_evidence import (report_matches, REPORT_REFUSAL, issued_report_pins, saved_selectors,
                             SWITCH_U16_SCALAR_SCHEMA, SWITCH_U16_SCALAR_SELECTOR,
                             SWITCH_POOL_U16_SCALAR_SCHEMA, SWITCH_POOL_U16_SCALAR_SELECTOR,
                             SWITCH_FUNCTION_U16_SCALAR_SCHEMA, SWITCH_FUNCTION_U16_SCALAR_SELECTOR,
@@ -192,6 +193,33 @@ def late_mapping(root, address, entries):
     return end - address, mode
 
 
+def refusal_text(reason):
+    """The reason a report replay recorded (match_evidence.REPORT_REFUSAL) as one line of the
+    needs-attention list (shubshub/fftadecomp-kit#681): every run of whitespace, newlines included,
+    becomes one space, and a path in the host's temporary directory (tempfile.gettempdir(), /tmp or
+    /var/tmp) loses that directory and the first directory under it, a run's own workspace, to
+    `<tmp>`.  The README block and status.py's output then hold one line per problem and no path that
+    changes from run to run."""
+    roots = sorted({tempfile.gettempdir().rstrip("/") or "/", os.path.realpath(tempfile.gettempdir()),
+                    "/tmp", "/var/tmp"}, key=len, reverse=True)
+    pattern = r"(?<![\w./-])(?:" + "|".join(re.escape(root) for root in roots) + r")/[^/\s:'\"()]+"
+    return re.sub(pattern, "<tmp>", " ".join(reason.split()))
+
+
+def stop_text(stderr, root):
+    """What match.py wrote when it stopped before a verdict, as one line of the needs-attention list.  A
+    crash's traceback is reduced to the exception it ends on, and a path in the decomp root or in this
+    kit is shown from there, so the README block names no directory of the host (refusal_text)."""
+    _, crashed, trace = stderr.rpartition("Traceback (most recent call last):\n")
+    if crashed:
+        # its frames are indented; the exception that ended the run is not
+        stderr = "\n".join(line for line in trace.splitlines() if not line[:1].isspace())
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for directory in sorted({os.path.abspath(root), os.path.realpath(root), here}, key=len, reverse=True):
+        stderr = stderr.replace(directory + "/", "")
+    return refusal_text(stderr)
+
+
 def _initialize_process(check_source):
     # The explicit fork context inherits this invocation's closed checker.
     # Only children receive it; concurrent parent invocations share no state.
@@ -293,6 +321,18 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
     def check_source(path):
         matched_f, matched_b, problems = 0, 0, []
         verified_bodies = []
+        # A reason belongs to this source's own replays: a thread keeps one context across sources.
+        REPORT_REFUSAL.set(None)
+
+        def replayed(text):
+            # every replay starts with no reason, so a refusal shows only its own
+            REPORT_REFUSAL.set(None)
+            return report_matches(text, root, int(addr, 16))
+
+        def refused(problem):
+            # the problem, with the reason the last replay's catch-all recorded, if any
+            reason = REPORT_REFUSAL.get()
+            return f"{addr}: {problem}" + (f" ({refusal_text(reason)})" if reason else "")
         name = path.name
         if not name.endswith(".c"):
             return 0, 0, problems, []
@@ -349,36 +389,19 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
             quotient_frame = selectors.quotient_frame
             saved_arguments = selectors.arguments
         if verify:
-            if u16_switch_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved u16 scalar switch report")
-                return 0, 0, problems, []
-            if typed_outgoing_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved typed outgoing switch report")
-                return 0, 0, problems, []
-            if unsigned_runtime_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved unsigned divmod report")
-                return 0, 0, problems, []
-            if addressed_runtime_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved addressed signed runtime report")
-                return 0, 0, problems, []
-            if signed_runtime_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved signed divmod report")
-                return 0, 0, problems, []
-            if unsigned_quotient_frame and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved framed unsigned quotient report")
-                return 0, 0, problems, []
-            if quotient_frame and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved framed signed quotient report")
-                return 0, 0, problems, []
-            if owner_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved complete-owner report")
-                return 0, 0, problems, []
-            if target_remainder_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved target-state remainder report")
-                return 0, 0, problems, []
-            if thunk_profile and not report_matches(saved_report, root, int(addr, 16)):
-                problems.append(f"{addr}: invalid saved function-thunk report")
-                return 0, 0, problems, []
+            for selected, kind in ((u16_switch_profile, "u16 scalar switch"),
+                                   (typed_outgoing_profile, "typed outgoing switch"),
+                                   (unsigned_runtime_profile, "unsigned divmod"),
+                                   (addressed_runtime_profile, "addressed signed runtime"),
+                                   (signed_runtime_profile, "signed divmod"),
+                                   (unsigned_quotient_frame, "framed unsigned quotient"),
+                                   (quotient_frame, "framed signed quotient"),
+                                   (owner_profile, "complete-owner"),
+                                   (target_remainder_profile, "target-state remainder"),
+                                   (thunk_profile, "function-thunk")):
+                if selected and not replayed(saved_report):
+                    problems.append(refused(f"invalid saved {kind} report"))
+                    return 0, 0, problems, []
             here = os.path.dirname(os.path.abspath(__file__))
             command = [sys.executable, os.path.join(here, "match.py"), "--root", root, addr]
             if late:
@@ -402,7 +425,7 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
             if os.path.exists(rep):
                 with open(rep, encoding="utf-8") as report_file:
                     report = report_file.read()
-                    ok = report_matches(report, root, int(addr, 16))
+                    ok = replayed(report)
             else:
                 ok = False
                 problems.append(f"{addr}: no match report in docs/match/")
@@ -445,7 +468,13 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
                 matched_f += 1
                 matched_b += span
         elif not verify:
-            problems.append(f"{addr}: no current, source-bound MATCH report; re-run match.py")
+            problems.append(refused("no current, source-bound MATCH report; re-run match.py"))
+        elif report is not None:
+            # match.py has just said MATCH, so the refusal is the report replay's, not a byte verdict
+            # (shubshub/fftadecomp-kit#681): say so, with the reason the replay recorded.
+            reason = REPORT_REFUSAL.get()
+            problems.append(f"{addr}: match.py says MATCH, but the replay refuses the report "
+                            f"({refusal_text(reason) if reason else 'no reason recorded'})")
         else:
             problems.append(f"{addr}: DOES NOT MATCH")
 
@@ -494,10 +523,13 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
                 # The saved report must be exactly the one this compile would write.
                 command += ["--check-report", "--no-write"]
             result = subprocess.run(command, capture_output=True, text=True)
-            output = result.stdout.splitlines()
-            if not any(line.startswith("verdict HAND-ASM (sanctioned)") for line in output):
+            verdict = next((line for line in result.stdout.splitlines() if line.startswith("verdict ")), "")
+            if not verdict.startswith("verdict HAND-ASM (sanctioned)"):
+                # Say what match.py said instead (shubshub/fftadecomp-kit#681): its verdict, or the
+                # message it stopped on before it reached one.
+                reason = verdict or stop_text(result.stderr, root) or f"exit status {result.returncode}"
                 problems.append(f"{addr}: hand-asm source does not verify as sanctioned "
-                                "HAND-ASM; re-run match.py")
+                                f"HAND-ASM; re-run match.py ({reason})")
                 continue
         if not os.path.exists(rep):
             problems.append(f"{addr}: no match report in docs/match/")

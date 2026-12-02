@@ -330,7 +330,7 @@ class PaletteSourceTests(unittest.TestCase):
                     'verdict MATCH - byte identical','')),patch.object(status,'report_matches',return_value=False) as checked:
                 result=status.collect(str(root),verify=True,quiet=True)
                 checked.assert_called_once()
-                self.assertIn('DOES NOT MATCH',str(result))
+                self.assertIn('match.py says MATCH, but the replay refuses the report',str(result))
 
     def test_real_synthetic_report_replay_needs_no_external_certificate_files(self):
         with self.project() as root:

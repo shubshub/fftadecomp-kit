@@ -201,7 +201,7 @@ class StatusParallelTests(unittest.TestCase):
                     self.assertEqual(result, (8, 5, 64, 40, [
                         "08000040: malformed saved profile",
                         "08000050: invalid saved function-thunk report",
-                        "08000060: DOES NOT MATCH"], 0, 0))
+                        "08000060: match.py says MATCH, but the replay refuses the report (no reason recorded)"], 0, 0))
                     commands = {entry.args[0][4]: entry.args[0] for entry in invocation.call_args_list}
                     self.assertEqual(len(commands), 6)
                     for address, option, selector in (
