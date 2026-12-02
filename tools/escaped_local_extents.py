@@ -849,20 +849,55 @@ def retry(refusal, assemblies, debug_compile, compare, objects=None, rom=None):
     if not POLICY.enabled:
         raise refusal
     try:
-        objects = objects() if callable(objects) else objects
-        start, end, digest = COPY_HELPER
-        contracts = rom is not None and \
-            hashlib.sha256(rom[start - 0x08000000:end - 0x08000000]).hexdigest() == digest
-        models = {}
-        for label in LABELS:
-            if label in assemblies:
-                models.update(frame_models(label, assemblies[label], debug_compile(label), objects,
-                                           contracts))
+        models = _models(assemblies, debug_compile, objects, rom)
         token = semantics.FRAME_MODELS.set(models)
         try:
             results = compare()
         finally:
             semantics.FRAME_MODELS.reset(token)
+    except Exception:                       # anything unproven keeps main's verdict and message
+        raise refusal from None
+    return results, record(models)
+
+
+def _models(assemblies, debug_compile, objects, rom):
+    """{(label, function): FrameModel} for every compile given, from its -g twin"""
+    objects = objects() if callable(objects) else objects
+    start, end, digest = COPY_HELPER
+    contracts = rom is not None and \
+        hashlib.sha256(rom[start - 0x08000000:end - 0x08000000]).hexdigest() == digest
+    models = {}
+    for label in LABELS:
+        if label in assemblies:
+            models.update(frame_models(label, assemblies[label], debug_compile(label), objects, contracts))
+    return models
+
+
+def kept_retry(refusal, assemblies, debug_compile, compare, objects=None, rom=None):
+    """kit#165: the last fallback (volatile_semantics.KeptMemberStores), the record lines, or raise refusal.
+
+    match.py calls it only after retry() and identical-compile-v1 have refused too.  It is
+    retry() once more, on frame models built afresh, with KEPT_PASS set to a KeptPass over
+    the data symbol map (objects): kept member stores and BIOS frame arguments by their
+    escaped local apply, and the map places the pinned object and every named access in a
+    kept store's window.  Every obligation of retry() holds as before.  A run that passes
+    without using either rule is refused (the earlier passes should have admitted it), so
+    this pass admits only through its own rules, which the semantics record then names."""
+    if not POLICY.enabled or not semantics.KEPT_MEMBER_STORES.enabled:
+        raise refusal
+    try:
+        objects = objects() if callable(objects) else objects
+        models = _models(assemblies, debug_compile, objects, rom)
+        token = semantics.FRAME_MODELS.set(models)
+        state = semantics.KEPT_PASS.set(semantics.KeptPass(objects))
+        try:
+            results = compare()
+        finally:
+            semantics.KEPT_PASS.reset(state)
+            semantics.FRAME_MODELS.reset(token)
+        if not any(isinstance(part, (semantics.KeptStores, semantics.BiosFrameArguments))
+                   for result in results for part in result):
+            raise SemanticError("the kept-member-stores pass used neither of its rules")
     except Exception:                       # anything unproven keeps main's verdict and message
         raise refusal from None
     return results, record(models)

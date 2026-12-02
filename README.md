@@ -8398,15 +8398,112 @@ first run's refusal. `escaped_local_extents.POLICY.enabled = False` turns the
 rule off. Inlined subroutines in the DWARF are not modelled and refuse.
 
 The volatile check on the default path (not under the CpuSet interface
-selectors) runs in this order, each step only where every step before it
-refused: (1) the plain comparison, where a bound refusal is answered by the
+selectors, and not for 0x0800C4B4, 0x080C62CC, 0x080EF484 and 0x08006720, which
+have comparers of their own) runs in this order, each step only where every step
+before it refused: (1) the plain comparison, where a bound refusal is answered by the
 relational loop induction; (2) where a run of (1) met an exact BIOS wrapper,
 `bios-call-inputs-v1`'s retry, with the BIOS wrapper rule inside it and the
 induction as in (1); (3) where the induction's runs in (1) or (2) met a call
-through a ROM function table whose callee the ROM fixes, (1) and (2) once more
-with those calls resolved (`rom-table-call-v1`); (4) the escaped-local retry,
-which runs (1) to (3) again with each compile's frame layout; (5)
-`identical-compile-v1`.
+through a ROM function table whose callee the ROM fixes, and whose prototype
+names only registers that callee reads, (1) and (2) once more with those calls
+resolved (`rom-table-call-v1`); (4) the escaped-local retry, which runs (1) to
+(3) again with each compile's frame layout; (5) `identical-compile-v1`; (6)
+`kept-member-stores-v1`, below, which runs (1) to (3) again with the frame
+layouts and its two rules.
+
+**Kept member stores and BIOS frame arguments (`kept-member-stores-v1`,
+kit#165).** The last fallback: match.py runs it only where the check, the
+escaped-local retry and identical-compile-v1 have all refused (never under the
+CpuSet selectors), so no unit they admit reaches it and no saved report changes.
+It is the escaped-local retry once more, on frame models built afresh, with two
+rules on:
+
+* **Kept member stores.** A store to exactly a volatile member that a later
+  store of exactly that member overwrites is the qualifier's effect when the
+  stripped compile drops it as dead (0x08137CC4 and 0x08030E50 clear the window
+  bytes twice, with other members stored between). Only a pinned object that
+  `config/data_symbols.json` places wholly in ordinary RAM (EWRAM or IWRAM, the
+  placement the overwritten-control-store selector of kit PR #119 requires)
+  keeps a store. Each explored path of the real compile whose trace proposes
+  such stores is run again with them left out of the trace, and that run is the
+  proof: before the member is stored again there is no call and every trace
+  event is a store; every store there, and every load but an exact re-read of
+  the member, is apart from the kept bytes: other bytes of the pinned object
+  through its own name, a frame slot, or a data symbol the map places wholly in
+  ordinary RAM outside the pinned object.
+  So an I/O register (a DMA source or control store may start a transfer that
+  reads the member), a second name for bytes of the pinned object, a name the
+  map lacks, ROM, a constant address and an unknown pointer all refuse. An
+  exact re-read (same address, same width) forwards the stored value as from any
+  store; both riders have one, and the overwriting store's own read-modify-write
+  load is another. The run must give the same kinds of events in the same order
+  as the first run, less the kept ones; its own addresses and values are the ones
+  compared with the stripped compile's. A kept store is still a store record, so
+  it still needs its own read-modify-write load, and the permuted compile still
+  sees it.
+* **BIOS frame arguments.** Under escaped-local extents a frame address in a
+  call event is its distance from the entry `sp`, which a spill slot only one
+  compile has moves (0x08137CC4's CpuSet fill temporary is `sp-0x28` in the
+  real compile, `sp-0x20` in the stripped one). For a callee that is an exact
+  BIOS wrapper (an indexed Thumb `svc #n; bx lr` with `n` in `BIOS_CALLS`), a
+  word-aligned body `sp` in both compiles, and an input GBATEK documents as an
+  address (`BIOS_ADDRESS_ARGUMENTS`: r0 and r1 of CpuSet, CpuFastSet,
+  BgAffineSet, ObjAffineSet, LZ77UnCompWram and LZ77UnCompVram; r0 of
+  SoundGetJumpList), it is compared as the escaped local it lies in (start from
+  the first escaped address, size), the offset inside it and its alignment. The
+  escape snapshot taken at that call already compares the local's bytes from
+  the same origin. A frame address in any other input (Div's operands, CpuSet's
+  control) and any other callee keep the raw comparison. What such a call
+  leaves in r0-r3, r12, lr and the flags carries its raw arguments, as under the
+  CpuSet local-source selector: GBATEK's BIOS leaves results or garbage in r0,
+  r1 and r3, which may depend on the addresses, so `return Div(&fill, ...)` or a
+  returned CpuSet r0 still differs between two frame layouts, and such a value
+  is refused as a frame address escaping when it is stored outside the frame or
+  passed to a call, also in a register the next callee may read. In the
+  stripped compiles of 0x08137CC4 and 0x08030E50, r3 still holds the first
+  fill's output at the second fill, so both are admitted in
+  bios-call-inputs-v1's retry, under the GBATEK interface of CpuSet (it reads
+  r0-r2), whose clause their records carry.
+
+The semantics record then lists `kept volatile member stores at [...]
+(kept-member-stores-v1): ...` and `BIOS call frame arguments compared by their
+escaped local: ...`. The kept stores' entry states only what was checked: on
+each path where the member is stored again, the compile as written keeps the
+first store and the stripped compile drops it; each stores exactly one member of
+the pinned object, which the map places in ordinary RAM; and between it and its
+overwrite there is no call, every store is proven apart, and so is every load
+except an exact re-read of the member. It names no premise and claims no equal
+behaviour: the record's opening reads `compiles to the same events but for the
+member stores listed as kept, which it drops where the member is stored again`
+in place of `compiles to the same behaviour`. The two compiles
+do differ for anything that reads the member between the stores; in the game
+the VBlank callback 0x080004B0 can start a DMA of the shadow block from
+0x08000718. What the rule establishes is that the qualifier keeps those stores,
+as the ROM does, which is the evidence the check exists for. The BIOS entry
+carries its premise: the BIOS uses its GBATEK address inputs only to address
+memory, so it observes the bytes there and not the address's distance from the
+caller's entry `sp`. A pass that uses neither rule is refused.
+`volatile_semantics.KEPT_MEMBER_STORES.enabled = False` turns the pass off; a
+refusal keeps the first run's message.
+
+**Why the default path.** This pass only turns a refusal into an admission, at
+the very end of the default route, so like the kit's other rules of that kind it
+sits behind one policy object (`KEPT_MEMBER_STORES`) and adds no selector. It differs
+from the explicit `bounded-buffer-bios-fill-overwritten-control-stores-v1`
+selector (kit PR #119) in three ways. That selector is opt-in; it drops only
+overwritten *constant* control stores, with narrowly classified forwarded reads
+and same-object disjoint stores between; and it admits under the premise of
+stable ordinary memory with no asynchronous, hardware or external observer. This
+pass keeps a store of any value, requires the same ordinary-RAM placement of the
+object, allows between the two stores no call, only stores proven apart, and only
+loads proven apart or exact re-reads of the member (so no I/O and no second name
+for the object), and states no premise for the kept stores.
+The three native fixtures of PR #119 store `win1h_lo = 0;` and then
+`win1h_lo = 19;`, with nothing between them (`test_overwritten_native`), with a
+`win1h_hi` copy between (`test_overwritten_forwarded_native`), and with that
+copy and a `display` store between (`test_overwritten_disjoint_native`). The
+default path refused all three; it now admits them through this pass, with its
+record, and the selector still admits them under its own record.
 
 A passing semantic check still requires plausible source and complete ELF bytes
 identical to the ROM before a function earns match credit.
@@ -8417,8 +8514,9 @@ has these gaps:
 
 * It refuses legitimate volatile semantics that an ordinary declaration would
   optimise differently. Examples are reading a flag twice
-  (`if (x) ...; if (x) ...`), spin loops and repeated stores
-  (`x &= 0xF0; x |= v;`, 080D4DA0). Such functions cannot use the allowlist.
+  (`if (x) ...; if (x) ...`), spin loops and repeated stores that the kept
+  member stores rule does not cover (`x &= 0xF0; x |= v;`, 080D4DA0, reads the
+  first store back into arithmetic). Such functions cannot use the allowlist.
 * The provenance and prototype rules cost some legitimate spellings:
   - a user of the object cannot define macros containing `&` or names of
     the pinned declaration (such as `u8`);

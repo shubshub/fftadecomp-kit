@@ -15,6 +15,7 @@ import plausible
 import owner_admission_profile as owner
 import named_data_buffer_profile as named
 import bios_cpuset_fill_profile as bios
+import volatile_semantics as semantics
 
 A=0x08001000
 SELECTOR=named.BIOS_OVERWRITE_SELECTOR
@@ -170,9 +171,16 @@ void func_08001000(void) {
         self.assertFalse(owner.report_matches(owner.render(A,tuple(result)),self.root,A))
 
     def test_old_policies_and_stale_evidence_refuse(self):
-        for selector in (None,named.BIOS_FILL_SELECTOR,named.BIOS_LOCAL_FILL_SELECTOR):
+        for selector in (named.BIOS_FILL_SELECTOR,named.BIOS_LOCAL_FILL_SELECTOR):
             with self.subTest(selector=selector),self.assertRaises(ValueError):
                 match.allowlisted_volatile_semantics(self.root,A,owner_runtime_profile=selector)
+        # the default path keeps the overwritten store only in its last pass (kept-member-stores-v1,
+        # shubshub/fftadecomp-kit#165), which names the kept store and what was checked of it
+        (record,_)=match.allowlisted_volatile_semantics(self.root,A)
+        self.assertIn('kept volatile member stores at',record)
+        self.assertIn(semantics.kept_facts('g_control_flags_03000940'),record)
+        self.assertIn('compiles to the same events but for the member stores listed as kept',record)
+        self.assertNotIn('compiles to the same behaviour',record)
         for path in ('src/08001000.c','include/control_flags.h','config/functions.json','config/data_symbols.json'):
             target=self.root/path;old=target.read_bytes()
             try:

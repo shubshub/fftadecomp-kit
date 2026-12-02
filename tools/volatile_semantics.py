@@ -1599,6 +1599,116 @@ class NarrowSpillReloads:
 NARROW_SPILL_RELOADS = NarrowSpillReloads()
 
 
+class KeptMemberStores:
+    """kit#165: the last fallback pass of the check, as one policy (kept-member-stores-v1).
+
+    match.py runs it only where every other route refused: the check, the
+    escaped-local extents retry and identical-compile-v1 (never under the CpuSet
+    selectors), so no unit any of them admits reaches it and no record of
+    theirs changes.  escaped_local_extents.kept_retry runs the escaped-local
+    extents check once more, on fresh frame models, with KEPT_PASS set, which
+    turns on two rules there and nowhere else:
+
+    * kept member stores (kept_member_stores, Executor.store and load): a store
+      to exactly a pinned member that a later store of exactly that member
+      overwrites gets no trace event in the real compile, where the qualifier
+      keeps it and the stripped compile drops it as dead (0x08137CC4 stores the
+      window members twice).  Only for a pinned object that the data symbol map
+      places in ordinary RAM (KeptPass.ordinary).  Between the two stores there
+      is no call and no event but stores, each to other bytes; a load there
+      reads other bytes too, or is an exact re-read of the member (the
+      overwriting store's own read-modify-write load is one); and an access
+      through another data symbol must be placed in ordinary RAM outside that
+      object (KeptPass.outside);
+    * BIOS frame arguments (Executor.bios_frame_arguments): a frame address
+      handed to an exact BIOS wrapper in one of its GBATEK address inputs
+      (BIOS_ADDRESS_ARGUMENTS) is compared by the escaped local it lies in, not
+      by its distance from the entry sp, which a spill slot only one compile has
+      changes (0x08137CC4's CpuSet fill temporaries); what the call leaves in
+      registers and flags then carries the raw arguments (Executor.call).
+
+    The record of a kept store states only what the check proved (record());
+    it claims no premise about who may read the member between the two stores
+    and makes no claim that the two compiles behave alike there.
+    enabled = False refuses every unit only this pass admits."""
+
+    name = "kept-member-stores-v1"
+    enabled = True
+    # the address inputs named here are BIOS_ADDRESS_ARGUMENTS (a test keeps the two equal)
+    bios_premise = ("a BIOS function called through an exact `svc #n; bx lr` wrapper uses its GBATEK address "
+                    "inputs (r0 and r1 of CpuSet, CpuFastSet, BgAffineSet, ObjAffineSet, LZ77UnCompWram and "
+                    "LZ77UnCompVram; r0 of SoundGetJumpList) only to address memory: handed an escaped frame "
+                    "address there, it observes the bytes there, which the escape snapshot compares, not the "
+                    "address's distance from the caller's entry sp")
+
+
+KEPT_MEMBER_STORES = KeptMemberStores()
+# a KeptPass while escaped_local_extents.kept_retry runs; unset, neither rule applies
+KEPT_PASS = contextvars.ContextVar("kept_member_stores_pass", default=None)
+
+# kit#165: ordinary RAM, [start, end): EWRAM and IWRAM, as match.py's overwritten-control-store selector
+# (kit PR #119) and escaped_local_extents.RAM place an object; I/O, palette, VRAM, OAM and ROM are not
+ORDINARY_RAM = ((0x02000000, 0x02040000), (0x03000000, 0x03008000))
+
+
+def ordinary_ram(start, end):
+    return any(low <= start and end <= high for low, high in ORDINARY_RAM)
+
+
+class KeptPass:
+    """kit#165: KEPT_PASS's value while kept-member-stores-v1 runs, holding the data symbol map
+    (match.parse_data_symbols: name -> address) the pass places named accesses with."""
+
+    def __init__(self, objects):
+        self.objects = {name: address for name, address in dict(objects or {}).items() if type(address) is int}
+
+    def placed(self, address, width):
+        """(start, end) of an access through exactly one data symbol the map places, plus a constant,
+        or None (an unknown pointer, a constant address, a frame address, a name the map lacks)"""
+        symbol = global_symbol(address)
+        if symbol is None or symbol not in self.objects:
+            return None
+        start = (self.objects[symbol] + linear(address)[0]) & MASK
+        return start, start + width
+
+    def ordinary(self, symbol, size):
+        """the pinned object lies wholly in ordinary RAM: before this, no store of it is kept"""
+        start = self.objects.get(symbol)
+        return start is not None and ordinary_ram(start, start + size)
+
+    def outside(self, symbol, size):
+        """apart()'s test of a named access in a kept store's window: through a data symbol the map
+        places wholly in ordinary RAM and outside [the pinned object's address, + size).  So an
+        I/O-mapped name (a DMA register, which may start a transfer that reads the member) and a
+        second name for bytes of the pinned object are never apart from a kept store."""
+        pinned = self.objects.get(symbol)
+
+        def test(address, width):
+            placed = self.placed(address, width)
+            return placed is not None and pinned is not None and ordinary_ram(*placed) and \
+                (placed[1] <= pinned or pinned + size <= placed[0])
+        return test
+
+
+def apart(kept, kept_width, other, other_width, outside=None):
+    """kit#165: does an access provably touch no byte of a kept store and reach nothing that could
+    read it?  kept is a store of exactly one pinned member (the pinned symbol plus a constant).
+    Apart are: an access with the same terms at a disjoint constant offset (other bytes of the
+    pinned object); a frame slot (no object lies in the frame, as released() assumes); and an
+    access outside(other, other_width) places in ordinary RAM outside the pinned object
+    (KeptPass.outside).  Anything else - an unknown pointer, a constant address, a name the data
+    symbol map does not place, an I/O-mapped name, another name inside the pinned object - may
+    touch the member or start something that reads it."""
+    constant_a, terms_a = linear(kept)
+    constant_b, terms_b = linear(other)
+    if terms_a == terms_b:
+        distance = signed32((constant_a - constant_b) & MASK)
+        return distance >= other_width or -distance >= kept_width
+    if is_stack(other) or (isinstance(other, tuple) and other[:1] == ("frame",)):
+        return True
+    return outside is not None and outside(other, other_width)
+
+
 def narrow_spill_reload(width, signed, address, stored_width, stored_address, stored, pushed):
     """kit#582: the value a sub-word load reads from the word store Executor.load's scan
     reached, or None (the load then stays a partially overlapping stack access).
@@ -1637,6 +1747,14 @@ class Executor:
         self.signatures, self.interfaces = signatures, interfaces
         self.symbol, self.size, self.pinned = layout
         self.frame_model = (FRAME_MODELS.get() or {}).get((label, name))
+        # kit#165 (kept_member_stores): the store ordinals this run keeps out of the trace (run() resets
+        # the counters; set here too for callers that store without running)
+        self.kept = frozenset()
+        self.store_ordinal, self.store_events, self.store_times, self.kept_stores = 0, {}, {}, []
+        self.pending_kept = {}
+        # apart()'s test of a named access in a kept store's window (KeptPass.outside), in the pass only
+        state = KEPT_PASS.get()
+        self.outside = state.outside(self.symbol, self.size) if state is not None else None
 
     def frame_private(self, address, width):
         """a frame slot no escaped local reaches (escaped_local_extents)"""
@@ -1717,6 +1835,11 @@ class Executor:
         self.copies, self.proven, self.compared, self.after_compare = {}, {}, None, None
         self.frame_base = None
         self.frame = self.frame_model.state() if self.frame_model is not None else None
+        # kit#165 (kept_member_stores): stores counted in execution order, the ordinal of each traced
+        # store event, the trace position of each memory store entry, and the kept stores as
+        # (memory index, trace position, instruction)
+        self.store_ordinal, self.store_events, self.store_times, self.kept_stores = 0, {}, {}, []
+        self.pending_kept = {}       # memory index -> (address, width) of a kept store not yet stored again
         # the path relied on FRAME_READ_PREMISES (frame_read, escape, load)
         self.premised = False
         # registers and flags holding a value read back from memory: any load
@@ -1744,6 +1867,7 @@ class Executor:
             if result == "return":
                 path = Path(list(decisions), self.conditions, self.trace, self.records)
                 path.premised = self.premised
+                path.store_events = self.store_events       # kit#165 (kept_member_stores)
                 if self.load_captures is not None:
                     path._load_provenance = LoadProvenance(path, self.load_captures, _producer=_EXECUTOR_LOAD_KEY)
                 return path
@@ -1823,6 +1947,14 @@ class Executor:
         return "overlap"
 
     def load(self, width, signed, address, text, probe=False):
+        for kept_address, kept_width in self.pending_kept.values():
+            # kit#165 (kept_member_stores): until its member is stored again, a kept store's bytes hold
+            # a value the stripped compile never stores, and no event names it: only an exact re-read
+            # (forwarded below, as from any store) may read them; a load through another name must be
+            # placed in ordinary RAM outside the pinned object (apart, KeptPass.outside)
+            if not apart(kept_address, kept_width, address, width, self.outside) and \
+                    (linear(address), width) != (linear(kept_address), kept_width):
+                self.fail(text, "a load may read bytes of a kept volatile member store")
         # Saved-register slots stay private even after the frame escapes:
         # the escaping pointer addresses locals, not the push area.  A slot
         # is saved while the last fixed-slot store to touch it is the push of
@@ -2109,7 +2241,13 @@ class Executor:
         self.whole_result_use(value, text, "stored to memory")
         if carries(value, ("sym", self.symbol)):
             self.fail(text, f"the address of {self.symbol} is stored to memory")
-        event = None
+        event, ordinal = None, self.store_ordinal
+        self.store_ordinal += 1
+        kept = ordinal in self.kept
+        if kept and self.pinned.get(object_offset(address, self.symbol, self.size)) != width:
+            # kit#165 (kept_member_stores): only a store of exactly one pinned member is kept (a frame
+            # address stored there escapes as a truncated value, which escape() refuses)
+            self.fail(text, "a kept store is not a store of exactly one volatile member")
         if not is_stack(address):
             self.escape([value], text)
             if self.frame is not None and carries(value, SP):
@@ -2121,8 +2259,18 @@ class Executor:
             self.escape([value], text)
             self.frame.frame_target(self, address, width, text)
             self.frame.kept(self, address, value)
-        if not is_stack(address) or (self.escaped and not self.frame_private(address, width)):
+        for index, (kept_address, kept_width) in list(self.pending_kept.items()):
+            if (linear(kept_address), kept_width) == (linear(address), width):
+                del self.pending_kept[index]         # its member is stored again
+        self.store_times[len(self.memory)] = len(self.trace)
+        if kept:
+            # no trace event; load refuses any read but an exact re-read that may reach its bytes
+            # until its member is stored again, and kept_member_stores checks that store
+            self.kept_stores.append((len(self.memory), len(self.trace), self.pc))
+            self.pending_kept[len(self.memory)] = (address, width)
+        elif not is_stack(address) or (self.escaped and not self.frame_private(address, width)):
             event = len(self.trace)
+            self.store_events[event] = ordinal
             self.trace.append(("store", width, self.observed(address), value))
         self.memory.append(("store", width, address, value, event, saved, derived))
         return value
@@ -2180,6 +2328,48 @@ class Executor:
         record.local_fill_premise = self.interfaces.local_fill_premise
         return [("local-fill-source", self.observed(source), width,
                  ("bytes", *(content[byte] for byte in range(width)))), destination, control]
+
+    def bios_frame_arguments(self, target, arguments, text, record):
+        """kit#165 (kept-member-stores-v1, only in its pass): the compared form of the arguments of a
+        call to an exact BIOS wrapper, each frame address as the escaped local it lies in.
+
+        Under escaped-local extents a frame address in a call event is otherwise its distance from
+        the entry sp, which a spill slot or saved register only one compile has shifts (0x08137CC4:
+        `mov r0, sp` is sp-0x28 in the real compile, sp-0x20 in the stripped one, and the fill
+        temporary is the first local in both).  For a callee that RomInterfaces finds to be an
+        indexed Thumb `svc #n; bx lr` with n in BIOS_CALLS, such an address in one of the call's
+        GBATEK address inputs (BIOS_ADDRESS_ARGUMENTS) compares as ("frame-local", its local's
+        start from the first escaped address, the local's size, the offset inside it, the address
+        modulo 4).  escape() has already required exactly one named local in scope around it, and
+        the snapshot it just took compares that local's bytes from the same origin; escaped-local
+        premise 1 keeps the callee inside it, and GBATEK's functions use an address input only to
+        reach memory, after forcing its alignment (the same here, as both bodies' sp is
+        word-aligned).  A frame address in any other input (Div's operands, CpuSet's control), any
+        other callee, an unaligned body sp or an interface that is not RomInterfaces keeps the raw
+        comparison.  record.bios_frame names the rewritten arguments, and Executor.call then makes
+        the call's register and flag outputs carry the raw arguments."""
+        found = re.fullmatch(r"func_([0-9A-F]{8})", target) if isinstance(target, str) else None
+        if found is None or not isinstance(self.interfaces, RomInterfaces) or \
+                not any(carries(argument, SP) for argument in arguments):
+            return arguments
+        number = self.interfaces.bios_wrapper(int(found[1], 16))
+        if number is None or self.frame.base % 4:
+            return arguments
+        inputs = BIOS_ADDRESS_ARGUMENTS.get(number, ())
+        compared, shown = [], []
+        for position, argument in enumerate(arguments):
+            if carries(argument, SP) and f"r{position}" in inputs:
+                # escape() has just required exactly this one owner, and set frame_base
+                at, (owner,), _ = self.frame.owners(self, argument)
+                argument = ("frame-local", self.frame.base + owner.offset - self.frame_base, owner.size,
+                            at - owner.offset, (self.frame.base + at) % 4)
+                shown.append(f"argument {position + 1} {owner.name} +{at - owner.offset:#x}")
+            compared.append(argument)
+        if not shown:
+            return arguments
+        record.bios_frame = (f"{target} SWI {number:#04x} {BIOS_CALLS[number][0]} at instruction "
+                             f"{record.index + 1}: " + ", ".join(shown))
+        return compared
 
     def indirect_arity(self, pointer, via, text):
         """the arity of `bl _call_via_<via>` when <via> provably holds a word loaded from
@@ -2318,6 +2508,8 @@ class Executor:
             self.frame.call(self, count, text)
         event = len(self.trace)
         compared = self.local_fill_arguments(target, arguments, text, record)
+        if self.frame is not None and KEPT_PASS.get() is not None:
+            compared = self.bios_frame_arguments(target, compared, text, record)
         self.trace.append(("call", target, tuple(compared)))
         self.memory.append(("call", event))
         if not self.escaped:
@@ -2336,7 +2528,13 @@ class Executor:
         # The premise restricts source reads, not numeric return/clobber/flags
         # values. Raw dependencies prevent their observations from equating
         # calls whose physical source addresses differ.
-        opaque = ("raw-call", event, *arguments) if record.local_fill_premise else event
+        # kit#165: so do the outputs of a BIOS call whose frame address arguments compared by their
+        # local (bios_frame_arguments): GBATEK's BIOS leaves results or garbage in r0, r1 and r3,
+        # which may depend on the addresses themselves, and the compared form drops their distance.
+        # Each such output carries sp, so escape() refuses it as a pointer: stored outside the frame
+        # or handed to a call, as for any frame address it cannot place
+        opaque = ("raw-call", event, *arguments) if record.local_fill_premise or \
+            getattr(record, "bios_frame", None) else event
         self.regs["r0"] = ("ret", opaque)
         if getattr(record, "whole_object", None):
             # the callee may hand the object's address back: its result stays opaque, and
@@ -2847,6 +3045,19 @@ BIOS_CALLS = {
     0x12: ("LZ77UnCompVram", ("r0", "r1")),
     0x2A: ("SoundGetJumpList", ("r0",)),
 }
+# kit#165 (Executor.bios_frame_arguments): the inputs of BIOS_CALLS that GBATEK documents as memory
+# addresses ("Source address", "Destination address", "Pointer to ..."); every other input is a number
+# (Div's and ArcTan2's operands, Sqrt's, CpuSet's and CpuFastSet's length/mode, the affine calls' counts
+# and ObjAffineSet's offset).  KeptMemberStores.bios_premise names the same inputs.
+BIOS_ADDRESS_ARGUMENTS = {
+    0x0B: ("r0", "r1"),
+    0x0C: ("r0", "r1"),
+    0x0E: ("r0", "r1"),
+    0x0F: ("r0", "r1"),
+    0x11: ("r0", "r1"),
+    0x12: ("r0", "r1"),
+    0x2A: ("r0",),
+}
 BIOS_NAME = "bios-call-inputs-v1"
 BIOS_PREMISE = "a BIOS call reads no argument register GBATEK does not list as its input"
 
@@ -3144,6 +3355,99 @@ def replay(name, function, signatures, label, decisions, layout, interfaces=None
 
 def describe(record):
     return f"`{record.text}` (instruction {record.index + 1})"
+
+
+def propose_kept(path, layout, outside=None):
+    """kit#165 (kept_member_stores): the store ordinals the first run's trace proposes to keep, each a
+    store event of exactly a pinned member whose next store event that is not apart from it (with
+    outside, apart()'s test of a named access) is a store of exactly that member, with no other event
+    between (a proposal only: the run again decides)"""
+    symbol, size, pinned = layout
+    ordinals, chosen = path.store_events, set()
+    for position, event in enumerate(path.trace):
+        if event[0] != "store" or pinned.get(object_offset(event[2], symbol, size)) != event[1]:
+            continue
+        for later in path.trace[position + 1:]:
+            if later[0] != "store":
+                break
+            if later[1:3] == event[1:3]:
+                chosen.add(ordinals[position])
+                break
+            if not apart(event[2], event[1], later[2], later[1], outside):
+                break
+    return chosen
+
+
+def kept_member_stores(name, function, signatures, layout, interfaces, path, capture, kept_instructions):
+    """kit#165 (kept-member-stores-v1, only in its pass): path, or the same path run again with
+    the stores the volatile qualifier keeps left out of its trace; kept_instructions collects
+    their instructions.
+
+    Only a pinned object that the pass's data symbol map places wholly in ordinary RAM (EWRAM or
+    IWRAM, KeptPass.ordinary) keeps a store; for any other the path is compared as it is.  A
+    store to exactly a pinned member is kept when the next store that may reach its bytes is a
+    store of exactly that member (the stripped compile drops the first as dead; 0x08137CC4 stores
+    its window members twice, with other members between).  The first run's trace only proposes
+    them (each store event whose following events up to such a store are stores to other bytes,
+    apart).  The run again (Executor.store, load) is the proof, checked here on its own memory:
+    a kept store is followed, before any call, by a store of exactly its member, every store
+    between them is apart from it (other bytes of the pinned object, a frame slot, or a name the
+    map places in ordinary RAM outside the pinned object: KeptPass.outside, so no I/O register
+    store that may start a DMA), and every trace event between them is a store, so no call,
+    escape, frame read or return sees it; a load that may read its bytes but is not an exact
+    re-read (which forwards the stored value, as for any store) has already refused, under the
+    same test of a named load.  The run again must keep every store proposed and give the same
+    kinds of events in the same order as the first run, less the kept ones (their addresses and
+    values are not compared: its own trace is the one compared with the stripped compile's).  The
+    kept stores remain store records, so each still needs
+    its own read-modify-write load, and the permuted compile still sees them (perturbation_check
+    explores its own paths)."""
+    symbol, size, _ = layout
+    state = KEPT_PASS.get()
+    if state is None or not state.ordinary(symbol, size):
+        return path
+    outside = state.outside(symbol, size)
+    trace, ordinals = path.trace, path.store_events
+    chosen = propose_kept(path, layout, outside)
+    if not chosen:
+        return path
+    executor = Executor(name, function, signatures, "real", layout, interfaces)
+    executor.kept = frozenset(chosen)
+    try:
+        again = executor.run(list(path.decisions), _capture_load_provenance=capture)
+    except NeedDecision:
+        raise SemanticError(f"{name}: the real compile run again with kept volatile member stores branches "
+                            "where it did not") from None
+    dropped = {position for position, ordinal in ordinals.items() if ordinal in chosen}
+    if len(executor.kept_stores) != len(chosen) or \
+            [event[0] for event in again.trace] != [event[0] for position, event in enumerate(trace)
+                                                   if position not in dropped]:
+        raise SemanticError(f"{name}: the real compile run again with kept volatile member stores does not "
+                            "repeat its first run")
+    memory = executor.memory
+    for index, moment, instruction in executor.kept_stores:
+        _, width, address, _, _, _, _ = memory[index]
+        for later in range(index + 1, len(memory)):
+            entry = memory[later]
+            if entry[0] == "call":
+                raise SemanticError(f"{name}: a call follows the kept volatile member store at instruction "
+                                    f"{instruction + 1} before the store that overwrites it")
+            if entry[0] != "store":
+                continue
+            if (entry[1], linear(entry[2])) == (width, linear(address)):
+                if any(event[0] != "store" for event in again.trace[moment:executor.store_times[later]]):
+                    raise SemanticError(f"{name}: an event other than a store follows the kept volatile "
+                                        f"member store at instruction {instruction + 1} before the store "
+                                        "that overwrites it")
+                break
+            if not apart(address, width, entry[2], entry[1], outside):
+                raise SemanticError(f"{name}: a store that may reach the bytes of the kept volatile member store "
+                                    f"at instruction {instruction + 1} precedes the store that overwrites it")
+        else:
+            raise SemanticError(f"{name}: the kept volatile member store at instruction {instruction + 1} is "
+                                "never overwritten on its path")
+        kept_instructions.add(instruction)
+    return again
 
 
 def object_offset(address, symbol, size):
@@ -3455,6 +3759,15 @@ class OperandReads(list):
 class SpillReloads(list):
     """kit#165: the dead loads whose read-modify-write window holds a spill reload,
     a tagged result part"""
+
+
+class KeptStores(list):
+    """kit#165: the instructions of the kept member stores (kept_member_stores), a tagged result part"""
+
+
+class BiosFrameArguments(list):
+    """kit#165: the BIOS calls whose frame arguments compared by their owning local
+    (Executor.bios_frame_arguments), a tagged result part"""
 
 
 class BranchConstants(list):
@@ -3972,6 +4285,11 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
 
     paths = explore(name, real_function, signatures, "real", (symbol, size, pinned), interfaces,
                     _capture_load_provenance=_capture_load_provenance)
+    # kit#165, kept-member-stores-v1 (its pass only): the kept stores' instructions, the BIOS frame calls
+    kept_instructions, bios_frames = set(), set()
+    if KEPT_PASS.get() is not None and (LOOP_INDUCTION.get() or {}).get(name) is None:
+        paths = [kept_member_stores(name, real_function, signatures, (symbol, size, pinned), interfaces, path,
+                                    _capture_load_provenance, kept_instructions) for path in paths]
     read_modify_write, chained, unloaded, relied, updates, ordinary, conditional, indirect = \
         (set() for _ in range(8))
     whole = set()           # kit#375, rule U: the admitted whole-object arguments
@@ -3992,6 +4310,8 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
                 conditional.add(call.derived + ": " + call.local_fill_premise)
             if call.indirect:
                 indirect.add(call.indirect)
+            if getattr(call, "bios_frame", None):
+                bios_frames.add(call.bios_frame)
             if getattr(call, "whole_object", None):
                 whole.add(call.whole_object)
             if getattr(call, "narrowed_reload", False):
@@ -4248,7 +4568,9 @@ def compare_function(name, real_function, stripped_function, signatures, symbol,
         ((TypedCopies(sorted(copies)),) if copies else ()) + \
         ((CompilerMemcpyCalls(sorted(block_moves)),) if block_moves else ()) + \
         ((OperandReads(sorted(operands)),) if operands else ()) + \
-        ((BranchConstants(sorted(constants)),) if constants else ())
+        ((BranchConstants(sorted(constants)),) if constants else ()) + \
+        ((KeptStores(sorted(kept_instructions)),) if kept_instructions else ()) + \
+        ((BiosFrameArguments(sorted(bios_frames)),) if bios_frames else ())
     if narrowed_perturbed is not None:
         narrowed["layout-perturbed"] = set(narrowed_perturbed)
     if any(narrowed.values()):
@@ -4909,7 +5231,7 @@ def record(symbol, results, perturbed=False):
                 f"({IDENTICAL_NAME}): {', '.join(f'`{name}`' for name in results)} the same instruction for "
                 "instruction and pool word for pool word, the source writes no volatile member and names the "
                 "object only by its members, so the qualifier changed no access")
-    parts = []
+    parts, keeps = [], False
     import volatile_tested_update as tested_update
     for name, paths, read_modify_write, chained, *extra in results:
         loops = next((part for part in extra if getattr(part, "loop_induction", False)), None)
@@ -4927,10 +5249,14 @@ def record(symbol, results, perturbed=False):
         operands = next((part for part in extra if isinstance(part, OperandReads)), [])
         narrowed = next((part for part in extra if isinstance(part, NarrowReloads)), [])
         constants = next((part for part in extra if isinstance(part, BranchConstants)), [])
+        kept = next((part for part in extra if isinstance(part, KeptStores)), [])
+        keeps = keeps or bool(kept)
+        frames = next((part for part in extra if isinstance(part, BiosFrameArguments)), [])
         extra = [part for part in extra if not isinstance(part, (WholeObjectArguments, SpillReloads,
                                                                  StoredTestRereads, TypedCopies,
                                                                  CompilerMemcpyCalls, OperandReads,
-                                                                 NarrowReloads, BranchConstants))]
+                                                                 NarrowReloads, BranchConstants,
+                                                                 KeptStores, BiosFrameArguments))]
         unloaded, relied, updates, ordinary, conditional, indirect, premises = (extra + [[]] * 7)[:7]
         parts.append(f"`{name}` agrees on {paths} path{'s' if paths != 1 else ''}; "
                      f"read-modify-write loads at {list(n + 1 for n in read_modify_write)}, "
@@ -4967,9 +5293,28 @@ def record(symbol, results, perturbed=False):
                      (f", BIOS calls by their GBATEK interfaces: {'; '.join(bios)} ({BIOS_NAME}, premise: "
                       f"{BIOS_PREMISE})" if bios else "") +
                      (f", branch-proven constant stores: {'; '.join(constants)}" if constants else "") +
+                     (f", kept volatile member stores at {list(n + 1 for n in kept)} "
+                      f"({KEPT_MEMBER_STORES.name}): {kept_facts(symbol)}" if kept else "") +
+                     (f", BIOS call frame arguments compared by their escaped local: {'; '.join(frames)} "
+                      f"({KEPT_MEMBER_STORES.name}, premise: {KEPT_MEMBER_STORES.bios_premise})"
+                      if frames else "") +
                      (f", software-double helper calls by their pinned word interfaces, checked against "
                       f"their ROM code (argument words exactly, result words as written registers): "
                       f"{'; '.join(doubles)} ({DOUBLE_NAME})" if doubles else ""))
-    return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to the same "
-            f"behaviour{', and a compile with the pinned bytes moved follows every pinned access' if perturbed else ''}; " +
+    # kit#165: a compile that keeps member stores the stripped one drops is not claimed to behave alike;
+    # the record states what was checked (kept_facts)
+    same = "the same events but for the member stores listed as kept, which it drops where the member is stored " \
+        "again" if keeps else "the same behaviour"
+    return (f"* allowlisted volatile semantics: `{symbol}` stripped of volatile compiles to {same}"
+            f"{', and a compile with the pinned bytes moved follows every pinned access' if perturbed else ''}; " +
             "; ".join(parts))
+
+
+def kept_facts(symbol):
+    """kit#165: what kept_member_stores checked of each kept store, for record(); no premise"""
+    return (f"on each path where the member is stored again, the compile as written keeps the first store and the "
+            f"stripped compile drops it; each stores exactly one member of `{symbol}`, which the data symbol map "
+            f"places in ordinary RAM (EWRAM or IWRAM); between it and the store that overwrites it there is no call "
+            f"and no event but stores; every store there is proven apart from it, and so is every load except an "
+            f"exact re-read of that member (apart: other bytes of `{symbol}`, a frame slot, or a data symbol the "
+            f"map places in ordinary RAM outside `{symbol}`)")
