@@ -5153,6 +5153,61 @@ loop counter (0..2) indexes two 3-byte local arrays:
 `default_stack_index_profile.POLICY.enabled = False` restores the plain
 refusals, and a report a retry admitted then fails replay.
 
+#### On the default path: a call-free body refused over its own frame address in IP
+
+agbcc can hoist a local array's base into IP (R12) before a loop and never
+rewrite it. On the loop's exit path IP then holds the function's own frame
+address; on a path that skips the loop it holds nothing the walk tracks. The
+plain walk of a call-free body refuses that at the join (`inconsistent stack
+aliases at control-flow join`) or, when it walks the IP path to a return first,
+at the return (`local stack pointer escapes through a return register: r12 at a
+return of a walk without a stack-argument proof`), and such a body gets no other
+walk. A body with calls is walked by the stack-argument proof, which carries such
+an IP as a tracked alias and states it at the root's return under
+`thumb-discarded-exit-scratch-r12-v1` (kit #588).
+
+`tools/r12_exit_join_profile.py` (`default-r12-exit-join-retry-v1`, one policy
+object) retries such a call-free Thumb body once with that same stack-argument
+walk. Its trigger is one of those two refusals. At the join, IP must be held on
+one side only, as an own-frame address below the entry SP, and be dead from the
+join: no path reads it, calls or raises a SWI before a write of it or an exit
+(the liveness of "Alias facts must agree exactly"). Every other register that
+differs there must be dead with no exit counted. The retry is kept only when:
+
+1. the walk has no other buffer evidence;
+2. it records IP at one or more returns, at the same offset as at every join of
+   the walk where only one side holds IP;
+3. IP is dead from each such join to exactly those returns, each of which such a
+   join reaches, and every other register that differs at those joins is dead;
+4. the plain walk modulo R12 admits. This is the plain walk, re-run as match.py
+   runs it, with two changes, both for IP. Wherever IP differs where the walk
+   merges states, each side holding the record's offset or nothing, the record's
+   returns count as its exits. At those returns, IP holding that offset is not
+   refused. Every other register, join, return and instruction keeps the plain
+   walk's rules.
+
+So the retry admits exactly the bodies that the plain walk admits once IP alone
+may die at the record's returns under the #588 premise, and that the
+stack-argument walk admits as above. A body the plain walk would refuse anywhere
+after the IP refusal keeps its refusal: another register used after a later
+join, a frame address spilled to a local word. Without (4) the stack-argument
+walk's looser merges (possible aliases, split joins, conflicted words, cursor
+loops) would decide the rest of the body, because the plain walk stops at its
+first refusal and never saw it.
+
+The report prints the existing r12 premise line, plus one line naming the rule,
+the trigger, the joins, the offset and the returns, bound into the buffer proof
+fingerprint. A call-free report says `control flow: closed leaf CFG`. Every
+replay re-derives the record by re-running the plain walk. For `081465E8`, a
+palette fade that keeps its `s16 rgb[3]` base in IP:
+
+```
+* buffer r12 exit join: `default-r12-exit-join-retry-v1` after `inconsistent stack aliases at control-flow join`: ...; joins 0x08146844, 0x0814684C; r12 entry_SP-48; returns 0x0814685A
+* buffer exit scratch r12: `thumb-discarded-exit-scratch-r12-v1` r12 (ip) is discarded scratch at external returns; no caller reads it after the call (a premise about the callers, not checked); `0x0814685A r12 -48`
+```
+`r12_exit_join_profile.POLICY.enabled = False` restores the plain refusals, and
+a report the retry admitted then fails replay.
+
 #### In a walked callee: the callee's own retry
 
 A callee the default walk inspects (`BufferCallProof.inspect`, the callee's own

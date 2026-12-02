@@ -1640,7 +1640,9 @@ class BiosWrapperSummaryTests(unittest.TestCase):
             ("match.py", "main", "BufferCallProof", True), ("match.py", "main", "BufferCallProof", True),
             ("match_evidence.py", "buffer_report_matches", "BufferCallProof", True),
             ("match_evidence.py", "buffer_report_matches", "BufferCallProof", True),
-            ("owner_runtime_profile.py", "verify", "BufferCallProof", True)])
+            ("owner_runtime_profile.py", "verify", "BufferCallProof", True),
+            # match.py's own plain root walk, re-run to re-derive the R12 exit join retry
+            ("r12_exit_join_profile.py", "plain_refusal", "BufferCallProof", True)])
 
 
 FILL_C = """typedef unsigned short u16;

@@ -566,8 +566,11 @@ class DmaFillWalkTests(unittest.TestCase):
                         isinstance(node, ast.Call) and any(keyword.arg == "dma_fills" for keyword in node.keywords)
                         for node in ast.walk(function)):
                     found.add((path.name, function.name))
+        # r12_exit_join_profile.plain_refusal re-runs match.py's own plain root walk (its replays re-derive the
+        # retry from that walk's refusal), so it passes and builds the recorder as main does.
         self.assertEqual(found, {("match.py", "main"), ("match_evidence.py", "legacy_report_control_flow"),
-                                 ("data_buffer_profile.py", "prove"), ("data_buffer_profile.py", "verify_source")})
+                                 ("data_buffer_profile.py", "prove"), ("data_buffer_profile.py", "verify_source"),
+                                 ("r12_exit_join_profile.py", "plain_refusal")})
         # and only main and the two validators build one
         built = set()
         for path in sorted((ROOT / "tools").glob("*.py")):
@@ -577,7 +580,8 @@ class DmaFillWalkTests(unittest.TestCase):
                         node.func.attr == "Fills" for node in ast.walk(function)):
                     built.add((path.name, function.name))
         self.assertEqual(built, {("match.py", "main"), ("match_evidence.py", "legacy_report_control_flow"),
-                                 ("data_buffer_profile.py", "report_matches")})
+                                 ("data_buffer_profile.py", "report_matches"),
+                                 ("r12_exit_join_profile.py", "plain_refusal")})
 
 
 class DmaFillReportTests(unittest.TestCase):

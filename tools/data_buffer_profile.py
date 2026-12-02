@@ -483,6 +483,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         # The frame-buffer owner's R2/R3 exit scratch (function_literal_exit_scratch_profile).
         run = lambda candidate: match.function_exit.walk(candidate, data, address, mapping,
                                                          lambda: plain(candidate), kind=match.function_exit.FRAME)
+        # The walk keeps the joins the R12 exit join retry reads; the watch changes nothing in it.
+        import r12_exit_join_profile as r12_join
+        r12_join.watched(proof, address)
         try:
             instructions = run(proof)
         except ValueError as error:
@@ -509,6 +512,11 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         owner = proof.owner_switch
         if len(owner.layouts()) != 1 or owner.far_jumps:
             raise ValueError(UNTYPED_SHAPE)
+    # A call-free plain-path walk with no evidence: the R12 exit join retry's record, re-derived from the
+    # default plain walk's refusal as match.py meets it (r12_exit_join_profile).  Only the plain path's walk
+    # above carries the watch it reads.
+    import r12_exit_join_profile as r12_join
+    r12_join.rederive(proof, data, address, rom, calls, root)
     import owner_switch_thunk_profile as owner_thunks
     if not proof.buffer_evidence():
         # Only the plain proof's owner switch walk, with no function literal and with any thunk call under
@@ -706,7 +714,9 @@ FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* 
           # conflicted_word_profile.lines
           "* buffer conflicted word join", "* buffer released word join",
           # r12_exit_scratch_profile.lines
-          "* buffer exit scratch r12")
+          "* buffer exit scratch r12",
+          # r12_exit_join_profile.lines
+          "* buffer r12 exit join")
 
 
 def report_matches(report, root, address):
@@ -791,10 +801,12 @@ def report_matches(report, root, address):
             dma_fill.check_report(fills, lines)
         framed = uses_stack_frame(instructions)
         stack_lines = [line for line in lines if key(line) == "* stack frame"]
-        # Only a walk the default stack-index retry admitted can have no call (match.py's control flow line).
+        # Only a walk the default stack-index retry or the R12 exit join retry admitted can have no call
+        # (match.py's control flow line).
         called = any(item.mnemonic == "bl" and item.operands and
                      not address < item.operands[0].imm < address + len(data) for item in instructions)
-        flow = CALL_SUMMARY if called or proof.stack_index_retry is None else "closed leaf CFG"
+        flow = CALL_SUMMARY if called or proof.stack_index_retry is None and getattr(proof, "r12_join_retry", None) is None \
+            else "closed leaf CFG"
         if not (proved_schema == schema and proved == manifest and single("* control flow: ") == flow and
                 stack_lines == ([f"* stack frame: {STACK_SUMMARY}"] if framed else []) and
                 quoted("* buffer proof SHA-256: ") == proof.fingerprint() and

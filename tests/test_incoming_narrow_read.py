@@ -132,7 +132,9 @@ class IncomingNarrowReadTests(unittest.TestCase):
                                  ("match_evidence.py", "buffer_report_matches"),
                                  ("function_thunk_profile.py", "verify_source"),
                                  ("data_buffer_profile.py", "prove"),
-                                 ("oam_list_context.py", "compile_group")})
+                                 ("oam_list_context.py", "compile_group"),
+                                 # match.py's own plain root walk, re-run to re-derive the R12 exit join retry
+                                 ("r12_exit_join_profile.py", "plain_refusal")})
 
     def report(self, data, mapping):
         (self.root / "config").mkdir(exist_ok=True)
