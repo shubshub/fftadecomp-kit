@@ -672,7 +672,15 @@ class CompiledThunkSwitchTests(unittest.TestCase):
         code, output, report = base.run(root)
         self.assertNotEqual(code, 0, output)
         self.assertIsNone(report)
-        self.assertRegex(output, re.escape(leaf.RETRY) + ".*(switch evidence|function literals)")
+        # Inside the retry the function-literal buffer proofs host the summaries (leaf.LITERALS), so the owner
+        # reaches main's function-literal link check, which refuses the callback's _call_via_rN call beside the
+        # switch table.  Without LITERALS the retry refuses it as before.
+        self.assertIn(leaf.RETRY + "function-address evidence does not support runtime call thunks\n", output)
+        with patch.object(leaf.LITERALS, "enabled", False):
+            code, output = base.cli(root)
+        self.assertIsInstance(code, str, output)
+        self.assertRegex(code, re.escape(leaf.RETRY) + ".*(switch evidence|function literals)")
+        self.assertNotIn("function-address evidence does not support runtime call thunks", code)
 
 
 if __name__ == "__main__":
