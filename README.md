@@ -813,7 +813,17 @@ bounds. The load must be the addition's sole CFG predecessor, and its literal
 cannot overlap reachable code. This value supplies only the alias formation;
 it does not establish a general register-index constant. Nonadjacent loads,
 different registers, dynamic offsets and other encodings remain unsupported.
-Alias facts must agree exactly at control-flow joins. Pushing or storing these
+Alias facts must agree exactly at control-flow joins, unless every register
+whose alias differs is dead at the join (`stack_alias_overwritten_before_use`):
+no path from the join reads it, calls, raises a SWI, returns, writes PC another
+way or leaves the body before an unconditional write of it. That is liveness,
+computed as a least fixpoint, so a loop that never reads the register is dead
+too: no pass of it can observe the value, and every way out of it is checked
+like any other path. Such a register is dropped at the join. The stack-argument
+walk does this before it keeps two offsets apart (`stack-split-join-v1`), so a
+join discharged this way prints no `buffer split join` line; and a callee is
+inspected past such a join, with every rule on what it leaves in its registers,
+instead of its call falling to `thumb-dead-stack-register-v1`. Pushing or storing these
 pointers, unsupported pointer arithmetic, and carrying an
 alias across a call in a caller-clobbered register are rejected by these
 profiles. The separate buffer-call profile below requires additional ROM
@@ -2431,6 +2441,8 @@ Every summarised call must meet these obligations; each refusal names the wrappe
      any read, call, interrupt or return on every path from the call
      (`match.stack_alias_overwritten_before_use`; `R<n> carried a local pointer
      into BIOS <routine> and is not written before any read, call or return`).
+     A loop that never reads the register counts as such a path: no pass of it
+     observes the value (the liveness of "Alias facts must agree exactly").
      A call on such a path is that write only when it is an unconditional direct
      BL to a callee with its own complete, unique, non-overlapping indexed Thumb
      row whose bytes write the register before any read, call, interrupt, return

@@ -3922,23 +3922,32 @@ def join_walk_state(previous, outgoing, stack, constants, words, merged_aliases,
 
 def stack_alias_overwritten_before_use(data, address, successor, register, decoder, *, exit_sites=frozenset(),
                                        call_kill=None):
-    """Prove a differing Thumb join alias is killed on every path before observation.
+    """Prove a differing Thumb join alias is dead at ``successor``: no path from there observes it before
+    an unconditional write.
 
-    ``exit_sites`` are exact normal-return instructions a caller-selected policy
+    An observation is a read of the register, a call or software interrupt, an IT instruction, an
+    encoding the ARM7TDMI does not execute, a return or any other PC write, or an edge that leaves the
+    body.  ``exit_sites`` are exact normal-return instructions a caller-selected policy
     has already proved discard this register; by default no exit kills it.
     ``call_kill(site, target, register)`` is a caller-selected policy for an
     unconditional direct BL: true when it has proved the callee writes the
     register before reading it, which makes the call the killing write.  By
     default every call refuses.
+
+    This is liveness, the least fixpoint of: an instruction is live when it observes the register, or
+    does not write it and has a live successor.  The register is dead at ``successor`` when that
+    instruction is not live.  A path that cycles forever through instructions that neither read nor
+    write it never observes it, so such a cycle is dead, and so is a loop that leaves through a write.
     """
     if not ARM_REG_R0 <= register <= ARM_REG_R12:
         return False
     end = address + len(data)
-    pending, edges, safe = [successor], {}, set()
+    pending, visited = [successor], set()
     while pending:
         current = pending.pop()
-        if current in edges:
+        if current in visited:
             continue
+        visited.add(current)
         if current % 2 or not address <= current < end:
             return False
         instruction = next(decoder.disasm(data[current - address:current - address + 4],
@@ -3948,8 +3957,6 @@ def stack_alias_overwritten_before_use(data, address, successor, register, decod
                 instruction.cc in (ARM_CC_AL, ARM_CC_INVALID) and len(instruction.operands) == 1 and \
                 instruction.operands[0].type == ARM_OP_IMM and \
                 call_kill(current, instruction.operands[0].imm, register):
-            edges[current] = ()
-            safe.add(current)
             continue
         # The ARMv4T encoding check refuses "it" first; the ARM_INS_IT test is defence in depth.
         if instruction is None or current + instruction.size > end or \
@@ -3962,8 +3969,6 @@ def stack_alias_overwritten_before_use(data, address, successor, register, decod
             return False
         unconditional = instruction.cc in (ARM_CC_AL, ARM_CC_INVALID)
         if register in written and unconditional or current in exit_sites and unconditional:
-            edges[current] = ()
-            safe.add(current)
             continue
         if instruction.id == ARM_INS_B:
             if len(instruction.operands) != 1 or instruction.operands[0].type != ARM_OP_IMM:
@@ -3976,15 +3981,13 @@ def stack_alias_overwritten_before_use(data, address, successor, register, decod
             return False
         else:
             targets = (current + instruction.size,)
-        edges[current] = targets
         pending.extend(targets)
-    # Cycles with an un-killed alias are deliberately not a proof of lifetime end.
-    while True:
-        newly_safe = {current for current, targets in edges.items()
-                      if current not in safe and targets and all(target in safe for target in targets)}
-        if not newly_safe:
-            return successor in safe
-        safe.update(newly_safe)
+    # Every instruction reachable from `successor` without passing a write has been visited, and none
+    # observes the register (each observation returned above), so the least fixpoint holds nowhere:
+    # nothing is live.  A cycle among them observes nothing on any pass, and every way out of it is a
+    # visited edge.  (The fixpoint used here before, "every successor is safe" grown from the writes,
+    # refused such a cycle although no path could observe the value.)
+    return True
 
 
 class _LoopReplayRequired(Exception):
