@@ -77,6 +77,20 @@ the addressed source wherever two things hold, and refuses it otherwise.
      drops, merges or moves, after an access of it at the cited address
      (reviewed_evidence); the record prints the ruling and what the review
      could not prove.  The default stays hardware-only;
+   * an object reached through a pointer the proof cannot resolve, in the
+     one function a reviewed-access entry lists: ordinary data a reviewed
+     decision admits when no symbol names it (a header read through a
+     pointer loaded from a state block).  The entry pins the function's
+     bytes and a sibling's by SHA-256 and cites the ROM loads that only the
+     qualifier explains; each must be an access of the candidate that the
+     non-volatile build drops, merges or moves, the cited loads must all go
+     through one user variable that the function sets once, and only the
+     candidate's accesses through that variable, at constant offsets inside
+     the listed size, are admitted (reviewed_access); the sibling must make
+     the same loads: one immediate-offset Thumb load per cited load, of its
+     width and at the offset that load reads, all through one base register.
+     The record prints the decision and what the review could not prove.  The
+     default stays hardware-only;
    * the result of a scanline payload getter listed in volatile_objects.json:
      the getter's code must be `return 0800C614(*(u32 *)(08005BFC(task) +
      4))`, and both callees' bodies are read too (08005BFC is task + 0x18;
@@ -187,6 +201,8 @@ DMA_KINDS = ("dma-source", "dma-target")
 GETTER_KIND = "scanline-payload-getter"
 # a RAM object the user admitted case by case for listed functions (reviewed_evidence)
 REVIEWED_KIND = "reviewed-ram"
+# an object reached through an unresolved pointer, admitted case by case for one function (reviewed_access)
+REVIEWED_ACCESS_KIND = "reviewed-access"
 ALLOCATOR_KIND = "scanline-callback-allocator"
 # analyze.py and status.py: the main index; code above it is late, installed in RAM before it runs
 CODE_END = 0x08150000
@@ -1949,14 +1965,15 @@ def token_record(address, name, real, stripped, rom, data_symbols, entries, line
     insn_of = {insn.uid: insn for insn in mine.insns}
     sites, stripped_dumps = [], {key: value[name] for key, value in stripped["dumps"].items() if name in value}
     start = real["text"][1]
-    resolved = []
-    for (uid, store, mode, _, _, index), plain in accesses:
+    resolved, printed = [], []
+    for (uid, store, mode, text, _, index), plain in accesses:
         if mode not in MODE_BYTES:
             raise ProofError(f"a {mode} access")
         insn = insn_of[uid]
         mem, _ = walk_mems(insn.pattern, [])[index]
         base, offset = resolver.address(insn, mem)
         resolved.append((base, offset, MODE_BYTES[mode], store))
+        printed.append(text)
         lines = real["uids"].get(uid)
         category, where = fate(stripped_dumps, plain[0], store, mode, stripped["uids"]) if plain else \
             ("dropped", "expand")
@@ -1985,9 +2002,16 @@ def token_record(address, name, real, stripped, rom, data_symbols, entries, line
     tasks = {base.value: call_arguments(mine, base.value)
              for base, _, _, _ in resolved if base.kind == "ret" and base.value in getters}
     premises, ranges = [], []
-    for base, offset, width, store in resolved:
-        object_text, range_text = object_premise(base, offset, width, base in stores_at, data_symbols, entries, rom,
-                                                 typed, calls, pipeline, tasks, callers, function=address)
+    reviewed = reviewed_access(entries, address, rom, real["text"][2], mine, resolved, sites, printed)
+    for (base, offset, width, store), text in zip(resolved, printed):
+        pointer, at = printed_pointer(text)
+        if reviewed and base.kind == "unknown" and pointer == reviewed[0]:
+            if not 0 <= at <= reviewed[1] - width:
+                raise ProofError(f"{pointer}{at:+#x} lies outside the reviewed object's {reviewed[1]} bytes")
+            object_text, range_text = reviewed[2], None
+        else:
+            object_text, range_text = object_premise(base, offset, width, base in stores_at, data_symbols, entries,
+                                                     rom, typed, calls, pipeline, tasks, callers, function=address)
         if object_text not in premises:
             premises.append(object_text)
         if range_text and range_text not in ranges:
@@ -1998,6 +2022,8 @@ def token_record(address, name, real, stripped, rom, data_symbols, entries, line
             premises.append(reviewed_evidence(rom, entry, address, real["text"][2],
                                               [site for (base, _, _, _), site in zip(resolved, sites)
                                                if base.kind == "symbol" and base.value == entry["symbol"]]))
+    if reviewed:
+        premises.append(reviewed[3])
     width_name = {1: "byte", 2: "halfword", 4: "word"}
     listed = "; ".join(
         (f"{at:08X} {width_name[width]} {'store' if store else 'load'} {category}" +
@@ -2052,6 +2078,108 @@ def reviewed_evidence(rom, entry, address, size, sites):
         raise ProofError(f"{entry['symbol']}'s reviewed entry lists no reload")
     return (f"reviewed reloads of {entry['symbol']} that the non-volatile build drops or merges: "
             f"{', '.join(shown)} (function bytes SHA-256 `{entry['sha256']}`)")
+
+
+def printed_pointer(text):
+    """(pointer, constant offset) of an address as references() prints it: `(plus:SI P (const_int C))` is P
+    at C, anything else is itself at 0"""
+    match = re.fullmatch(r"\(plus:SI (.+) \(const_int (-?[0-9]+)\)\)", text)
+    return (match[1], int(match[2])) if match else (text, 0)
+
+
+def immediate_load(rom, address):
+    """(width, base register, offset) of the immediate-offset Thumb load at a ROM address (LDR, LDRB or LDRH
+    `Rt, [Rn, #imm5 * width]`), else None; an odd address holds no instruction"""
+    if address % 2:
+        return None
+    half = struct.unpack_from("<H", rom, address - BASE)[0]
+    width = {0x6800: 4, 0x7800: 1, 0x8800: 2}.get(half & 0xF800)
+    return None if width is None else (width, (half >> 3) & 7, ((half >> 6) & 31) * width)
+
+
+def reviewed_access(entries, address, rom, size, function, resolved, sites, printed):
+    """(pointer, size, object premise, evidence premise) that a reviewed-access entry admits for one candidate,
+    None when no entry lists the function or the candidate has no unresolved access, or ProofError.
+
+    The entry is a reviewed decision for one function: ordinary data
+    no symbol names, reached through a pointer the proof cannot resolve, whose
+    volatile qualifier the ROM shows.  The review cites ROM loads and a
+    sibling that makes the same loads, and the proof checks them again:
+    - the entry's start and end are this function's span, whose ROM bytes
+      have the pinned SHA-256;
+    - each cited load is an access of the candidate at that ROM address that
+      loads, at its width, and that the non-volatile build drops, merges or
+      moves (rule 1's evidence);
+    - the cited loads all go through one pointer, a user variable that the
+      function sets exactly once; only the candidate's accesses through it
+      are admitted, at constant offsets inside the listed size (the caller
+      checks each);
+    - the sibling's span has its pinned SHA-256 and it makes the same loads:
+      one cited sibling load per cited load, in the same order, each an
+      immediate-offset Thumb load (LDR, LDRB or LDRH) of that load's width
+      at the offset that load reads from the pointer, all through one base
+      register.
+    """
+    listed = [entry for entry in entries if entry.get("kind") == REVIEWED_ACCESS_KIND and
+              address in [int(item, 16) for item in entry.get("functions", [])]]
+    unresolved = [k for k, (base, _, _, _) in enumerate(resolved) if base.kind == "unknown"]
+    if not listed or not unresolved:
+        return None
+    if len(listed) != 1:
+        raise ProofError(f"{address:08X} is listed by more than one reviewed access entry")
+    entry, = listed
+    start, end = int(entry["start"], 16), int(entry["end"], 16)
+    if start != address or end != address + size:
+        raise ProofError(f"the reviewed access evidence is pinned for {start:08X}..{end:08X}, "
+                         "not this function's span")
+    if sha256(rom[start - BASE:end - BASE]).hexdigest() != entry["sha256"]:
+        raise ProofError(f"the reviewed access evidence {start:08X}..{end:08X} changed")
+    pointers, shown, offsets = set(), [], []
+    for load, width in entry["loads"]:
+        load = int(load, 16)
+        found = [k for k in unresolved if sites[k][0] == load and not sites[k][1] and sites[k][2] == width and
+                 sites[k][3] in EVIDENCE]
+        if not found:
+            raise ProofError(f"the reviewed load at {load:08X} is not a load of this qualifier that the "
+                             "non-volatile build drops, merges or moves")
+        pointers.update(printed_pointer(printed[k])[0] for k in found)
+        at = {printed_pointer(printed[k])[1] for k in found}
+        if len(at) != 1:
+            raise ProofError(f"the reviewed load at {load:08X} reads more than one offset")
+        offsets.append((width, at.pop()))
+        shown.append(f"{load:08X}")
+    if not shown:
+        raise ProofError("the reviewed access entry cites no load")
+    if len(pointers) != 1:
+        raise ProofError("the reviewed loads go through more than one pointer")
+    pointer, = pointers
+    rank = re.fullmatch(r"V([0-9]+)", pointer)
+    if rank is None or len(function.defs.get(function.users[int(rank[1])], [])) != 1:
+        raise ProofError(f"the reviewed loads' pointer {pointer} is not one user variable the function sets once")
+    sibling = entry["sibling"]
+    low, high = int(sibling["start"], 16), int(sibling["end"], 16)
+    if sha256(rom[low - BASE:high - BASE]).hexdigest() != sibling["sha256"]:
+        raise ProofError(f"the reviewed sibling {low:08X}..{high:08X} changed")
+    if len(sibling["loads"]) != len(offsets):
+        raise ProofError(f"the reviewed sibling cites {len(sibling['loads'])} loads for {len(offsets)} cited loads")
+    seen, registers = [], set()
+    for (load, width), (cited_width, offset) in zip(sibling["loads"], offsets):
+        load = int(load, 16)
+        decoded = immediate_load(rom, load) if low <= load and load + 2 <= high else None
+        if decoded is None or decoded[0] != width or width != cited_width or decoded[2] != offset:
+            raise ProofError(f"the reviewed sibling holds no {width}-byte load at {load:08X} reading {offset:+#x} "
+                             "from its base")
+        registers.add(decoded[1])
+        seen.append(f"{load:08X}")
+    if len(registers) != 1:
+        raise ProofError("the reviewed sibling's loads go through more than one base register")
+    return (pointer, int(entry["size"]),
+            f"an object reached through {pointer} (a pointer the proof does not resolve), ordinary data admitted "
+            f"case by case for {address:08X} by a reviewed volatile_objects.json entry ({entry['ruling']}); "
+            f"unproved: {entry['unproved']}",
+            f"reviewed loads that the non-volatile build drops or merges: {', '.join(shown)}; the sibling "
+            f"{low:08X} loads at {', '.join(seen)} (function and sibling bytes SHA-256 `{entry['sha256']}`, "
+            f"`{sibling['sha256']}`)")
 
 
 # ------------------------------------------------------------------ plausible.py and the report

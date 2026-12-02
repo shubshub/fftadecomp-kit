@@ -796,9 +796,19 @@ class SourceTests(unittest.TestCase):
         self.assertTrue(entries)
         keys = {"symbol", "address", "kind", "start", "end", "sha256", "reason"}
         reviewed = {"size", "functions", "reloads", "ruling", "unproved"}
+        access = {"kind", "functions", "start", "end", "sha256", "size", "loads", "sibling", "ruling", "unproved",
+                  "reason"}
         for entry in entries:
             self.assertIn(entry["kind"], proof.DMA_KINDS + (proof.GETTER_KIND, proof.ALLOCATOR_KIND,
-                                                            proof.REVIEWED_KIND))
+                                                            proof.REVIEWED_KIND, proof.REVIEWED_ACCESS_KIND))
+            if entry["kind"] == proof.REVIEWED_ACCESS_KIND:
+                # no symbol names the object: the function, its loads and a sibling's
+                self.assertEqual(set(entry), access)
+                self.assertEqual(set(entry["sibling"]), {"start", "end", "sha256", "loads"})
+                # one function, the one the pinned span starts (start pins a single span)
+                self.assertEqual(entry["functions"], [entry["start"]])
+                self.assertEqual(len(entry["sibling"]["loads"]), len(entry["loads"]))
+                continue
             self.assertEqual(set(entry), keys | ({"size"} if entry["kind"] in proof.DMA_KINDS else
                                                  reviewed if entry["kind"] == proof.REVIEWED_KIND else set()))
 
