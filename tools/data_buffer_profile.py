@@ -354,7 +354,8 @@ def bios_controls(data, address, mapping, instructions, calls, words, untyped, p
 
 def prove(data, address, rom, mapping, objects, calls, data_relocations, function_relocations=None, *,
           index=None, switch_relocations=None, dma_fills=None, premises=None, store_bound_premises=False,
-          fresh_blocks=None, call_via_premises=None, readonly_initializer=None, frame_thunks=False, root=None):
+          fresh_blocks=None, call_via_premises=None, readonly_initializer=None, frame_thunks=False, root=None,
+          owner_switch_literals=False):
     """The composed proof for linked bytes; returns (instructions, buffer proof, schema, manifest).
 
     calls maps each BL site to its target, data_relocations each typed object word
@@ -363,8 +364,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     function index snapshot that the plain path's default-walk summaries read
     (copy_helper_summary_profile, switch_callee_profile) and the restoring menu frame requires.
     switch_relocations, the owner's own jump table from the same link, is walked by
-    owner_switch_buffer_profile on the plain path only; its table pointer is that
-    proof's word, not an untyped literal.
+    owner_switch_buffer_profile on the plain path, or on the function-literal path
+    with owner_switch_literals; its table pointer is that proof's word, not an
+    untyped literal.
     dma_fills, a fresh dma_fill_profile.Fills, goes to the plain path's walk; the
     function-literal path has no DMA fill rule, so a DMA source store there stays refused.
     premises, the decomp's reviewed stack-index premise file, serves the default stack-index
@@ -377,6 +379,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     words that address the bound `.rodata` initialiser; the manifest records it.
     frame_thunks, the owner switch frame thunks schema's opt-in (match.py's retried default link and
     that schema's replay), arms the owner switch's call-via provenance outside the division leaf retry.
+    owner_switch_literals, the opt-in of match.py's relinked function literals and of the replay of a report
+    that states them (owner_switch_literal_profile), walks the owner's own table on the function-literal
+    proof; function literals beside a table refuse without it, and it refuses without both.
     """
     import closure_slot_profile as closure
     import match
@@ -390,6 +395,10 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         from owner_switch_buffer_profile import OWNER_SWITCH_UNTYPED
         if OWNER_SWITCH_UNTYPED.enabled is not True or not switch_relocations or function_relocations:
             raise ValueError("data-buffer evidence requires typed named object relocations")
+    # Function literals beside the owner's own table only with their opt-in, and the opt-in only there
+    # (owner_switch_literal_profile); an owner without typed objects keeps the refusal above.
+    import owner_switch_literal_profile as owner_literals
+    owner_literals.check_prove(owner_switch_literals, switch_relocations, function_relocations)
     symbols = match.parse_data_symbols(objects)
     if any(name not in symbols for name, _ in data_relocations.values()):
         raise ValueError("data-buffer object relocation is not in the data symbol map")
@@ -456,9 +465,11 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
             raise ValueError("menu list has no switch table or DMA fill proof")
         frame = MenuListFrame(data, rom, mapping, index, objects, data_relocations, function_relocations)
     if switch_relocations:
-        # The owner's own jump table; only the plain proof takes it (owner_switch_buffer_profile).
+        # The owner's own jump table: the plain proof takes it, or the function-literal proof with its opt-in
+        # (owner_switch_buffer_profile, owner_switch_literal_profile).
         import owner_switch_buffer_profile as owner_switch
-        instructions = owner_switch.walk(proof, data, address, calls, switch_relocations, frame_thunks)
+        instructions = owner_switch.walk(proof, data, address, calls, switch_relocations, frame_thunks,
+                                         function_literals=owner_switch_literals)
     elif schema == FUNCTION_SCHEMA:
         walk = lambda candidate: match.verify_leaf_instructions(
             data, address, True, calls, buffer_proof=candidate, menu_list_frame=frame)
@@ -579,6 +590,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         manifest["record_loader"] = proof.finish()
     if readonly_initializer:
         manifest[readonly.MANIFEST_KEY] = readonly.manifest_record(readonly_initializer)
+    if owner_switch_literals:
+        # The report's replay relinks this owner with its literals beside the table only on this key.
+        manifest[owner_literals.MANIFEST_KEY] = owner_literals.NAME
     return instructions, proof, schema, manifest
 
 
@@ -588,10 +602,13 @@ def selected(report):
         f"* verification: `{schema}`" in (line.strip() for line in lines) for schema in SCHEMAS)
 
 
-def verify_source(root, address, data, rom, mapping, objects, source_digest, dma_fills=None, frame_thunks=False):
+def verify_source(root, address, data, rom, mapping, objects, source_digest, dma_fills=None, frame_thunks=False,
+                  owner_switch_literals=False):
     """Recompile and relink the captured source, then rerun the composed proof.
 
-    frame_thunks: the report states the owner switch frame thunks schema, so the link and proof opt in."""
+    frame_thunks: the report states the owner switch frame thunks schema, so the link and proof opt in.
+    owner_switch_literals: the report states function literals beside the owner's table
+    (owner_switch_literal_profile), so the link and proof opt in; without it such an owner refuses."""
     from match import (DEFAULT_CC, DEFAULT_CPP, DEFAULT_AS, DEFAULT_OBJCOPY, DEFAULT_LD, DEFAULT_FLAGS,
                        DEFAULT_WSL_PATH, Runner, compile_object, link_calls, _run_replay_process,
                        plausibility_result)
@@ -636,7 +653,8 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                                                   len(rom), rom, objects, functions, switches,
                                                   allow_switch_data=True, function_literal_thunks=True,
                                                   readonly_initializer=binding, owner_switch_thunks=frame_thunks,
-                                                  owner_switch_tables=True)
+                                                  owner_switch_tables=True,
+                                                  owner_switch_literals=owner_switch_literals)
             if got != data:
                 raise ValueError("data-buffer fresh complete bytes differ")
             import default_stack_index_profile as default_index
@@ -649,7 +667,7 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
                            store_bound_premises=store_bound.snapshot(root),
                            fresh_blocks=fresh_block.snapshot(root),
                            call_via_premises=call_via_premise.snapshot(root), readonly_initializer=binding or None,
-                           frame_thunks=frame_thunks, root=root)
+                           frame_thunks=frame_thunks, root=root, owner_switch_literals=owner_switch_literals)
             checker = Path(__file__).with_name("plausible.py")
             checked = _run_replay_process([sys.executable, str(checker), "--quiet", "--addr",
                                            f"0x{address:08X}", "--json"] +
@@ -794,9 +812,11 @@ def report_matches(report, root, address):
         dma_lines = dma_fill.report_fields(lines)
         fills = dma_fill.Fills(rom, dma_fill_premise.snapshot(root)) if dma_lines else None
         from callee_saved_watch import LINE_PREFIX, premise_lines
+        import owner_switch_literal_profile as owner_literals
         instructions, proof, proved_schema, proved = verify_source(
             root, address, data, rom, functions, objects, source_digest, fills,
-            frame_thunks=schema == OWNER_SWITCH_FRAME_THUNKS_SCHEMA)
+            frame_thunks=schema == OWNER_SWITCH_FRAME_THUNKS_SCHEMA,
+            owner_switch_literals=owner_literals.replays(schema, manifest))
         if fills is not None:
             dma_fill.check_report(fills, lines)
         framed = uses_stack_frame(instructions)

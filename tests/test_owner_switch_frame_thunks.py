@@ -399,13 +399,16 @@ class Native(unittest.TestCase):
         self.assertIn(f'compile failed:\n{LINK}; owner-switch frame thunks: ', output)
         self.assertIn('owner-switch data-buffer proof: ' + SCOPE, output)
 
-    def test_a_function_literal_owner_keeps_the_strict_refusal_unchanged(self):
+    def test_a_function_literal_owner_is_not_relinked_for_thunks(self):
         # The strict link records the literal before it refuses the switch's targets, and the relinked
-        # link would refuse it again, so main does not relink: the refusal reads as kit main's.
+        # link would refuse it again, so main does not relink it for thunks.  It is relinked for its literals
+        # instead (owner_switch_literal_profile), and the function-literal schema refuses an owner without
+        # an inspected buffer call: the strict refusal comes first.
         _, code, output, report = self.runs['literal']
         self.assertNotEqual(code, 0, output)
         self.assertIsNone(report)
-        self.assertIn(f'compile failed:\n{LINK}\n', output)
+        self.assertIn(f'compile failed:\n{LINK}; owner-switch function literals: data-buffer evidence requires an '
+                      'inspected buffer call\n', output)
         self.assertNotIn('owner-switch frame thunks', output)
 
     def test_a_relinked_owner_that_reaches_no_thunk_schema_keeps_the_link_refusal(self):

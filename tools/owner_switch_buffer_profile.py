@@ -26,7 +26,8 @@ uses for a callee (named_data_buffer_profile, reused for callees by
 switch_callee_profile):
 
 1. the proof is the default path's plain stack-argument `BufferCallProof`
-   (the instance with jump-table callee summaries), bound to one owner only
+   (the instance with jump-table callee summaries), or its function-literal
+   twin for a relinked owner (owner_switch_literal_profile), bound to one owner only
    (`owner switch requires the default plain stack-argument buffer proof`);
 2. `analyze.refine_function` finds exactly one word switch, with no interposed
    scalar words (`owner switch requires one guarded table without scalar words`),
@@ -272,16 +273,22 @@ def far_default(switch, address, branches):
 
 
 class OwnerSwitch:
-    """The one guarded jump table of the owner a plain buffer proof walks."""
+    """The guarded jump tables of the owner a plain or an opted-in function-literal buffer proof walks."""
 
-    def __init__(self, proof, data, address, calls, linked):
+    def __init__(self, proof, data, address, calls, linked, function_literals=False):
         import analyze
         import match
         import owner_graph_profile as graph
+        import owner_switch_literal_profile as owner_literals
         from stack_index_precondition_profile import StackIndexV2BufferProof
         plain = type(proof) is match.BufferCallProof and proof.switch_callees is not None
+        # The function-literal twin of the plain proof, for an owner the default link relinked with its
+        # function literals (owner_switch_literal_profile); every check below treats it as the plain proof's
+        # owner, except the plain-only rules (exit scratch, the frame schemas, call-via provenance).
+        literal_host = owner_literals.hosts(proof, function_literals) and proof.switch_callees is not None
+        walked = plain or literal_host
         indexed_leaf = type(proof) is StackIndexV2BufferProof and not calls
-        require((plain or indexed_leaf) and proof.stack_arguments is True and proof.owner_switch is None,
+        require((walked or indexed_leaf) and proof.stack_arguments is True and proof.owner_switch is None,
                 'owner switch requires the default plain stack-argument buffer proof or a bounded-index leaf')
         import interposed_pool_switch as pool
         data = bytes(data)
@@ -290,7 +297,7 @@ class OwnerSwitch:
             same_owner_long_branches=True, interposed_pool_switch=pool.POLICY.enabled)
         switches = refinement['word_switches']
         several = len(switches) > 1
-        require((len(switches) == 1 or TABLES.enabled and plain and 2 <= len(switches) <= MAX_TABLES) and
+        require((len(switches) == 1 or TABLES.enabled and walked and 2 <= len(switches) <= MAX_TABLES) and
                 all(not switch.get('interposed_words', 0) or pool.marked(switch) for switch in switches),
                 'owner switch requires one guarded table without scalar words')
         instructions, edges, branches, actual, words = graph.graph(data, address, refinement)
@@ -299,7 +306,7 @@ class OwnerSwitch:
         self.thunks = None
         self.returns = frozenset(int(site, 16) for site in refinement['returns'])
         self.returns_end = bool(self.returns) and not any(edges[site] for site in self.returns)
-        require(plain or not branches, 'owner switch excludes local BL control')
+        require(walked or not branches, 'owner switch excludes local BL control')
         # The walk takes the far default arm as a jump; match.verify_leaf_instructions re-derives it.
         # Several tables, or any BL the far default rule refuses, take every same-owner BL as a
         # far jump instead (far_jumps); the two are never mixed.
@@ -355,6 +362,9 @@ class OwnerSwitch:
             import far_jump_profile as far_jump
             self.record['far_jumps'] = dict(policy=far_jump.SCHEMA, edges=[
                 [site - address, destination - address] for site, destination in sorted(self.far_jumps.items())])
+        if literal_host:
+            # Only an owner on the function-literal proof carries this key (owner_switch_literal_profile).
+            self.record[owner_literals.HOST_KEY] = dict(policy=owner_literals.NAME, proof=owner_literals.HOST)
         self.cursor = None
         from menu_local_cursor import OWNER, END, MenuCursor
         if plain and address == OWNER and address + len(data) == END:
@@ -400,6 +410,7 @@ class OwnerSwitch:
             detail += '; ' + SHARED_FAR_DEFAULT_RULE.format(
                 name=arm['policy'], target=arm['target'], sites=', '.join(f'0x{site:08X}' for site in arm['sites']))
         detail += self.far_jumps_detail(record)
+        detail += self.host_detail(record)
         lines = [f'{LINE}: `{POLICY}` 0x{record["address"]:08X}: dispatch at 0x{record["transfer"]:08X}, '
                  f'bound {record["switch"]["bound"]}, {len(record["successors"])} successors, '
                  f'table {record["table_words_sha256"][:16]}; {POINTER_RULE}{detail}']
@@ -409,6 +420,16 @@ class OwnerSwitch:
         if 'exit_scratch' in record:
             lines.extend(self.exit_scratch_lines(record['exit_scratch']))
         return lines
+
+    @staticmethod
+    def host_detail(record):
+        """The owner switch line's statement of the function-literal host (owner_switch_literal_profile)."""
+        import owner_switch_literal_profile as owner_literals
+        if owner_literals.HOST_KEY not in record:
+            return ''
+        require(record[owner_literals.HOST_KEY] == dict(policy=owner_literals.NAME, proof=owner_literals.HOST),
+                'owner switch host record differs from the function-literal rule')
+        return '; ' + owner_literals.RULE
 
     @staticmethod
     def far_jumps_detail(record):
@@ -429,7 +450,7 @@ class OwnerSwitch:
             if 'pool_policy' in table['switch']:
                 text += ', ' + pool.RULE.format(words=table['switch']['interposed_words'])
             tables.append(text)
-        local = self.far_jumps_detail(record) or '; no local BL'
+        local = (self.far_jumps_detail(record) or '; no local BL') + self.host_detail(record)
         lines = [f'{LINE}: `{TABLES_NAME}` 0x{record["address"]:08X}: {len(tables)} tables ('
                  + '; '.join(tables) + f'); {TABLES_POINTER_RULE}{local}']
         if 'thunks' in record:
@@ -489,7 +510,8 @@ def exit_scratch_aliases(proof, data, address, site, aliases):
     return RootReturnScratchMixin.root_return_aliases(proof, data, address, site, aliases)
 
 
-def retries(manifest, args, calls, data_relocations, function_relocations, thumb, matches_rom):
+def retries(manifest, args, calls, data_relocations, function_relocations, thumb, matches_rom,
+            function_literals=False):
     """Whether match.py's default switch path retries a refused owner under the typed-data buffer proof.
 
     An owner with no typed object is retried too, under OWNER_SWITCH_UNTYPED; the proof then still types
@@ -498,22 +520,27 @@ def retries(manifest, args, calls, data_relocations, function_relocations, thumb
     Structural only: which refusal the buffer-free switch walk raises first depends on its
     walk order, and the data-buffer replay runs the proof whenever the link has a table.
     matches_rom: the linked bytes equal the ROM span; a mismatch keeps its own refusal alone.
+    function_literals: main relinked the owner with its function literals (owner_switch_literal_profile), so
+    the literals go with it to the function-literal proof; no other owner with a literal is retried.
     """
+    import owner_switch_literal_profile as owner_literals
     return matches_rom is True and thumb is True and bool(calls) and \
         (bool(data_relocations) or OWNER_SWITCH_UNTYPED.enabled is True) and \
-        not function_relocations and args.switch_data_profile is None and isinstance(manifest, dict) and \
+        (not function_relocations or function_literals is True and owner_literals.POLICY.enabled is True) and \
+        args.switch_data_profile is None and isinstance(manifest, dict) and \
         set(manifest) <= PLAIN_FIELDS and 'preload' not in manifest['switch']
 
 
-def walk(proof, data, address, calls, linked, frame_thunks=False):
+def walk(proof, data, address, calls, linked, frame_thunks=False, function_literals=False):
     """Bind the owner's switch to proof and run the unchanged plain walk over it.
 
     calls and linked are the linked object's direct calls and switch relocations.  frame_thunks, the
     owner switch frame schema's opt-in (data_buffer_profile), arms the call-via provenance proof outside
-    the division leaf retry (owner_switch_thunk_profile.arm).
+    the division leaf retry (owner_switch_thunk_profile.arm).  function_literals, an owner main relinked with
+    its function literals, lets the function-literal proof host the owner (owner_switch_literal_profile).
     """
     import match
-    owner = OwnerSwitch(proof, data, address, calls, linked)
+    owner = OwnerSwitch(proof, data, address, calls, linked, function_literals)
     proof.owner_switch = owner
     exit_scratch = False
     if proof.index_policy is not None:

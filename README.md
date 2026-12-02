@@ -3105,6 +3105,88 @@ both lines. It refuses a report that drops the thunks line, moves a site or
 claims the thunk-free schema, and a thunk-free report that claims this one. `owner_switch_thunk_profile.OUTSIDE_RETRY.enabled = False` restores
 the retry-only rule and every refusal above.
 
+#### Function literals beside the owner switch
+
+An owner with its own guarded jump table and function literals never reached
+a proof. The default link refused it at the switch clause's literal term:
+
+```
+switch evidence excludes object, callback and runtime-thunk bindings
+```
+
+That term protects the closed switch walk (`verify_switches`), which has no
+record of a function literal. The two proofs that do cover such an owner
+already exist on the default path, but each runs alone:
+
+* the owner switch (`owner_switch_buffer_profile`) authenticates the table from
+  the ROM and walks every case, on the plain `BufferCallProof` only;
+* the function-literal path binds every literal word to a canonical Thumb entry
+  outside the owner and the runtimes, and walks the owner with
+  `FunctionBufferCallProof`. That proof is the plain walk with the function
+  path's call rules.
+
+`owner_switch_literal_profile` composes them. The default link stays strict.
+`match.py` links again with `owner_switch_literals` only when all of these
+hold:
+
+* the strict link refused with exactly the text above;
+* the route is the default route: no selector, profile or library unit;
+* the link recorded the owner's own table words and at least one function
+  literal;
+* the object names no `_call_via_rN` thunk, and no switch-thunk selector
+  applies.
+
+The relinked clause drops the literal term and nothing else. Thunks beside the
+table still refuse, and the overlap check still refuses a literal on a table
+word.
+
+The relinked owner then takes one proof only. It skips the closed switch walk
+and runs the typed-data proof under the function-literal schema
+(`elf-symbol-thumb-function-data-buffer-calls-v1`, typed objects required),
+whose `FunctionBufferCallProof` hosts the owner switch with every one of its
+checks unchanged.
+
+These rules stay on the plain proof, so an owner that needs one of them
+refuses:
+
+* the owner switch frame schemas, so an owner without an inspected buffer
+  call refuses;
+* the R2/R3 exit-scratch projection;
+* the call-via provenance proof, so a thunk call the walk meets refuses at the
+  root switch check.
+
+Inside the division leaf retry the summaries are hosted as on every
+function-literal owner.
+
+The owner switch record states its host, and the line says so:
+
+```
+* buffer owner switch: `guarded-switch-owner-v1` 0x08070604: dispatch at 0x0807073A, ...; host: the function-literal proof (owner-switch-function-literals-v1): canonical function literal words bound by the function-literal path, none in the table, its pointer or the owner's span
+```
+
+The data-buffer manifest carries `"owner_switch_literals":
+"owner-switch-function-literals-v1"`, and both are bound into the
+fingerprints. The replay relinks with the opt-in only for a function-literal
+report whose manifest has that key. A report without the key relinks
+strictly, and so does any replay that does not know the key, an older kit
+included. The strict link then refuses the owner again, so such a report fails
+closed. A report that states the key without the owner's table refuses at the
+proof.
+
+The rule adds no premise: the owner switch line keeps its statement that case
+uses of the table registers are unchecked. A refused relinked attempt reports
+the strict refusal first:
+
+```
+switch evidence excludes object, callback and runtime-thunk bindings; owner-switch function literals: ...
+```
+
+An attempt whose linked bytes differ from the ROM says so there, and one that
+meets the strict refusal again reports it once.
+
+`owner_switch_literal_profile.POLICY.enabled = False` restores the strict
+refusal, and such a report then fails replay.
+
 ### Compiler `__modsi3` as a leaf call in the default buffer walk
 
 The default path's call binding refuses a compiler signed remainder next to a
