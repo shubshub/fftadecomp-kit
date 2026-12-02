@@ -671,6 +671,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "73dba2d7fb9ea68566cbb6c83737162a6d528a0e2d3a5c26cdfc93fe36e2e3d3",
+        "acknowledged_cursor": 7343871939,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "73dba2d7fb9ea68566cbb6c83737162a6d528a0e2d3a5c26cdfc93fe36e2e3d3",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0801D2B8\",\"who\":\"w13-scout\",\"note\":\"set 13 rider: header-form source, MATCH + plausible measured at R-ID tip; recheck at set 12 tip\"}",
+          "created_at": "2026-12-02T11:24:14Z",
+          "id": 7343871939,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-02T11:24:14Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "ae4e02363c79a1ab777b9cd27f48a1cdf685d65e4104c0346966fd7b81e73029",
+        "result": {
+          "address": "0x0801D2B8",
+          "claim_id": 7343871939,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 7343871939,
+          "status": "accepted",
+          "who": "w13-scout"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
