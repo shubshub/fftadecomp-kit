@@ -794,7 +794,35 @@
           "who": "m-65E8"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "1d124f8487ce918929edf73e100cf102c1d84624f0c14f3720d8dcd1b2611c48",
+        "acknowledged_cursor": 7344942522,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "1d124f8487ce918929edf73e100cf102c1d84624f0c14f3720d8dcd1b2611c48",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x081465E8\",\"who\":\"m-65E8\",\"claim_id\":7344618063,\"reason\":\"identical but refused: byte-identical C (Parked/081465E8, staged), kit refuses 'inconsistent stack aliases at control-flow join' (dead R12 = sp copy on one path); index row instruction count 318 should be 299\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-02T12:10:19Z",
+          "id": 7344942522,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-02T12:10:19Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "886b7fcc82ef5833775b99e529f8e50e6508de15f6ca6429ac0d694578dde090",
+        "result": {
+          "address": "0x081465E8",
+          "claim_id": 7344618063,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 7344942522,
+          "status": "accepted",
+          "who": "m-65E8"
+        }
+      }
     }
   ],
   "issue": 66,
