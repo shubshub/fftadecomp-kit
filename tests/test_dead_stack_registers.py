@@ -443,7 +443,8 @@ class DeadRegisterEvidenceTests(unittest.TestCase):
         self.assertEqual(found, {
             ('match.py', 'verify_function_buffers', 'True'), ('match.py', 'main', 'True'),
             ('data_buffer_profile.py', 'prove', 'True'),
-            ('match_evidence.py', 'buffer_report_matches', 'stack_arguments is True')})
+            ('match_evidence.py', 'buffer_report_matches', 'stack_arguments is True'),
+            ('function_thunk_profile.py', 'verify_source', 'buffer_stack_arguments is True')})
 
 if __name__ == '__main__':
     unittest.main()

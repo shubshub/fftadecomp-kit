@@ -2016,15 +2016,17 @@ reserved words, with assembled bodies and two forwarders compiled by agbcc, and
 
 The default stack-argument buffer proofs (the frame-buffer version-2 retry, the
 function-buffer proof, both typed-data buffer proofs and their report checks,
-which pass `dead_registers=True`) inspect every callee that receives a stack
-address in a register. When that inspection refuses, the callee was inspected
-only for stack addresses in R0-R3 (none in R12 or LR, no pointer-bearing frame
-word, no word provenance), and every path from the callee's entry writes each
-of those registers before reading it, the call is a call that receives no
-stack address: the callee is not inspected, as such a call never is, and every
-record of the refused inspection is discarded. `081102F4` and `081112A0` reach
-`080035D0` and `080035A8` with a stale out-parameter address in R1, which each
-callee overwrites at its sixth instruction.
+including the source replay of a frame-buffer version-2 report in
+`function_thunk_profile.verify_source`, which pass `dead_registers=True`)
+inspect every callee that receives a stack address in a register. When that
+inspection refuses, the callee was inspected only for stack addresses in R0-R3
+(none in R12 or LR, no pointer-bearing frame word, no word provenance), and
+every path from the callee's entry writes each of those registers before
+reading it, the call is a call that receives no stack address: the callee is
+not inspected, as such a call never is, and every record of the refused
+inspection is discarded. `081102F4` and `081112A0` reach `080035D0` and
+`080035A8` with a stale out-parameter address in R1, which each callee
+overwrites at its sixth instruction.
 
 The entry proof is `dead_register.prove`, the walk the incoming-scratch
 overwrite selector, the R6 callback scratch-prefix kill and the dead-argument
