@@ -500,7 +500,9 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                     if buffer_stack_arguments is not None or any(reserved(target) for target in calls.values()):
                         # The default route's plain stack-argument walk takes exact call-via targets
                         # (call_via_target_profile), as match.py issues it: never for a library unit.
-                        # The reviewed fresh-block entries go with them (fresh_block_profile).
+                        # The reviewed fresh-block entries go with them (fresh_block_profile).  Every
+                        # stack-argument walk takes the dead-register call rule (dead_register), as
+                        # match.py issues it and buffer_report_matches replays it.
                         import fresh_block_profile as fresh_block
                         import default_stack_index_profile as default_index
                         import call_via_premise_profile as call_via_premise
@@ -509,7 +511,7 @@ def verify_source(root, address, data, rom, mapping, index, objects, source_dige
                             rom, mapping, stack_arguments=buffer_stack_arguments, loop_replay=True,
                             bios_wrappers=True, copy_helper_index=index if buffer_stack_arguments else None,
                             switch_callee_index=index if buffer_stack_arguments else None,
-                            call_via_targets=default_route,
+                            dead_registers=buffer_stack_arguments is True, call_via_targets=default_route,
                             forward_slots=buffer_stack_arguments is True,
                             fresh_blocks=fresh_block.snapshot(root) if default_route else None,
                             stack_index_premises=default_index.snapshot(root) if buffer_stack_arguments is True
