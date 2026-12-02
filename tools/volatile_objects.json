@@ -1,5 +1,5 @@
 {
-  "_policy": "Objects that hardware reads or writes on its own, so that a volatile qualifier on them is evidence, not steering, wherever tools/volatile_rom_proof.py shows the qualifier's effect on their accesses. A dma-source or dma-target entry names a RAM object (a data symbol, its mapped address and its size) and ROM code that programs a DMA channel with it: the code's bytes are pinned by SHA-256 and the transfer is read off the instructions at every run. A scanline-payload-getter entry names a function whose pinned code returns a scanline task's payload, read off its instructions and its two callees' at every run, with the scanline pipeline that hands the payload to the HBlank DMA bank. A scanline-callback-allocator entry names the function that makes its r0 a new scanline task's callback, pinned by SHA-256, with the same pipeline, whose manager calls that callback with the task's payload and the bank it submits for HBlank DMA. A reviewed-ram entry is different: it names an ordinary RAM object that no hardware is shown to touch, admitted case by case under a user ruling for the functions it lists only, with the review's ROM evidence. The proof re-reads that evidence at every run: the function's bytes, pinned by SHA-256, and each listed reload, which must be a load of the object that the non-volatile build drops, merges or moves, after an earlier access of it. What the review could not prove is printed in each report as its premise. The default stays hardware-only. Listing an object admits nothing by itself. ONLY the repository maintainer may add an entry; agents park the function and cite the evidence instead.",
+  "_policy": "Objects that hardware reads or writes on its own, so that a volatile qualifier on them is evidence, not steering, wherever tools/volatile_rom_proof.py shows the qualifier's effect on their accesses. A dma-source or dma-target entry names a RAM object (a data symbol, its mapped address and its size) and ROM code that programs a DMA channel with it: the code's bytes are pinned by SHA-256 and the transfer is read off the instructions at every run. A scanline-payload-getter entry names a function whose pinned code returns a scanline task's payload, read off its instructions and its two callees' at every run, with the scanline pipeline that hands the payload to the HBlank DMA bank. A scanline-callback-allocator entry names the function that makes its r0 a new scanline task's callback, pinned by SHA-256, with the same pipeline, whose manager calls that callback with the task's payload and the bank it submits for HBlank DMA. A reviewed-ram entry is different: it names an ordinary RAM object that no hardware is shown to touch, admitted case by case under a user ruling for the functions it lists only, with the review's ROM evidence. The proof re-reads that evidence at every run: the function's bytes, pinned by SHA-256, and each listed reload, which must be a load of the object that the non-volatile build drops, merges or moves, after an earlier access of it. What the review could not prove is printed in each report as its premise. A reviewed-access entry records the same kind of decision for one function whose object no symbol names: ordinary data reached through a pointer the proof cannot resolve. It pins the function's bytes and a sibling's that makes the same loads (one immediate-offset load per cited load, of the same width and offset, through one base register), cites the ROM loads only the qualifier explains, each of which the proof checks again as a load of the qualifier that the non-volatile build drops, merges or moves, and admits only the qualifier's accesses through the one pointer the cited loads use, inside the listed size. The default stays hardware-only. Listing an object admits nothing by itself. ONLY the repository maintainer may add an entry; agents park the function and cite the evidence instead.",
   "version": 1,
   "entries": [
     {
@@ -67,6 +67,44 @@
       "ruling": "user ruling of 2026-11-26, case by case as for 0x0800E110; the default stays hardware-only",
       "unproved": "no interrupt-handler or DMA writer of data_030034D2 was found, and none is assumed away: the ROM only shows that the original source read it as volatile",
       "reason": "the scene request word. 0x08003660 (552 bytes) re-reads it with no store or call between, which only a volatile declaration explains: ldrh at 0x080037A6 after 0x0800379E (the 0xFFFF test, then the 0xFFFE test), at 0x08003820 after 0x080037E4 (the 0xFFFE test, then the 0x8000 test) and at 0x0800382C after 0x08003820 (the 0x8000 test, then `&= 0x7FFF`); the non-volatile build drops or merges all three, keeps the value in r1 and is 548 bytes. It also reloads it at 0x08003868 after its own store at 0x08003832 (`data_030034B8->scene = data_030034D2` after `&= 0x7FFF`), but that is a join the other path reaches after the call at 0x08003860, so the plain build keeps that load as well and it is not listed as evidence. Its setters are merged as plain stores (080038C8, 080038E8, 08003900, 08003918, 08003934, 080039E8), and 08003660 is the only function that reads it"
+    },
+    {
+      "kind": "reviewed-access",
+      "functions": [
+        "0x0800E110"
+      ],
+      "start": "0x0800E110",
+      "end": "0x0800E1A0",
+      "sha256": "b26cfdba7222495acbcf9d9bc850e70558095f619ef20b07ccdb7e0aed114a0c",
+      "size": 4,
+      "loads": [
+        [
+          "0x0800E134",
+          1
+        ],
+        [
+          "0x0800E136",
+          1
+        ]
+      ],
+      "sibling": {
+        "start": "0x0800E1A0",
+        "end": "0x0800E268",
+        "sha256": "a55e289abd2cdd1f45a49d074974736d7b92ea529b168430c786e31336bd9664",
+        "loads": [
+          [
+            "0x0800E1C2",
+            1
+          ],
+          [
+            "0x0800E1C4",
+            1
+          ]
+        ]
+      },
+      "ruling": "reviewed decision of 2026-11-19, which names 0x0800E110: a volatile read of this object is accepted because the ROM keeps two loads whose values are never used and the sibling function 0x0800E1A0 makes the same loads; for this function only, as the 2026-11-26 entry for 0x08003660 is for its own, and the default stays hardware-only",
+      "unproved": "the frame header is ordinary data reached through the state block's data pointer; no hardware or other writer is shown, and none is assumed away: the ROM only shows that the original source read frame_count as volatile",
+      "reason": "the polygon frame drawer's frame header {u16 width; s16 frame_count;}. 0x0800E110 (144 bytes) loads frame_count's two bytes into r0 at 0x0800E134 and 0x0800E136 (ldrb r0, [r1, #2]; ldrb r0, [r1, #3]), and each load's r0 is overwritten before any read (0x0800E136, then 0x0800E13A); agbcc deletes an unused load unless it is volatile, and the non-volatile build is 140 bytes without them. The matched sibling 0x0800E1A0 makes the same two loads at 0x0800E1C2 and 0x0800E1C4 (ldrb r2, [r1, #2]; ldrb r0, [r1, #3]) and uses them as frame_count"
     }
   ]
 }

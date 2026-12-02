@@ -7383,7 +7383,7 @@ Each entry pins ROM code by SHA-256 that stores the object to a DMA channel's
 source or destination register and enables the channel, and that transfer is
 read off the instructions at every run.
 
-A `reviewed-ram` entry is the one exception to hardware-only. It is a per-object
+A `reviewed-ram` entry is one of two exceptions to hardware-only. It is a per-object
 entry under the user's case-by-case ruling (as for `0800E110`), and the
 default stays hardware-only. It names an ordinary RAM object, the functions it
 is admitted in, and the review's ROM evidence. The object is admitted only in
@@ -7400,6 +7400,29 @@ prove, as the report's premise. The one entry is `data_030034D2`, the scene
 request word, for `08003660`: it is reloaded at `080037A6`, `08003820` and
 `0800382C` with no store or call in between, its setters are merged as plain
 stores, and no interrupt-handler writer of it was found.
+
+A `reviewed-access` entry is the other exception, a decision of the same kind
+for one function whose object no symbol names: ordinary data the function reaches
+through a pointer the proof cannot resolve (a header read through a pointer it
+loads from a state block). The entry names the function, the object's size, the
+loads the review cites and a sibling function that makes the same loads. At
+every run the proof re-reads the evidence:
+- the function's span and the sibling's, whose bytes have the pinned SHA-256s;
+- each cited load, which must be a load of the token at its width that the
+  non-volatile build drops, merges or moves;
+- the sibling's loads, which must be the same loads: one immediate-offset Thumb
+  load per cited load, of its width and at the offset that load reads, all through
+  one base register.
+
+The cited loads must all go through one pointer, a user variable the function
+sets exactly once. Only the token's accesses through that variable, at constant
+offsets inside the listed size, are admitted; any other unresolved access of the
+token, or a token that does not make the cited loads, still refuses. The record
+prints the decision, the cited loads, the sibling's and what the review could not
+prove. The one entry is `0800E110`, the polygon frame drawer. It loads its frame
+header's `frame_count` at `0800E134` and `0800E136`, and each load's register is
+overwritten before any read (at `0800E136`, then `0800E13A`). Its sibling `0800E1A0`
+makes the same loads at `0800E1C2` and `0800E1C4` and uses them.
 
 A call result counts only from a
 scanline payload getter listed there (`func_080D9B08`, the blend display's, and

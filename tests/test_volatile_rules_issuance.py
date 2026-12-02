@@ -13,6 +13,7 @@ and the report must say MATCH and carry the rule's record:
   through match_evidence.report_matches (status.py --verify's owner pre-check);
 - R2: `bldcnt_lo |= 0xff`;
 - Z: a reviewed ordinary-RAM object (a tools copy with a test entry);
+- ZA: a reviewed object behind an unresolved pointer (a tools copy with a test entry), issued and replayed;
 - B: a branch-proven constant store (0809E8F8's case 4), issued, replayed and tampered;
 - L: a call table bound to a local called only by index (08140310), issued, replayed and tampered.
 """
@@ -363,6 +364,66 @@ class IssuanceTests(unittest.TestCase):
                       "volatile_objects.json entry (a test ruling); unproved: no other writer", report)
         self.assertIn(f"reviewed reloads of data_03000100 that the non-volatile build drops or merges: "
                       f"{loads[1]:08X} after {loads[0]:08X}", report)
+        # and the shipped tools, which list no such entry, refuse it
+        result = subprocess.run([sys.executable, str(ROOT / "tools/match.py"), "--root", str(root), "--no-write",
+                                 "0x08000200"], capture_output=True, text=True, timeout=900,
+                                env=dict(os.environ, FFTA_ROM=str(root / "baserom.bin"), PYTHONDONTWRITEBYTECODE="1"))
+        self.assertNotIn("MATCH - byte identical", result.stdout)
+
+    def test_za_reviewed_access(self):
+        # a tools copy whose volatile_objects.json holds a reviewed-access entry for this fixture's function:
+        # a header read through a pointer from a state block, whose count is loaded and never used
+        import hashlib
+        import volatile_rom_proof as proof
+        source = ("typedef short s16;\n"
+                  "typedef volatile struct __attribute__((packed)) { u16 width; s16 count; } Header;\n"
+                  "typedef struct { u32 unknown_00; const u8 *data; } State;\n"
+                  "extern State *func_08000400(void *object);\n"
+                  "extern void func_08000500(const u8 *points, u32 width);\n"
+                  "void func_08000200(void *object)\n{\n    State *state = func_08000400(object);\n"
+                  "    const u8 *data;\n    s16 count;\n    u32 width;\n\n    data = state->data;\n"
+                  "    count = ((const Header *)data)->count;\n    width = ((const Header *)data)->width;\n"
+                  "    func_08000500(data + 4, width);\n}\n")
+        # the sibling reads the same two bytes
+        root = tree(self.base / "za", source, callees=(("func_08000400", "bx lr"),
+                                                       ("func_08000500", "ldrb r2, [r1, #2]\nldrb r0, [r1, #3]\n"
+                                                                         "bx lr")))
+        rows = [[int(word, 16) for word in line.split()[:2]]
+                for line in (root / "symbols/functions.txt").read_text().splitlines()]
+        (start, end), = [row for row in rows if row[0] == 0x08000200]
+        (low, high), = [row for row in rows if row[0] == 0x08000500]
+        rom = (root / "baserom.bin").read_bytes()
+        decoder, loads, at = proof.thumb_decoder(), {}, start
+        while at < end:
+            decoded = list(decoder.disasm(rom[at - 0x08000000:at - 0x08000000 + 4], at, count=1))
+            if decoded and decoded[0].mnemonic == "ldrb":
+                loads.setdefault(decoded[0].operands[1].mem.disp, []).append(at)
+            at += decoded[0].size if decoded else 2
+        self.assertEqual(sorted(loads), [0, 1, 2, 3], loads)
+        kit = self.base / "za-kit"
+        shutil.copytree(ROOT / "tools", kit / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ROOT.glob("*.json"):
+            shutil.copy(name, kit / name.name)
+        objects = json.loads((kit / "tools/volatile_objects.json").read_text())
+        objects["entries"].append({
+            "kind": "reviewed-access", "functions": ["0x08000200"], "start": f"0x{start:08X}", "end": f"0x{end:08X}",
+            "sha256": hashlib.sha256(rom[start - 0x08000000:end - 0x08000000]).hexdigest(), "size": 4,
+            "loads": [[f"0x{loads[2][0]:08X}", 1], [f"0x{loads[3][0]:08X}", 1]],
+            "sibling": {"start": f"0x{low:08X}", "end": f"0x{high:08X}",
+                        "sha256": hashlib.sha256(rom[low - 0x08000000:high - 0x08000000]).hexdigest(),
+                        "loads": [[f"0x{low:08X}", 1], [f"0x{low + 2:08X}", 1]]},
+            "ruling": "a test ruling", "unproved": "no other writer", "reason": "a test entry"})
+        (kit / "tools/volatile_objects.json").write_text(json.dumps(objects, indent=2) + "\n")
+        report = issued(self, root, tools=kit / "tools")
+        self.assertIn("ordinary data admitted case by case for 08000200 by a reviewed volatile_objects.json entry "
+                      "(a test ruling); unproved: no other writer", report)
+        self.assertIn(f"reviewed loads that the non-volatile build drops or merges: {loads[2][0]:08X}, "
+                      f"{loads[3][0]:08X}; the sibling 08000500 loads at 08000500, 08000502", report)
+        # the saved report replays with the entry, and not once the sibling's bytes are pinned differently
+        self.assertTrue(replayed(self, root, tools=kit / "tools"))
+        objects["entries"][-1]["sibling"]["sha256"] = "0" * 64
+        (kit / "tools/volatile_objects.json").write_text(json.dumps(objects, indent=2) + "\n")
+        self.assertFalse(replayed(self, root, tools=kit / "tools"))
         # and the shipped tools, which list no such entry, refuse it
         result = subprocess.run([sys.executable, str(ROOT / "tools/match.py"), "--root", str(root), "--no-write",
                                  "0x08000200"], capture_output=True, text=True, timeout=900,
