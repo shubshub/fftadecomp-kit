@@ -96,6 +96,7 @@ SUCCESSOR_SITES = {
     "libgcc_divdi3_bounds.py:instruction": RUNTIME,
     "runtime_summary_profile.py:scratch_inputs": RUNTIME,
     "software_float_profile.py:prove_runtime": RUNTIME,
+    "volatile_table_calls.py:image_interface": RUNTIME,  # a SHA-256-pinned boot image routine; any BL refuses
     # SELECTOR
     "action_coordinate_query.py:visit": SELECTOR,
     "affine_sequence_task.py:constructor": SELECTOR,

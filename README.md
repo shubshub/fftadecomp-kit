@@ -8092,15 +8092,51 @@ and each reached only where the run would refuse or give up a cut:
   indexed Thumb function and an SWI GBATEK lists) leaves in r0-r3, its result
   included, is named by the call's byte offset in each compile. Two compiles
   that differ in size before the call then disagree there. The rule runs only
-  inside `bios-call-inputs-v1`'s retry, the check's last pass: where the run
-  refuses there after meeting such a wrapper, it is repeated with the
-  wrapper's one return site read from its bytes, the `bx lr` after the SWI.
+  inside `bios-call-inputs-v1`'s retry, the check's second invocation (and
+  its repeat for ROM-table calls, below): where the run refuses there after
+  meeting such a wrapper, it is repeated with the wrapper's one return site
+  read from its bytes, the `bx lr` after the SWI.
   GBATEK (BIOS Functions; THUMB.17) has the BIOS return to the instruction
   after the SWI and keep R2 and R4-R14, the caller's lr among them,
   unchanged; that the values it leaves in R0, R1 and R3 do not depend on the
   caller's return address is the premise each report using the rule prints.
   A unit admitted without it keeps its record, and a repeated run that
   refuses keeps the first refusal.
+* **ROM-table calls** (`rom_table_calls`, `rom-table-call-v1`). A call
+  through a typed function-pointer table (`bl _call_via_rN` with rN loaded
+  from `S[k]`) keeps an opaque callee, so what it may leave in r0-r3 is named
+  by the call's byte offset, and a register the callee never touches can
+  differ between compiles at the next call that compares it (0x0813C0EC's
+  second `g_callbacks_0836D4B8[0]` call). Where `config/data_symbols.json`
+  maps S into the cartridge ROM, the aligned word at S + 4k outside every
+  indexed function fixes the callee: an odd word naming exactly one indexed
+  Thumb function (not a thunk or a pinned runtime, no mirror), called as
+  `bl func_X` with its ROM interface and return form, or the boot IWRAM
+  image's clear routine entry as its function table names it, inside the
+  derived image, with its pinned bytes: the one image routine whose return
+  the induction's callee premise covers (the copy, pinned as well, and the
+  fill stay opaque). The routine's interface is read from its pinned bytes:
+  every instruction decodes, the entry is `push {..., lr}` saving only r4-r7, the
+  one return is `pop {r0}; bx r0`, entered only at its first instruction,
+  nothing branches back to the entry, every other instruction is an ALU
+  operation, a compare, a load, a store or a branch inside the routine, and
+  none touches sp, lr, pc or r8-r12, register lists and implicit operands
+  included. Anything else keeps the call opaque, and a prototype naming a
+  register the callee does not read refuses. The rule is a retry around the
+  check's two invocations, in this order: the plain comparison, then
+  `bios-call-inputs-v1`'s retry with the BIOS wrapper rule inside it, both
+  with every table call opaque; only where both refuse after a run met a
+  call whose callee the ROM fixes, both run once more, in the same order,
+  with those calls resolved. The escaped-local retry and
+  `identical-compile-v1` come after it, as they come after
+  `bios-call-inputs-v1`'s retry. A unit either invocation admits keeps its
+  record; the record of the pass that admits names this rule, and
+  `bios-call-inputs-v1` and the wrapper rule where that pass used them; a
+  repeated run that refuses keeps the first refusal. The resolved callee is
+  treated as a direct call; for the clear routine the report states the
+  image premise `iwram-boot-image-unmodified-v1` and the induction's callee
+  premise naming the routine and its call sites. Its memory effect stays
+  opaque, as for every callee.
 * **Absorbed decisions** (`absorbed_decisions`). In the run with join cuts, a
   decision made inside the region of a join the path opened stops counting
   toward the per-path decision bound: every other arrival of its group ends
@@ -8132,7 +8168,9 @@ the frame escaped at instructions [...]` where the two rules were used, and
 `pinned members' own content stored back behind a barrier at offsets
 [0xNN, ...]` where own-member stores were passed, and `BIOS wrappers
 returning through lr: func_X (SWI 0xNN Name) (bios-wrapper-return-v1,
-premise: ...)` where the wrapper rule was. A function it cannot prove keeps the bound's message, followed by
+premise: ...)` where the wrapper rule was, and `ROM-table calls: S[k] at
+instructions [N, ...] -> 0xADDRESS (...) (rom-table-call-v1; ...)` where
+table calls were resolved. A function it cannot prove keeps the bound's message, followed by
 `; relational loop induction (kit#137): ` and the reason. The rule is on the
 default path because it only turns that refusal into an admission and prints
 its premise in each report that uses it; no saved report reaches a bound, so
@@ -8356,6 +8394,17 @@ helper given a frame address (a CpuSet wrapper, an LZ77 decoder) is exactly
 where premise 1 can fail. If the second run refuses, the report keeps the
 first run's refusal. `escaped_local_extents.POLICY.enabled = False` turns the
 rule off. Inlined subroutines in the DWARF are not modelled and refuse.
+
+The volatile check on the default path (not under the CpuSet interface
+selectors) runs in this order, each step only where every step before it
+refused: (1) the plain comparison, where a bound refusal is answered by the
+relational loop induction; (2) where a run of (1) met an exact BIOS wrapper,
+`bios-call-inputs-v1`'s retry, with the BIOS wrapper rule inside it and the
+induction as in (1); (3) where the induction's runs in (1) or (2) met a call
+through a ROM function table whose callee the ROM fixes, (1) and (2) once more
+with those calls resolved (`rom-table-call-v1`); (4) the escaped-local retry,
+which runs (1) to (3) again with each compile's frame layout; (5)
+`identical-compile-v1`.
 
 A passing semantic check still requires plausible source and complete ELF bytes
 identical to the ROM before a function earns match credit.

@@ -334,17 +334,22 @@ def derive(rom, entries):
     return Image(destination, source, length, evidence)
 
 
+def derived(rom, entries):
+    """The image `derive` proves for a ROM and function index (memoised per ROM and mapping), or None
+    when it is not proved."""
+    key = (hashlib.sha256(bytes(rom)).digest(), hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).digest())
+    if key not in _CACHE:
+        try:
+            _CACHE[key] = derive(rom, entries)
+        except ValueError:
+            _CACHE[key] = None
+    return _CACHE[key]
+
+
 def image(proof):
     """The proof's derived image (memoised per ROM and mapping), or None when it is not proved."""
     if not hasattr(proof, 'iwram_image'):
-        key = (hashlib.sha256(bytes(proof.rom)).digest(),
-               hashlib.sha256(json.dumps(proof.entries, sort_keys=True).encode()).digest())
-        if key not in _CACHE:
-            try:
-                _CACHE[key] = derive(proof.rom, proof.entries)
-            except ValueError:
-                _CACHE[key] = None
-        proof.iwram_image = _CACHE[key]
+        proof.iwram_image = derived(proof.rom, proof.entries)
     return proof.iwram_image
 
 

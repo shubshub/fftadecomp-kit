@@ -3,8 +3,8 @@
 The ROM control flow behind a callee's return form does not close over an SWI, so what an exact
 wrapper leaves in r0-r3, its result included, is named by the call's byte offset in each compile.
 A compile one instruction longer before the call (the qualifier's read-modify-write load here) then
-disagrees with the stripped one.  Only inside bios-call-inputs-v1's retry, the check's last pass, and
-only where the induction refuses there after meeting such a wrapper, is it run again with the
+disagrees with the stripped one.  Only inside bios-call-inputs-v1's retry, the check's second
+invocation, and only where the induction refuses there after meeting such a wrapper, is it run again with the
 wrapper's return site read from its bytes; a unit either pass admits without it keeps its record, a
 run that refuses again keeps the first refusal, and the record names each wrapper with its premise.
 08113918's Div calls are the case in the ROM.

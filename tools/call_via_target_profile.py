@@ -201,22 +201,46 @@ def entry(proof, value):
     return address
 
 
+def rom_word_at(rom, entries, address):
+    """The ROM word at ``address`` when ``address`` is word-aligned cartridge ROM outside every indexed
+    span of ``entries`` (the function index), else None.  Cartridge ROM is never written, so the word is
+    what every read of it gets.  The proof-free reader of ``table_word`` and of the volatile check's
+    ROM-table calls (volatile_table_calls)."""
+    import struct
+    import match
+    if type(address) not in (int, TableAddress) or address % 4 or \
+            not match.ROM_BASE <= address <= match.ROM_BASE + len(rom) - 4:
+        return None
+    address = int(address)
+    if any(isinstance(row, dict) and isinstance(row.get("rom"), str) and isinstance(row.get("end"), str) and
+           int(row["rom"], 16) & ~1 <= address < int(row["end"], 16) for row in entries):
+        return None
+    return struct.unpack_from("<I", rom, address - match.ROM_BASE)[0]
+
+
+def table_word_at(rom, entries, address, image=None):
+    """``table_word`` from the ROM and the function index alone: the ROM word at ``address``
+    (``rom_word_at``) when it is one of ``IMAGE_ENTRIES`` inside the derived image, else None.
+    ``image()`` gives that image or None, and is asked only for such a word (default:
+    iwram_image_profile.derived over ``rom`` and ``entries``)."""
+    import iwram_image_profile as iwram_image
+    word = rom_word_at(rom, entries, address)
+    if word is None or word not in IMAGE_ENTRIES:
+        return None
+    found = image() if image is not None else iwram_image.derived(rom, entries)
+    return word if found is not None and found.contains(word & ~1) else None
+
+
 def table_word(proof, address):
     """The ROM word at ``address`` when ``address`` is a word of the boot IWRAM image's function table:
     word-aligned cartridge ROM outside every indexed span whose word is one of ``IMAGE_ENTRIES``
     inside the derived image (iwram_image_profile.name, which records nothing); else None."""
-    import match
     import iwram_image_profile as iwram_image
-    if not TABLES.enabled or type(address) not in (int, TableAddress) or address % 4 or \
-            not match.ROM_BASE <= address <= match.ROM_BASE + len(proof.rom) - 4:
+    if not TABLES.enabled:
         return None
-    address = int(address)
-    if any(isinstance(row, dict) and isinstance(row.get("rom"), str) and isinstance(row.get("end"), str) and
-           int(row["rom"], 16) & ~1 <= address < int(row["end"], 16) for row in proof.entries):
-        return None
-    import struct
-    word = struct.unpack_from("<I", proof.rom, address - match.ROM_BASE)[0]
-    return word if word in IMAGE_ENTRIES and iwram_image.name(proof, word) is not None else None
+    # iwram_image_profile.name for an entry word: the proof's own image, on the proofs it applies to
+    return table_word_at(proof.rom, proof.entries, address,
+                         image=lambda: iwram_image.image(proof) if iwram_image.applies(proof) else None)
 
 
 def function_of(proof, site):
