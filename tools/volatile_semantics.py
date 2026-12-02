@@ -1749,6 +1749,11 @@ class Executor:
                 return path
             pc = pc + 1 if result is None else result
 
+    def decision_bound_reached(self):
+        """may this path take no further unknown decision?  MAX_DECISIONS on one path; the loop
+        induction's joining run counts only the decisions no opened join has absorbed"""
+        return len(self.decisions) >= MAX_DECISIONS
+
     def decide(self, code, text):
         known = evaluate(code, self.flags)
         if known is not None and not self.flags_derived:
@@ -1770,7 +1775,7 @@ class Executor:
         if condition in self.known:
             return self.known[condition] != flipped
         if len(self.conditions) >= len(self.decisions):
-            if len(self.decisions) >= MAX_DECISIONS:
+            if self.decision_bound_reached():
                 raise BoundExceeded(f"{self.label} compile of {self.name}: more than {MAX_DECISIONS} "
                                     "unknown branch conditions on one path (loops with unknown exit "
                                     "conditions are not modelled)", self.name)
@@ -2766,7 +2771,7 @@ class Executor:
                 case = self.known[condition]
             else:
                 if len(self.conditions) >= len(self.decisions):
-                    if len(self.decisions) >= MAX_DECISIONS:
+                    if self.decision_bound_reached():
                         raise BoundExceeded(f"{self.label} compile of {self.name}: more than "
                                             f"{MAX_DECISIONS} unknown branch conditions on one path "
                                             "(loops with unknown exit conditions are not modelled)",

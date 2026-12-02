@@ -212,6 +212,17 @@ record of kind "loop", as a loop cut is (I8).  Known false refusal: a
 read-modify-write window across a join (the dead load before it, the store
 after it), which rule 3 reads as straight-line code.
 
+Absorbed decisions (rule B's cost bound, `absorbed_decisions`).  In the
+joining run a decision made inside the region of a join the path opened (from
+its immediate dominator to the join) stops counting toward MAX_DECISIONS.
+Every later arrival of the group ends at the join, so those decisions no
+longer split the paths after it; a path past forty joined `if` blocks would
+otherwise meet the per-path bound though it splits at only a few live
+decisions.  The bound is a fail-fast cost bound only: the decision lists, the
+replay of the other compiles and every obligation are unchanged, and the run
+still ends (each instruction runs at most twice per path between cuts, and
+MAX_PATHS and MAX_STEPS still hold).  A run that met no bound is unchanged.
+
 Premise, printed in each record that relies on this: callees preserve r4-r11
 and sp, and leave their return address only in the register their ROM return
 sites jump through.
@@ -310,6 +321,9 @@ class LoopInduction:
     # reached only from a refusal, in bios-call-inputs-v1's retry, of a run that met an exact BIOS
     # wrapper (module docstring)
     bios_wrapper_returns = True
+    # rule B's cost bound: a decision an opened join absorbed no longer counts toward MAX_DECISIONS
+    # (module docstring, absorbed decisions)
+    absorbed_decisions = True
 
     def compare(self, bound, real_assembly, stripped_assembly, preprocessed, symbol, declaration,
                 perturbed_assembly, interfaces):
@@ -755,6 +769,7 @@ class Context:
         self.escaped_loops = plain and bool(getattr(policy, "escaped_loops", False))
         self.join_cuts = plain and bool(getattr(policy, "join_cuts", False))
         self.register_slots = bool(getattr(policy, "register_slots", False))
+        self.absorbed_decisions = bool(getattr(policy, "absorbed_decisions", False))
         self.shapes, self.cuts, self.backs, self.used, self.returns = {}, {}, {}, set(), {}
         self.loops = None
         # cuts whose barrier is marked as hiding object content: (label, instruction)
@@ -956,7 +971,19 @@ class InductionExecutor(vs.Executor):
         # kit#137: the cuts this path entered with the frame escaped (rule A), the state
         # at each join's immediate dominator, and the joins cut so far
         self.escaped_cuts, self.pre_escaped, self.marks, self.join_ordinal = set(), False, {}, 0
+        # absorbed decisions: the indices of this path's decisions that an opened join absorbed
+        self.absorbed = set()
         return super().run(decisions, **options)
+
+    def decision_bound_reached(self):
+        """absorbed decisions: in the joining run, a decision made inside the region of a join
+        this path opened stops counting toward MAX_DECISIONS.  Every other arrival of its group
+        ends at that join, so such decisions no longer split the paths after it; the decision
+        list, the replay and every obligation are unchanged, and the run still ends (module
+        docstring, absorbed decisions)"""
+        if not (self.context.absorbed_decisions and self.context.joining):
+            return super().decision_bound_reached()
+        return len(self.decisions) - len(self.absorbed) >= vs.MAX_DECISIONS
 
     # frame and calls ---------------------------------------------------------
     def frame_sp(self, text, what):
@@ -1474,6 +1501,8 @@ class InductionExecutor(vs.Executor):
         self.join_ordinal += 1
         if action == "open":
             self.open_join(pc, group, arrival, mark)
+            # absorbed decisions: the region's decisions, made since its dominator
+            self.absorbed |= set(range(mark[0], len(self.conditions)))
             return False
         self.end_join(pc, group, arrival, mark)
         return True
