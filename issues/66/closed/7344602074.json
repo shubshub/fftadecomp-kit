@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "9d1eef88f8a385f8e21342b8aa1b0160c788ada28e3bb091dc31d5ecab483848",
+    "acknowledged_cursor": 7344602074,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "9d1eef88f8a385f8e21342b8aa1b0160c788ada28e3bb091dc31d5ecab483848",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08146864\",\"who\":\"m-6864\",\"note\":\"palette animation C, default toolchain\"}",
+      "created_at": "2026-12-02T11:55:48Z",
+      "id": 7344602074,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-02T11:55:48Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "44dddc5bd79ae85d5ffc72c14030e1e6e78fcb291573ba3b4a3fac25d06e9e5a",
+    "result": {
+      "address": "0x08146864",
+      "claim_id": 7344602074,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 7344602074,
+      "status": "accepted",
+      "who": "m-6864"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "d623203a688b7acdcce05eda9356ac1e3893c321bdca7e2457246438e01a9284",
+    "acknowledged_cursor": 7344839079,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "d623203a688b7acdcce05eda9356ac1e3893c321bdca7e2457246438e01a9284",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08146864\",\"who\":\"m-6864\",\"claim_id\":7344602074,\"reason\":\"identical but refused: byte-identical C (Parked/08146864, staged in parked-staging), kit refuses as stack-alias use/escape (variable-index writes to a local array count as uninitialised)\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-02T12:05:58Z",
+      "id": 7344839079,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-02T12:05:58Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "6a330602eefd934f580dcfc981d2e00347274e25ef501acb5e27ad67faa128e9",
+    "result": {
+      "address": "0x08146864",
+      "claim_id": 7344602074,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 7344839079,
+      "status": "accepted",
+      "who": "m-6864"
+    }
+  }
+}
