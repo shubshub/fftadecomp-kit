@@ -573,6 +573,12 @@ def _allowlisted_volatile_compiles(root, address, args, runner, used, source, in
                     compile_object(runner, workspace, args, str(root), address, source, rewrite=rewrite)
                     return runner.read_binary(f"{workspace}/f.s").decode("utf-8")
                 variants = volatile_semantics.OPERAND_READ_COMPILE.set(compile_variant)
+                assemblies = {"real": real, "stripped": stripped, "layout-perturbed": perturbed}
+
+                def debug(label):
+                    return debug_compile(runner, workspace, args, str(root), address, source, declaration, label,
+                                         {"real": real_image, "stripped": stripped_image,
+                                          "layout-perturbed": perturbed_image}[label])
                 try:
                     try:
                         try:
@@ -581,13 +587,9 @@ def _allowlisted_volatile_compiles(root, address, args, runner, used, source, in
                             if conditional_interfaces:
                                 raise
                             import escaped_local_extents
-                            results, extents = escaped_local_extents.retry(refusal, {"real": real,
-                                "stripped": stripped, "layout-perturbed": perturbed}, lambda label: debug_compile(
-                                runner, workspace, args, str(root), address, source, declaration, label,
-                                {"real": real_image, "stripped": stripped_image,
-                                 "layout-perturbed": perturbed_image}[label]), check,
+                            results, extents = escaped_local_extents.retry(refusal, assemblies, debug, check,
                                 objects=lambda: parse_data_symbols(data_snapshot(root)), rom=rom)
-                    except volatile_semantics.SemanticError:
+                    except volatile_semantics.SemanticError as last:
                         # identical-compile-v1, only where every rule above refused, and not under the
                         # CpuSet selectors, whose refusals stay final: the qualifier changed nothing in
                         # the unit (volatile_semantics module docstring)
@@ -599,9 +601,15 @@ def _allowlisted_volatile_compiles(root, address, args, runner, used, source, in
                             location = None
                         identical = volatile_semantics.identical_compiles(real, stripped, preprocessed,
                                                                           entry["symbol"], declaration, location)
-                        if identical is None:
-                            raise
-                        results, extents = identical, None
+                        if identical is not None:
+                            results, extents = identical, None
+                        else:
+                            # kit#165 (kept-member-stores-v1), the last fallback: the escaped-local
+                            # extents check once more with kept member stores and BIOS frame arguments
+                            # by their escaped local; a refusal keeps the message above
+                            import escaped_local_extents
+                            results, extents = escaped_local_extents.kept_retry(last, assemblies, debug, check,
+                                objects=lambda: parse_data_symbols(data_snapshot(root)), rom=rom)
                 finally:
                     volatile_semantics.OPERAND_READ_COMPILE.reset(variants)
                 records.append(volatile_semantics.record(entry["symbol"], results, perturbed=True))
