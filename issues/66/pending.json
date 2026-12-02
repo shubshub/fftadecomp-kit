@@ -639,6 +639,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "d317f90a058c8a4b1380461802531ad93babdcc81ab12847b603b56f5eb77066",
+        "acknowledged_cursor": 7343852995,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "d317f90a058c8a4b1380461802531ad93babdcc81ab12847b603b56f5eb77066",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0813C0EC\",\"who\":\"w13-scout\",\"note\":\"set 13: MATCH with NB-owner + R-J/R-J2 + R-DC (in-flight kit change)\"}",
+          "created_at": "2026-12-02T11:23:27Z",
+          "id": 7343852995,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-02T11:23:27Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "20a05a537aa744b03098d38af9209c1341e3ea1bad99e26ff187b0822ebe4f56",
+        "result": {
+          "address": "0x0813C0EC",
+          "claim_id": 7343852995,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 7343852995,
+          "status": "accepted",
+          "who": "w13-scout"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
