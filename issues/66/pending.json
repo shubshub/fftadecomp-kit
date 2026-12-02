@@ -795,6 +795,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "e6ea994ba9e29faa73ad119121413045f0626f76b8293ce171b9092b8d55f619",
+        "acknowledged_cursor": 7354019596,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "e6ea994ba9e29faa73ad119121413045f0626f76b8293ce171b9092b8d55f619",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x081465E8\",\"who\":\"w13-scout\",\"note\":\"set 13 rider: MATCH with the R12 exit-join retry (kit c8aba7abb, in flight)\"}",
+          "created_at": "2026-12-02T18:09:16Z",
+          "id": 7354019596,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-02T18:09:16Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "5dc031776400eee6f8e2a1d1f4e392ca9ffe445e9169a272b30e68a3b76acce3",
+        "result": {
+          "address": "0x081465E8",
+          "claim_id": 7354019596,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 7354019596,
+          "status": "accepted",
+          "who": "w13-scout"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
