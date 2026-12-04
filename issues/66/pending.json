@@ -2,38 +2,6 @@
   "generations": [
     {
       "claim": {
-        "acceptance_body_sha256": "64e59da46be68d8d1317da718b0f505353b69fb75d03080fad51a9f42d0603af",
-        "acknowledged_cursor": 7271975056,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "64e59da46be68d8d1317da718b0f505353b69fb75d03080fad51a9f42d0603af",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0802979C\",\"who\":\"Qwertylex\",\"note\":\"hand match: decimal digit formatter (200 B Thumb)\"}",
-          "created_at": "2026-11-30T07:39:23Z",
-          "id": 7271975056,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-11-30T07:39:23Z",
-          "user": {
-            "id": 458566,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "5664b981862ba1aeebaa375ef49bfc7dad5bf36a5b9e49819e06d9447cac35fa",
-        "result": {
-          "address": "0x0802979C",
-          "claim_id": 7271975056,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 458566,
-          "request_id": 7271975056,
-          "status": "accepted",
-          "who": "Qwertylex"
-        }
-      },
-      "release": null
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "a1f22938a6a39c05730b3563acb00636dce840b052b6b271c7237b96336c0e28",
         "acknowledged_cursor": 7276730276,
         "body_provenance": "acceptance-time",
