@@ -222,7 +222,35 @@
           "who": "night-shift"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "b214acc016e92eace4322bdfee9c685e396532210a0e168bfde297832726296d",
+        "acknowledged_cursor": 7410828218,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "b214acc016e92eace4322bdfee9c685e396532210a0e168bfde297832726296d",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0802979C\",\"who\":\"night-shift\",\"claim_id\":7410333770,\"reason\":\"byte-exact plausible C parked: match.py refuses its variable stack-index store (2*(9-count) can leave the 21-byte local for a3 > 10); no stack-index premise can be stated because count joins three derivations at the loop top\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-04T11:59:46Z",
+          "id": 7410828218,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-04T11:59:46Z",
+          "user": {
+            "id": 413964,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "be177e59378fe17d6420c90b5fa5b9f548cf551b6b12c15a8602fde4ff4d58b0",
+        "result": {
+          "address": "0x0802979C",
+          "claim_id": 7410333770,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 413964,
+          "request_id": 7410828218,
+          "status": "accepted",
+          "who": "night-shift"
+        }
+      }
     }
   ],
   "issue": 66,
