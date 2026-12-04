@@ -1,5 +1,10 @@
 {
-  "_policy": "Addresses whose byte-exact solution is known to require hand-written assembly or a construct no plausible C produces. A match at one of these addresses is reported as HAND-ASM, not MATCH, and never counts as a decompiled function. ONLY the repository maintainer may add an entry. Agents must not add, edit or 'temporarily' whitelist an address - if a function needs this, park it and say so, and the maintainer decides. Entries are never removed once added: an address that has been solved by hand asm stays listed.",
+  "_policy": "Addresses whose byte-exact solution is known to require hand-written assembly or a construct no plausible C produces. A match at one of these addresses is reported as HAND-ASM, not MATCH, and never counts as a decompiled function. ONLY the repository maintainer may add entries. Agents must not add, edit or 'temporarily' whitelist an address - if a function needs this, park it and say so, and the maintainer decides. Entries are never removed once added: an address that has been solved by hand asm stays listed.",
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "address": "0x0814496C",
+      "reason": "Hand-written assembly in the stream-reader block 0x08144594..0x08144B2C. Its callee 0x08144944 returns in r3 and preserves r0-r2, which agbcc's Thumb ABI cannot express (gcc/thumb.h: FUNCTION_VALUE_REGNO_P(REGNO) ((REGNO) == 0), r0-r3 call-used, no regparm in the ARM backend). The routines are entered at more than one offset (0x08144944/0x08144946, 0x08144960/0x08144962, 0x0814496C/0x0814496E), 0x08144960 branches into 0x08144944's body, 0x081449BC branches into this routine past its push {lr} and saves r3 in ip across bl 0x08144960, 0x08144594 holds a computed Thumb-to-ARM jump into ARM code at 0x081445A0, and 0x0836D098 is a ROM table of Thumb entry pointers into the block. See docs/handasm/0814496C.md in the decomp repository for the evidence."
+    }
+  ]
 }

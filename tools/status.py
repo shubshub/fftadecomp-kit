@@ -217,6 +217,38 @@ def _process_results(paths, check_source, workers):
     return [result for _, result in sorted(indexed)]
 
 
+def hand_asm_addresses():
+    """the addresses the maintainer listed for hand-written assembly.
+
+    Read from the kit's tools/asm_allow.json (or $FFTA_ASM_ALLOW) through
+    plausible.asm_allow_path(); nothing here writes that file.  A listed address
+    is verified byte-for-byte but never counted as a decompiled function.
+    """
+    import plausible
+    try:
+        document = json.load(open(plausible.asm_allow_path(), encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    addresses = set()
+    for entry in document.get("entries", []):
+        try:
+            addresses.add(int(str(entry.get("address", "")).strip(), 16))
+        except ValueError:
+            continue
+    return addresses
+
+
+SANCTIONED_HAND_ASM = re.compile(
+    r"^\*\*HAND-ASM \(sanctioned\) - byte identical, but the source is not code a "
+    r"developer would have written\*\* - ([1-9][0-9]*)/\1 bytes$", re.M)
+
+
+def sanctioned_hand_asm_report(text):
+    """a report match.py writes for an allow-listed address: byte identical, but not C"""
+    return bool(SANCTIONED_HAND_ASM.search(text)) and \
+        "* hand-asm allow list: listed (" in text
+
+
 def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_processes=0,
             *, progress=None, _publication_results=None):
     """progress, when a dict, receives index_progress() for the matched functions."""
@@ -239,6 +271,20 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
     src_dir = os.path.join(root, "src")
     problems = []
     paths = sorted(Path(src_dir).rglob("*.c")) if os.path.isdir(src_dir) else []
+    # An address on the maintainer's hand-asm allow list is verified on its own
+    # below: it must still be byte-identical, but it is never counted as a
+    # decompiled function and never reported as a source that does not match.
+    allow = hand_asm_addresses()
+    hand_asm_paths = []
+    if allow:
+        remaining = []
+        for path in paths:
+            identity = path.stem.upper()
+            if re.fullmatch(r"[0-9A-F]{8}", identity) and int(identity, 16) in allow:
+                hand_asm_paths.append(path)
+            else:
+                remaining.append(path)
+        paths = remaining
     source_counts = {}
     for path in paths:
         identity = path.stem.upper()
@@ -431,6 +477,46 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
         for _, _, source_problems, source_bodies in results:
             problems.extend(source_problems)
             verified_bodies.extend(source_bodies)
+
+    hand_asm_bodies = []
+    for path in hand_asm_paths:
+        addr = path.stem.upper()
+        rep = os.path.join(root, "docs", "match", f"{addr}.md")
+        span = next((int(f["end"], 16) - int(f["rom"], 16)
+                     for f in code if f["rom"][2:].upper() == addr), None)
+        if span is None:
+            problems.append(f"{addr}: src/{path.name} does not match a known function")
+            continue
+        if verify:
+            here = os.path.dirname(os.path.abspath(__file__))
+            command = [sys.executable, os.path.join(here, "match.py"), "--root", root, addr]
+            if not write_reports:
+                # The saved report must be exactly the one this compile would write.
+                command += ["--check-report", "--no-write"]
+            result = subprocess.run(command, capture_output=True, text=True)
+            output = result.stdout.splitlines()
+            if not any(line.startswith("verdict HAND-ASM (sanctioned)") for line in output):
+                problems.append(f"{addr}: hand-asm source does not verify as sanctioned "
+                                "HAND-ASM; re-run match.py")
+                continue
+        if not os.path.exists(rep):
+            problems.append(f"{addr}: no match report in docs/match/")
+            continue
+        try:
+            with open(rep, encoding="utf-8") as report_file:
+                saved = report_file.read()
+        except (OSError, UnicodeError):
+            problems.append(f"{addr}: no readable match report in docs/match/")
+            continue
+        if not sanctioned_hand_asm_report(saved):
+            problems.append(f"{addr}: hand-asm source without a sanctioned HAND-ASM report; "
+                            "re-run match.py")
+            continue
+        hand_asm_bodies.append((int(addr, 16), span))
+    if progress is not None:
+        progress["hand_asm"] = {"functions": len(hand_asm_bodies),
+                                "bytes": sum(span for _, span in hand_asm_bodies)}
+
     matched_main = {address for address, _, late in verified_bodies if not late}
     spans = index_progress(fns, matched_main)
     if progress is not None:
@@ -542,6 +628,14 @@ def render(total_f, matched_f, total_b, matched_b, problems, prefix="", badge_ba
         f"**Additional verified late-ROM spans: {late_f:,} functions; "
         f"{late_b:,} complete-body bytes.** These are counted separately.",
     ]
+    hand_asm = (progress or {}).get("hand_asm")
+    if hand_asm and hand_asm["functions"]:
+        lines += [
+            "", f"**Sanctioned hand-asm sources: {hand_asm['functions']:,} functions; "
+            f"{hand_asm['bytes']:,} bytes.** These reproduce the ROM bytes from hand-written "
+            "assembly the maintainer listed in the kit's hand-asm allow list. They are not "
+            "decompiled C and are not counted above.",
+        ]
     label = f"{prefix} " if prefix else ""
     links = [f"[{name.capitalize()} badge]({badge_url(label + name, fraction * 100, badge_base)})"
              for name, fraction in (("functions", pf), ("bytes", pb))]

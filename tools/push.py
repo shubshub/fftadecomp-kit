@@ -153,7 +153,34 @@ def check_matches(root, badge="", jobs=1, worker_processes=0):
     return True
 
 
+SANCTIONED_HAND_ASM = re.compile(
+    r"^\*\*HAND-ASM \(sanctioned\) - byte identical, but the source is not code a "
+    r"developer would have written\*\* - ([1-9][0-9]*)/\1 bytes$", re.M)
+
+
+def hand_asm_allowed(name):
+    """whether src/<name> is an address the maintainer listed for hand-written assembly.
+
+    plausible.asm_allowed reads the kit's tools/asm_allow.json (or $FFTA_ASM_ALLOW);
+    this gate never writes it, and an address that is not listed stays refused.
+    """
+    if not re.fullmatch(r"[0-9A-Fa-f]{8}\.c", name):
+        return False
+    return plausible.asm_allowed(f"0x{int(name[:-2], 16):08X}") is not None
+
+
+def sanctioned_hand_asm_report(text):
+    """a report match.py writes for an allow-listed address: byte identical, but not C"""
+    return bool(SANCTIONED_HAND_ASM.search(text)) and \
+        "* hand-asm allow list: listed (" in text
+
+
 def _plausibility_findings(root, path):
+    if path.relative_to(root).parts[0] == "src" and hand_asm_allowed(path.name):
+        # The maintainer listed this address for hand-written assembly, so its
+        # source is expected to hold asm.  plausible.asm_allowed reads the kit's
+        # tools/asm_allow.json; nothing here writes that file.
+        return path, []
     findings = plausible.check_file(path)
     if len(findings) == 1 and findings[0][1] == "empty-body" and \
             path.relative_to(root).parts[0] == "src" and re.fullmatch(r"[0-9A-F]{8}\.c", path.name):
@@ -208,6 +235,7 @@ def check_reports(root):
         log("    ok: no src/ directory")
         return True
     problems = []
+    sanctioned = 0
     names = sorted(p.name for p in Path(src).rglob("*.c"))
     for name in names:
         addr = name[:-2]
@@ -216,7 +244,11 @@ def check_reports(root):
             problems.append(f"{addr}: no report in docs/match/")
             continue
         text = open(path, encoding="utf-8").read()
-        if "IMPLAUSIBLE" in text or "HAND-ASM" in text:
+        if sanctioned_hand_asm_report(text) and hand_asm_allowed(name):
+            # byte-identical hand asm the maintainer listed: not a decompiled
+            # function, and not counted as one by status.py.
+            sanctioned += 1
+        elif "IMPLAUSIBLE" in text or "HAND-ASM" in text:
             problems.append(f"{addr}: report is not a clean MATCH")
         elif not valid_match_verdict(text):
             problems.append(f"{addr}: report does not contain one canonical MATCH verdict")
@@ -225,7 +257,8 @@ def check_reports(root):
         for p in problems[:8]:
             log(f"          {p}")
         return False
-    log(f"    ok: {len(names)} function(s), all with a MATCH report")
+    log(f"    ok: {len(names) - sanctioned} function(s) with a MATCH report"
+        + (f", {sanctioned} sanctioned hand-asm source(s)" if sanctioned else ""))
     return True
 
 
