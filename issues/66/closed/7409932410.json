@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "3cf55b34952c98ba1924ce7260e573aa55e3a52e19b9ddc2822329628f39e74e",
+    "acknowledged_cursor": 7409932410,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "3cf55b34952c98ba1924ce7260e573aa55e3a52e19b9ddc2822329628f39e74e",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0814496C\",\"who\":\"night-shift\",\"note\":\"night shift: 32-byte byte-assembler, 1 call\"}",
+      "created_at": "2026-12-04T11:19:13Z",
+      "id": 7409932410,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-04T11:19:13Z",
+      "user": {
+        "id": 413964,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "922d586b2c382878069c516dd9f043cdededdfd18d72f8bef93782fe86e1d308",
+    "result": {
+      "address": "0x0814496C",
+      "claim_id": 7409932410,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 413964,
+      "request_id": 7409932410,
+      "status": "accepted",
+      "who": "night-shift"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "62f2c5348de8f1206e025d137d9641253f24354a719e2c13295dc52d3fdafe74",
+    "acknowledged_cursor": 7410315571,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "62f2c5348de8f1206e025d137d9641253f24354a719e2c13295dc52d3fdafe74",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0814496C\",\"who\":\"night-shift\",\"claim_id\":7409932410,\"reason\":\"callee 0x08144944 returns in r3 and preserves r0-r2; agbcc cannot express it, and the region is multi-entry assembly\",\"unmatchable\":true,\"tried\":\"all -O levels and -fno-inline/-fno-caller-saves/-fcaller-saves/-fno-gcse/-fno-strength-reduce/-ffloat-store; long long/double/complex/struct returns; static callee in-file; 1/2/3-arg callee spellings; register-asm pinning (byte-exact, refused as inline-asm)\"}",
+      "created_at": "2026-12-04T11:36:19Z",
+      "id": 7410315571,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-04T11:36:19Z",
+      "user": {
+        "id": 413964,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "241795a44132f763f0e517eb670f76159bef7dd2ca33cc133d60cfa4074bc949",
+    "result": {
+      "address": "0x0814496C",
+      "claim_id": 7409932410,
+      "code": 0,
+      "message": "release accepted; unmatchable evidence requires maintainer review",
+      "operation": "release",
+      "owner_id": 413964,
+      "request_id": 7410315571,
+      "status": "accepted",
+      "who": "night-shift"
+    }
+  }
+}
