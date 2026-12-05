@@ -222,7 +222,35 @@
           "who": "night-shift"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "23a8070cdac5b46c7aa59d44a46b7096ff25dd2783f086981341556a7cf43269",
+        "acknowledged_cursor": 7436415205,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "23a8070cdac5b46c7aa59d44a46b7096ff25dd2783f086981341556a7cf43269",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080198D4\",\"who\":\"night-shift\",\"claim_id\":7411332459,\"reason\":\"no attempt was made: the sub-agent session died on a model quota limit before writing any source; releasing the lease rather than holding it\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-05T10:23:32Z",
+          "id": 7436415205,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-05T10:23:32Z",
+          "user": {
+            "id": 413964,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "f04b8201e453a4411f450b1e9d810f465206a00c4329fca399beaa992763f4e1",
+        "result": {
+          "address": "0x080198D4",
+          "claim_id": 7411332459,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 413964,
+          "request_id": 7436415205,
+          "status": "accepted",
+          "who": "night-shift"
+        }
+      }
     }
   ],
   "issue": 66,
