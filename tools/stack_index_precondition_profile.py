@@ -197,6 +197,13 @@ def load_sites(expr):
     return found
 
 
+def variable(expr):
+    """Whether a derivation reads anything that is not a constant (an entry register, a call
+    result or a load)."""
+    return expr[0] in ("entry", "ret", "ld") or any(variable(part) for part in expr[1:]
+                                                    if type(part) is tuple)
+
+
 def shift_expr(operation, value, amount):
     """Compose a constant shift, recognising the u8/u16 narrowing idiom."""
     if value is None:
@@ -215,6 +222,9 @@ class Policy:
     # callee watch when ``callee_watch`` is set. False (the default-path retry,
     # default_stack_index_profile): they need the watch, and are refused at the call without one.
     carry_callee_saved = True
+    # The retry of a refused analysis with counted-loop passes kept apart
+    # (stack_index_pass_partition_profile.Retry). Only the default path's policy sets one.
+    pass_partition = None
 
     def __init__(self, owner, size, selector=SELECTOR):
         self.owner, self.size = owner, size
@@ -295,7 +305,7 @@ class Policy:
                               returned={site: {register: frozenset(offsets)
                                                for register, offsets in found.items()}
                                         for site, found in self.returned.items()},
-                              callee_watch=self.callee_watch,
+                              callee_watch=self.callee_watch, pass_partition=self.pass_partition,
                               far_jumps={instruction.address: instruction.far_jump_target
                                          for instruction in instructions
                                          if getattr(instruction, "far_jump_target", None) is not None})
@@ -569,6 +579,8 @@ def apart(same, registers):
 
 
 class State:
+    """One abstract state.  ``init`` is the must-initialised byte set as an int: bit k is the byte at
+    entry-SP-1-k (``byte_mask``), so a set costs a few words however large the frame is."""
     __slots__ = ("kinds", "init", "regs", "exprs", "flags", "same")
 
     def __init__(self, kinds, init, regs, exprs, flags, same=None):
@@ -599,9 +611,13 @@ def sp_alias(state):
     return exact_alias(-4 * depth(state))
 
 
+def byte_mask(low, high):
+    """The ``State.init`` bits of the entry-SP-relative bytes low..high-1 (low <= high <= 0)."""
+    return (1 << -low) - (1 << -high)
+
+
 def trim_init(init, new_depth):
-    floor = -4 * new_depth
-    return frozenset(byte for byte in init if byte >= floor)
+    return init & byte_mask(-4 * new_depth, 0)
 
 
 class Analysis:
@@ -624,6 +640,8 @@ class Analysis:
         self.origins = {destination for destination, _ in copies.values()}
         self.writers = set()        # stores through non-stack addresses, and calls
         self.check = False
+        # Set by prove_words in the pass-partition retry only (stack_index_pass_partition_profile).
+        self.partition = None
         self.switch_site = None
         self.switch_edges = ()
         # The far jumps the core walk took (far_jump_profile), site -> target; set by prove_words.
@@ -703,14 +721,26 @@ class Analysis:
         ranged = [register for register in range(4, 12) if is_ranged(state.regs[register])]
         if not ranged or self.callee_watch is None:
             return
+        if self.partition is not None:
+            problem = self.partition.watch(self, site, target, frozenset(ranged))
+            if problem is not None:
+                self.fail(problem)
+            return
+        problem = self.watch_problem(site, target, frozenset(ranged))
+        if problem is not None:
+            self.fail(problem)
+
+    def watch_problem(self, site, target, ranged):
+        """The #350 refusal of a call at ``site`` with a ranged address in the ``ranged`` registers, or None."""
         import callee_saved_watch
         checker = callee_saved_watch.checker_for(self.callee_watch)
         try:
             # The check's own walk supplies the constants at the call; this analysis's scalars
             # are carried across calls, and the check does not rely on that.
-            checker.call(target, frozenset(ranged), caller=self.address, site=site)
+            checker.call(target, ranged, caller=self.address, site=site)
         except callee_saved_watch.WatchRefusal as error:
-            self.fail(f"ranged stack address in a callee-saved register at a call: {error}")
+            return f"ranged stack address in a callee-saved register at a call: {error}"
+        return None
 
     # ---- frame --------------------------------------------------------
     def frame_check(self, state, lo, hi, width, *, load):
@@ -722,14 +752,14 @@ class Analysis:
         for byte in range(lo, hi + width):
             if state.kinds[(-byte - 1) // 4] != "L":
                 return f"index range overlaps a saved register word at entry-SP{byte:+d}"
-        if load and any(byte not in state.init for byte in range(lo, hi + width)):
+        if load and byte_mask(lo, hi + width) & ~state.init:
             return f"index range reads uninitialised local bytes in [{lo}, {hi + width})"
         return None
 
     def mark(self, state, offset, width):
         floor = -4 * depth(state)
         if floor <= offset and offset + width <= 0:
-            state.init = state.init | frozenset(range(offset, offset + width))
+            state.init |= byte_mask(offset, offset + width)
 
     def extent(self, state, start, width, load):
         """Largest end (exclusive) of the array that begins at ``start``."""
@@ -739,7 +769,7 @@ class Analysis:
         end = min([origin for origin in self.origins if origin > start] + [top])
         if load:
             run = start
-            while run in state.init and run < end:
+            while run < end and state.init >> (-1 - run) & 1:
                 run += 1
             end = min(end, run)
         return end
@@ -752,6 +782,9 @@ class Analysis:
         only bounds the index from above would admit an always-misaligned access."""
         if c is None or texpr is None:
             return "index has no defined source (no premise can be stated)"
+        if self.partition is not None and not variable(texpr):
+            # One pass's exact index: a premise on it is always true or always false.
+            return f"index is the constant {render(texpr)} (no premise can be stated)"
         start = c + disp
         end = self.extent(state, start, width, load)
         floor = -4 * depth(state)
@@ -770,13 +803,17 @@ class Analysis:
             scale, index = 1 << texpr[3], texpr[2]
         bound = tmax // scale + 1
         if self.check:
-            self.premises[site] = dict(
+            row = dict(
                 site=site, kind="load" if load else "store", width=width,
                 # v2 may state signed (>>s) expressions; the bound is on the unsigned value.
                 expression=f"(u32){render(index)}" if self.signed_shift_congruence else render(index),
                 bound=bound, scale=scale, loads=sorted(load_sites(index)),
                 array_sp=[start + 4 * depth(state), start + 4 * depth(state) + tmax + width],
                 array_entry_sp=[start, start + tmax + width])
+            if self.partition is not None:
+                self.partition.outcome(site, row)
+            else:
+                self.premises[site] = row
         return None
 
     def access(self, state, site, base_register, displacement, index_register, width, load,
@@ -791,6 +828,8 @@ class Analysis:
         if not load and is_ranged(self.read(state, value_register)):
             self.fail("ranged stack address escapes to memory")
         bounded = deferred or is_ranged(base)
+        if self.check and self.partition is not None:
+            self.partition.accesses[site] = self.partition.accesses.get(site, 0) + 1
         if bounded:
             if base[0] != "A" or index is not None and index[0] != "S":
                 self.fail("deferred access lacks one stack-derived base and a scalar index")
@@ -813,11 +852,14 @@ class Analysis:
                     if self.check:
                         self.checked_accesses.add(site)
                         record = ["load" if load else "store", width, lo, hi, modulus]
-                        previous = self.records.get(site)
-                        if previous is not None and previous != record:
-                            refuse("inconsistent bounded access evidence")
-                        self.records[site] = record
-                        self.premises.pop(site, None)
+                        if self.partition is not None:
+                            self.partition.outcome(site, record)
+                        else:
+                            previous = self.records.get(site)
+                            if previous is not None and previous != record:
+                                refuse("inconsistent bounded access evidence")
+                            self.records[site] = record
+                            self.premises.pop(site, None)
                 else:
                     reason = self.premise(state, site, width, load, c, texpr, lo, modulus, displacement)
                     if reason is None:
@@ -830,6 +872,8 @@ class Analysis:
                     self.mark(state, lo, width)
         elif base[0] == "A" and (index is None or index[0] == "S" and index[1] == index[2]):
             offset = base[1] + displacement + (0 if index is None else index[1])
+            if self.check and self.partition is not None:
+                self.partition.fixed(self, state, site, offset, width, load)
             if not load:
                 self.mark(state, offset, width)
             else:
@@ -858,6 +902,8 @@ class Analysis:
         """ADDS Rd,Rn,Rm or high ADD Rd,Rm (Rd = left + right)."""
         a, b = self.read(state, left), self.read(state, right)
         deferred = site in self.derivations
+        if self.check and self.partition is not None:
+            self.partition.sums[site] = self.partition.sums.get(site, 0) + 1
         kinds = (a[0], b[0])
         expr = None
         if "P" in kinds:
@@ -879,11 +925,16 @@ class Analysis:
                     result = result[:5] + (alias[1], scalar)
                 if self.check:
                     self.checked_derivations.add(site)
-                    self.derived[site] = [result[1], result[2], result[3]]
+                    record = [result[1], result[2], result[3]]
+                    if self.partition is not None:
+                        self.partition.derived.setdefault(site, []).append(record)
+                    self.derived[site] = record
             elif result[1] != result[2]:
                 self.fail("core and bounded analysis disagree on an exact stack alias")
             else:
                 result = exact_alias(result[1])
+                if self.check and self.partition is not None:
+                    self.partition.fixed_sums.setdefault(site, []).append([result[1], result[2], result[3]])
         else:
             if deferred or is_ranged(a) or is_ranged(b):
                 self.fail("unsupported combination of stack-derived operands")
@@ -1029,7 +1080,7 @@ class Analysis:
             self.no_escape(state, registers, "a push")
             before = depth(state)
             state.kinds = state.kinds + ("S",) * len(registers)
-            state.init = state.init | frozenset(range(-4 * depth(state), -4 * before))
+            state.init |= byte_mask(-4 * depth(state), -4 * before)
             return [(follow, state)]
         if raw & 0xFF00 == 0xB000:
             words = raw & 0x7F
@@ -1291,26 +1342,13 @@ class Analysis:
 
     def run(self):
         exprs = tuple(("entry", n) if n < 4 else None for n in range(16))
-        entry = State((), frozenset(), tuple([TOP] * 16), exprs, None, tuple(range(16)))
-        states, visits, pending, updates = {self.address: entry}, {}, [self.address], 0
-        while pending:
-            site = pending.pop()
-            for successor, outgoing in self.step(states[site], site):
-                if successor is EXIT or outgoing is None:
-                    continue
-                outgoing.freeze()
-                visits[successor] = visits.get(successor, 0) + 1
-                merged = self.join_states(states.get(successor), outgoing, successor, visits[successor])
-                if merged != states.get(successor):
-                    updates += 1
-                    if updates > MAX_UPDATES:
-                        refuse("value-range proof budget exhausted")
-                    states[successor] = merged
-                    pending.append(successor)
-        self.check = True
-        for site in sorted(states):
-            self.step(states[site], site)
-        return states
+        entry = State((), 0, tuple([TOP] * 16), exprs, None, tuple(range(16)))
+        return self.fixpoint(entry)
+
+    def fixpoint(self, entry):
+        """The widened fixpoint from ``entry``, then one checked step of every state; the sites reached."""
+        import stack_index_pass_partition_profile as passes
+        return passes.fixpoint(self, entry)
 
 
 FORWARD_PREMISE = ("unproved runtime premise: a trusted call (a callee called without stack pointer "
@@ -1366,21 +1404,26 @@ def forwarded_lines(evidence):
 
 def prove(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
           forwarding=None, spills=frozenset(), callee_span=None, returned=None, callee_watch=None,
-          carry_callee_saved=True, far_jumps=None):
+          carry_callee_saved=True, far_jumps=None, pass_partition=None):
     import stack_index_frame_words_profile as frame_words
-    # The #350 callee walk checks each call either analysis makes.
-    return frame_words.prove(functools.partial(prove_words, callee_watch=callee_watch,
-                                               carry_callee_saved=carry_callee_saved,
-                                               far_jumps=far_jumps), data, address,
-                             verified_sites, derivations, accesses, copies,
-                             selector=selector, forwarding=forwarding, spills=spills,
-                             callee_span=callee_span, returned=returned or {})
+
+    def attempt(partitioned):
+        # The #350 callee walk checks each call either analysis makes.
+        return frame_words.prove(functools.partial(prove_words, callee_watch=callee_watch,
+                                                   carry_callee_saved=carry_callee_saved,
+                                                   far_jumps=far_jumps, partitioned=partitioned),
+                                 data, address, verified_sites, derivations, accesses, copies,
+                                 selector=selector, forwarding=forwarding, spills=spills,
+                                 callee_span=callee_span, returned=returned or {})
+    return attempt(False) if pass_partition is None else pass_partition.run(attempt)
 
 
 def prove_words(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
                 forwarding=None, analysis_type=None, leaf_switch=None, callee_watch=None,
-                carry_callee_saved=True, far_jumps=None):
-    """One analysis; ``analysis_type`` (frame words) replaces the plain one when given."""
+                carry_callee_saved=True, far_jumps=None, partitioned=False):
+    """One analysis; ``analysis_type`` (frame words) replaces the plain one when given.
+
+    ``partitioned``: the pass-partition retry (stack_index_pass_partition_profile)."""
     from scroll_wave_table_index import OWNER, ScrollWaveAnalysis
     scroll_wave = address == OWNER and selector == SELECTOR and analysis_type is None
     factory = ScrollWaveAnalysis if scroll_wave else analysis_type or Analysis
@@ -1408,6 +1451,11 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         refuse("raw Thumb CFG differs from the verified instruction set")
     if scroll_wave:
         analysis.bind(verified_sites)
+    if partitioned:
+        import stack_index_pass_partition_profile as passes
+        if scroll_wave or leaf_switch is not None:
+            refuse("the pass-partition retry excludes the scroll-wave table and the leaf switch")
+        analysis.partition = passes.Partition(analysis)
     states = analysis.run()
     reachable_derivations = {site for site in derivations if site in states}
     reachable_accesses = {site for site in accesses if site in states}
@@ -1430,6 +1478,8 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         evidence["forwarded_stack_arguments"] = forwarding_evidence(analysis, forwarding)
     if analysis_type is not None:
         evidence["frame_words"] = analysis.frame_words_evidence()
+    if partitioned:
+        evidence["pass_partitions"] = analysis.partition.passes
     return evidence
 
 

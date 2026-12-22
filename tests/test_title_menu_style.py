@@ -1,5 +1,6 @@
 import json, os, sys, unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -7,6 +8,40 @@ import title_menu_style as title
 from match_evidence import mapping_snapshot, data_snapshot
 from inert_spin_profile import index_snapshot
 import stack_index_precondition_profile as indexed
+
+
+class StyleBytes(unittest.TestCase):
+    """check_arrays reads the analysis's own states (no ROM): each style byte must be in State.init."""
+
+    @staticmethod
+    def policy():
+        return SimpleNamespace(spills=set(), returned={}, accesses=set(), derivations={0x08136AB6, 0x08136C98})
+
+    def check(self, missing=()):
+        """check_arrays over states as Analysis.mark leaves them, without the bytes of ``missing``."""
+        policy, analysis = self.policy(), indexed.Analysis(b"", title.ADDRESS, set(), set(), {})
+        instructions = {site: SimpleNamespace(mnemonic="strb") for site in title.STORES}
+        state = indexed.State(("L",) * 11, 0, [indexed.TOP] * 16, [None] * 16, None)
+        for start, _ in title.STORES.values():
+            for byte in range(start, start + 3):
+                if byte not in missing:
+                    analysis.mark(state, byte, 1)
+        analysis.records = {site: ["store", 1, start, start + 2, 0] for site, (start, _) in title.STORES.items()}
+        analysis.checked_derivations = policy.derivations
+        analysis.syntactic_sites = lambda: set(instructions)
+        analysis.run = lambda: {site: state.freeze() for site in title.STORES}
+        # The second condition, frame_check, would refuse too: leave the first one alone to be judged.
+        analysis.frame_check = lambda *arguments, **options: None
+        with patch.object(title, "ThreeSelections", lambda *arguments, **options: analysis):
+            return title.check_arrays(b"", instructions, policy)
+
+    def test_every_style_byte_must_be_initialised(self):
+        self.assertEqual(set(self.check()), set(title.STORES))
+        for start, _ in title.STORES.values():
+            for byte in range(start, start + 3):
+                with self.subTest(byte=byte), self.assertRaisesRegex(ValueError, "all three style bytes"):
+                    self.check({byte})
+        self.assertEqual(set(self.check({-41, -37})), set(title.STORES))        # the bytes beside the two arrays
 
 
 class TitleInput(unittest.TestCase):

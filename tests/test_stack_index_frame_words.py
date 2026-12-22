@@ -307,7 +307,7 @@ class FrameWordTests(unittest.TestCase):
         self.assertIsNone(fw.candidates(sip.OPAQUE))
         # OPAQUE may be any local word.
         analysis = fw.FrameWordsAnalysis(b'\x70\x47', OWNER, frozenset(), frozenset(), {})
-        state = fw.WordState(('L',) * 3, frozenset(), (sip.TOP,) * 16, (None,) * 16, None)
+        state = fw.WordState(('L',) * 3, 0, (sip.TOP,) * 16, (None,) * 16, None)
         self.assertEqual(analysis.spans(state, sip.OPAQUE, 0, 4), [(-12, 0)])
         self.assertEqual(analysis.spans(state, fw.possible({-8}), 2, 2), [(-6, -4)])
         self.assertEqual(analysis.spans(state, fw.possible({-8}), None, 2), [(-12, 0)])

@@ -5286,6 +5286,56 @@ loop counter (0..2) indexes two 3-byte local arrays:
 `default_stack_index_profile.POLICY.enabled = False` restores the plain
 refusals, and a report a retry admitted then fails replay.
 
+#### Counted loops, pass by pass
+
+The analysis keeps one state per instruction. A loop that writes a local array
+element by element (`for (i = 0; i < 6; i++) t[i] = 0;`) has a variable index in
+that state, and a store through a variable index initialises nothing, so a later
+read refuses ("index range reads uninitialised local bytes"). When both forms of
+the analysis (plain, then frame words) have refused,
+`tools/stack_index_pass_partition_profile.py`
+(`default-stack-index-pass-partition-v1`) runs them once more with one state per
+loop pass:
+
+* **Loops.** A conditional branch back to H whose previous instruction compares
+  Rn with an immediate or a register. A state inside the loop is keyed by the
+  exact value Rn had when H was last entered. An edge into H without an exact Rn
+  or a bounded limit, or past 1,024 values, uses the joined state as before.
+* **Checks.** The transfer, the joins and the checks are the analysis's own, and
+  every state of every pass is checked: one pass that leaves the array, lets an
+  address escape or reads a byte an earlier pass did not write refuses.
+* **Names.** An index expression names a load or a call result by its
+  instruction, and frame words name an address the same way. The name means the
+  latest value. Where the loop-head join no longer removes a name before its
+  instruction runs again, the retry removes it from every part of the state.
+* **Records.** The report's access ranges are the hulls over the passes. An
+  access indexed on some passes and at a fixed frame address on others is checked
+  on all of them, and its range covers them all; one that is not to the frame on
+  some pass refuses. A premise row is stated only when every state that reaches
+  the site asks for the same row, and never on a constant index.
+* **Refusals.** A retry that refuses, or whose evidence a later check refuses,
+  leaves the first refusal as it was. Only a request to review premise rows or a
+  malformed premise file can replace it.
+* **Budgets.** State updates and a count of everything the stored states hold
+  are bounded, and exceeding either refuses. The count does not depend on the
+  machine. A function that uses up one of them can take a minute or two to
+  refuse, and longer on a busy machine.
+
+The rule adds no premise. It covers the owner retry and the callee retry below,
+not the opt-in selectors. Each partitioned loop has a report line, bound into the
+fingerprint, that repeats the refusal it replaced:
+
+```
+* buffer stack index pass partition: `default-stack-index-pass-partition-v1` loop 0x081468E0..0x0814690A, counter R4: 3 passes, each analysed with the counter's exact value at the head, after the analysis with one state per instruction refused (stack index: index range reads uninitialised local bytes in [-66, -60); index has no defined source (no premise can be stated))
+```
+`stack_index_pass_partition_profile.POLICY.enabled = False` takes the rule off.
+
+If one such run still grows the process by more than 512 MiB, `match.py` stops
+with `error (ResourceAbort): ... (not a verdict; rerun)` and exit status 79. That
+is neither a match nor a refusal, and no report is written. `status.py` and
+`rebuild.py` run such a source once more, and exit with the same status if it is
+stopped again.
+
 #### On the default path: a call-free body refused over its own frame address in IP
 
 agbcc can hoist a local array's base into IP (R12) before a loop and never

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import resource_abort
 from rompath import rom_path
 import re
 import subprocess
@@ -141,10 +142,10 @@ def compiled_rebuild(root, requested_output=None):
             arguments = saved_profile_arguments(report.decode("utf-8"), root, address)
             if arguments:
                 profile_reports[report_path] = report
-            result = subprocess.run(
+            # A run stopped for its memory use twice is no failed match: ResourceAbort leaves main (exit 79).
+            result = resource_abort.run(
                 [sys.executable, str(matcher), "--root", str(root),
-                 f"{address:08X}", "--no-write", "--emit", str(emitted), *arguments],
-                capture_output=True, text=True)
+                 f"{address:08X}", "--no-write", "--emit", str(emitted), *arguments])
             if result.returncode:
                 detail = (result.stderr or result.stdout).strip()
                 raise ValueError(f"0x{address:08X}: matching failed\n{detail}")
@@ -307,4 +308,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except resource_abort.ResourceAbort as abort:
+        sys.exit(resource_abort.leave(abort))

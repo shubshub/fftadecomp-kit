@@ -57,6 +57,7 @@ import typed_switch_outgoing_frame as typed_switch_frame
 import switch_pool_outgoing_frame as pool_switch_frame
 import switch_data_thunks
 import divsi3_profile as divsi3
+import resource_abort
 from rompath import rom_path
 
 # the status block uses block-drawing characters; Windows consoles are cp1252
@@ -410,7 +411,7 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
             if not write_reports:
                 # The saved report must be exactly the one this compile would write.
                 command += ["--check-report", "--no-write"]
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = resource_abort.run(command)
             output = result.stdout.splitlines()
             ok = result.returncode == 0 and "verdict MATCH - byte identical" in output
             compared = any(line.startswith("report  identical to the saved ") for line in output)
@@ -522,7 +523,7 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
             if not write_reports:
                 # The saved report must be exactly the one this compile would write.
                 command += ["--check-report", "--no-write"]
-            result = subprocess.run(command, capture_output=True, text=True)
+            result = resource_abort.run(command)
             verdict = next((line for line in result.stdout.splitlines() if line.startswith("verdict ")), "")
             if not verdict.startswith("verdict HAND-ASM (sanctioned)"):
                 # Say what match.py said instead (shubshub/fftadecomp-kit#681): its verdict, or the
@@ -832,4 +833,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except resource_abort.ResourceAbort as abort:
+        sys.exit(resource_abort.leave(abort))
