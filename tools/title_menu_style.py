@@ -90,7 +90,7 @@ def check_arrays(data, instructions, policy):
     for site, (start, _) in STORES.items():
         require(
             analysis.records[site] == ["store", 1, start, start + 2, 0]
-            and all(b in states[site].init for b in range(start, start + 3))
+            and not indexed.byte_mask(start, start + 3) & ~states[site].init
             and analysis.frame_check(states[site], start, start + 2, 1, load=True)
             is None,
             "all three style bytes must be initialized and inside the local frame",

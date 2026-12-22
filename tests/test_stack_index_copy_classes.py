@@ -107,7 +107,7 @@ class CopyClassTests(unittest.TestCase):
             for group in groups:
                 for register in group:
                     labels[register] = group[0]
-            return sip.State((), frozenset(), tuple([sip.TOP] * 16), tuple([None] * 16), None,
+            return sip.State((), 0, tuple([sip.TOP] * 16), tuple([None] * 16), None,
                              sip.classes(labels))
 
         def together(joined, *registers):
@@ -132,7 +132,7 @@ class FarJumpTests(unittest.TestCase):
         analysis.far_jumps = {address: address + 8}
         labels = list(range(16))
         labels[14] = 4                                  # mov lr, r4 earlier: LR in r4's class
-        state = sip.State((), frozenset(), tuple([sip.TOP] * 16), tuple([None] * 16), None,
+        state = sip.State((), 0, tuple([sip.TOP] * 16), tuple([None] * 16), None,
                           sip.classes(labels))
         (target, after), = analysis.step(state, address)
         self.assertEqual(target, address + 8)

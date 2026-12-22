@@ -91,6 +91,7 @@ import signal
 from contextvars import ContextVar
 from rompath import rom_path
 from refusal import Refusal
+import resource_abort
 from contextlib import contextmanager
 from pathlib import Path
 from match_evidence import (BUFFER_SCHEMA, BUFFER_SUMMARY, CALL_SUMMARY, DATA_SCHEMA,
@@ -9185,6 +9186,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except resource_abort.ResourceAbort as abort:
+        # Stopped for its memory use: neither a match nor a refusal (its own exit code; rerun).
+        sys.exit(resource_abort.leave(abort))
     except ValueError as refusal:
         # Refusal is a deliberate refusal; any other ValueError is reported as
         # an error with its type.  Both exit 1.  FFTA_TRACEBACK=1 restores the

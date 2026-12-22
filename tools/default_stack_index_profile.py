@@ -38,14 +38,20 @@ route has it, and three differences from the opt-in route:
    destination and a non-local source marks those bytes initialised at its site for the analysis's
    load check. A local-to-local copy initialises nothing: its source may be stale.
 
+When the analysis refuses, it is run once more with the passes of counted loops kept apart
+(`stack_index_pass_partition_profile`): the same transfer and the same checks on finer states. A walk
+it does not admit keeps the refusal above.
+
 A walk the retry admits records, in the buffer proof's fingerprint and report lines: the trigger,
 the analysis evidence (proved accesses, derivations, premise rows with the accepted reviewed entry,
 frame-word records) and the copies used. The premise rows print verbatim, in that report only.
 """
+import contextlib
 import json
 from pathlib import Path
 
 import match
+import stack_index_pass_partition_profile as pass_partition
 import stack_index_precondition_profile as stack_index
 
 NAME = "default-stack-index-retry-v1"
@@ -82,19 +88,40 @@ class IndexPolicy(stack_index.Policy):
         super().__init__(owner, len(data), stack_index.SELECTOR_V2)
         self.data = bytes(data)
         self.premises = premises
+        self.pass_partition = pass_partition.Retry()
 
     def applies(self, address, data):
         return address == self.owner and bytes(data) == self.data
 
     def finish(self, data, address, instructions, copies):
         evidence = super().finish(data, address, instructions, copies)
+        with self.replaced_refusal():
+            self.admit_loads_only(evidence)
+        premises = stack_index.parse_premises(self.premises)    # a malformed file is an error of its own
+        with self.replaced_refusal():
+            self.evidence = stack_index.accept(evidence, address, premises)
+        return self.evidence
+
+    @contextlib.contextmanager
+    def replaced_refusal(self):
+        """Evidence that only the pass-partition retry admitted: when a check here refuses it, the refusal the
+        retry replaced is raised.  A request to review premise rows stays."""
+        try:
+            yield
+        except stack_index.PremiseRefusal:
+            raise
+        except ValueError:
+            if self.pass_partition.plain is not None:
+                raise self.pass_partition.plain
+            raise
+
+    @staticmethod
+    def admit_loads_only(evidence):
         for row in evidence["preconditions"]:
             if row["kind"] != "load":
                 stack_index.refuse(f"the {row['kind']} at 0x{row['site']:08X} needs a runtime premise "
                                    f"({row['expression']} < {row['bound']}); on the default path premise rows "
                                    f"admit loads only")
-        self.evidence = stack_index.accept(evidence, address, stack_index.parse_premises(self.premises))
-        return self.evidence
 
 
 def snapshot(root):
@@ -170,6 +197,7 @@ def lines(record):
     for site, destination, count in record["copies"]:
         out.append(f"* buffer stack index initialisation: copy helper 0x{COPY_HELPER:08X} at 0x{site:08X} writes "
                    f"entry_SP{destination:+#x}..{destination + count:+#x} from a non-local source")
+    out.extend(pass_partition.lines(evidence, address))
     out.extend("* buffer " + line[2:] for line in stack_index.precondition_lines(evidence))
     return out
 

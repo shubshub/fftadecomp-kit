@@ -50,7 +50,8 @@ BUFFER = "* buffer "              # every default_stack_index_profile.lines line
 PREFIX = "* buffer callee "
 # The report fields (text before the first colon) of the lines, one per kind of the owner retry's lines.
 FIELDS = ("* buffer callee stack index", "* buffer callee stack index access",
-          "* buffer callee stack index initialisation", "* buffer callee stack index premise",
+          "* buffer callee stack index initialisation", "* buffer callee stack index pass partition",
+          "* buffer callee stack index premise",
           "* buffer callee stack index frame words")
 SCALAR = "a callee premise row uses a register that carries a caller frame address as a value"
 
@@ -123,7 +124,8 @@ def retry(proof, address, data, walk, error, caller_pointers):
         copies = default_index.copies(proof)
     finally:
         proof.index_policy = saved
-    check_caller_pointers(policy.evidence, caller_pointers)
+    with policy.replaced_refusal():
+        check_caller_pointers(policy.evidence, caller_pointers)
     record = {"policy": NAME, "address": address, "trigger": str(error),
               "copies": sorted([site, destination, count] for site, (destination, count) in copies.items()),
               "evidence": json.loads(json.dumps(policy.evidence, sort_keys=True))}

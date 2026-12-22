@@ -58,8 +58,10 @@ F8. A *possible* stack address is a register the core may hold as an exact stack
 F9. A load through an address this analysis owns is initialised when the same address value
     (one identity per defining instruction) was stored through at the same displacement with
     at least the same width on every path since; byte-level initialisation still covers the
-    rest.  Joins keep an identity or a fact only when both paths hold it, so none reaches its
-    own defining instruction again.
+    rest.  An identity is a tagged name, ``("id", instruction)``.  Joins keep an identity or a fact
+    only when both paths hold it, so none reaches its own defining instruction again; where passes
+    of a counted loop are kept apart, that join is missing and the driver retires the name instead
+    (``stack_index_pass_partition_profile``).
 F10. A whole scalar word stored at a fixed offset keeps its value range but not its derivation;
     a register loaded from it, or stored to it, mirrors it until either is written, and a
     compare-and-branch refinement of the register refines the word.  Every write that may reach
@@ -138,13 +140,6 @@ def drop_zero(expr):
     if expr is not None and expr[0] == "bin" and expr[1] == "add" and expr[2] == ZERO:
         return expr[3]
     return expr
-
-
-def variable(expr):
-    """Whether a derivation reads anything that is not a constant (an entry register, a call
-    result or a load)."""
-    return expr[0] in ("entry", "ret", "ld") or any(variable(part) for part in expr[1:]
-                                                    if type(part) is tuple)
 
 
 def possible(offsets):
@@ -422,6 +417,7 @@ class FrameWordsAnalysis(sip.Analysis):
         self.returned = returned or {}
         self.initialised = False
         self.pointer_words, self.spilled, self.identity_loads = set(), set(), set()
+        self.other_loads = set()    # loads checked without an identity fact, in some state
         self.calls, self.swis, self.call_sites = {}, set(), set()
 
     # ---- words --------------------------------------------------------------------
@@ -470,7 +466,7 @@ class FrameWordsAnalysis(sip.Analysis):
 
     def premise(self, state, site, width, load, c, texpr, tlo, tmod, disp):
         texpr = drop_zero(texpr)
-        if c is not None and texpr is not None and not variable(texpr):
+        if c is not None and texpr is not None and not sip.variable(texpr):
             # The same index on every run: a premise on it is always true or always false, and
             # neither is a premise to review (a reloaded constant word makes this common).
             return f"index is the constant {sip.render(texpr)} (no premise can be stated)"
@@ -512,6 +508,11 @@ class FrameWordsAnalysis(sip.Analysis):
                 state.mirrors = state.mirrors + ((register, word),)
             return
         value = self.read(state, register)
+        if self.check and self.partition is not None and site in self.spills and \
+                not (whole and is_pointer(value)):
+            # ``spilled`` is a union over passes: each pass must track the word the core deferred.
+            sip.refuse(f"deferred stack-address spill at 0x{site:08X} is not a tracked local word "
+                       f"on every pass")
         if is_pointer(value):
             if not whole:
                 self.fail("stack address stored outside a whole allocated local word")
@@ -542,6 +543,11 @@ class FrameWordsAnalysis(sip.Analysis):
         deferred = site in self.accesses
         if base[0] == "A" and not base[4] and constant and not deferred:
             offset = base[1] + displacement + (0 if index is None else index[1])
+            if load and self.check:
+                self.other_loads.add(site)
+            if self.check and self.partition is not None:
+                self.partition.accesses[site] = self.partition.accesses.get(site, 0) + 1
+                self.partition.fixed(self, state, site, offset, width, load)
             return self.fixed(state, site, offset, width, load, value_register)
         if base[0] == "O":
             at = displacement + (0 if index is None else index[1]) if constant else None
@@ -554,8 +560,8 @@ class FrameWordsAnalysis(sip.Analysis):
         try:
             super().access(state, site, base_register, displacement, index_register, width, load,
                            value_register, signed)
-            if self.initialised and self.check:
-                self.identity_loads.add(site)
+            if load and self.check:
+                (self.identity_loads if self.initialised else self.other_loads).add(site)
         finally:
             self.initialised = False
         if (deferred or sip.is_ranged(base)) and base[0] == "A" and (index is None or index[0] == "S"):
@@ -578,9 +584,10 @@ class FrameWordsAnalysis(sip.Analysis):
     # ---- identities (F9) ----------------------------------------------------------
     def identify(self, state, site, register):
         # No holder or fact of this identity reaches its own instruction: the state there joins
-        # the path that first reaches it, which has none, so a new value needs no clean-up.
+        # the path that first reaches it, which has none, or the driver retired the name before
+        # this step (stack_index_pass_partition_profile.retire), so a new value needs no clean-up.
         if sip.is_ranged(state.regs[register]) and state.regs[register][0] == "A":
-            state.ids[register] = site
+            state.ids[register] = ("id", site)
 
     def derive(self, state, site, destination, left, right):
         super().derive(state, site, destination, left, right)
@@ -636,7 +643,10 @@ class FrameWordsAnalysis(sip.Analysis):
             # ``step`` gives it back as POISON unless the callee surely overwrites it.
             state.regs[register], state.exprs[register] = sip.TOP, None
         if self.check and reach is not None:
-            self.calls[site] = (target, reach, sorted(reads), dead)
+            found = (target, reach, sorted(reads), dead)
+            if self.partition is not None:
+                found = self.partition.call(site, self.calls.get(site), found)
+            self.calls[site] = found
             self.swis |= swis
         return [register for register in dead if register not in writes]
 
@@ -769,25 +779,8 @@ class FrameWordsAnalysis(sip.Analysis):
 
     def run(self):
         exprs = tuple(("entry", n) if n < 4 else None for n in range(16))
-        entry = WordState((), frozenset(), tuple([sip.TOP] * 16), exprs, None)
-        states, visits, pending, updates = {self.address: entry}, {}, [self.address], 0
-        while pending:
-            site = pending.pop()
-            for successor, outgoing in self.step(states[site], site):
-                if successor is sip.EXIT or outgoing is None:
-                    continue
-                outgoing.freeze()
-                visits[successor] = visits.get(successor, 0) + 1
-                merged = self.join_states(states.get(successor), outgoing, successor, visits[successor])
-                if merged != states.get(successor):
-                    updates += 1
-                    if updates > sip.MAX_UPDATES:
-                        sip.refuse("value-range proof budget exhausted")
-                    states[successor] = merged
-                    pending.append(successor)
-        self.check = True
-        for site in sorted(states):
-            self.step(states[site], site)
+        entry = WordState((), 0, tuple([sip.TOP] * 16), exprs, None)
+        states = self.fixpoint(entry)
         unproved = {site for site in self.spills if site in states} - self.spilled
         if unproved:
             sip.refuse(f"deferred stack-address spill at 0x{min(unproved):08X} is not a tracked local word")
@@ -795,7 +788,8 @@ class FrameWordsAnalysis(sip.Analysis):
 
     def frame_words_evidence(self):
         return {"schema": SCHEMA, "pointer_words": sorted(self.pointer_words),
-                "spills": sorted(self.spilled), "identity_loads": sorted(self.identity_loads),
+                "spills": sorted(self.spilled),
+                "identity_loads": sorted(self.identity_loads - self.other_loads),
                 "calls": [[site, target, reach, reads, dead]
                           for site, (target, reach, reads, dead) in sorted(self.calls.items())],
                 "unwalked": sorted(self.call_sites - set(self.calls)),

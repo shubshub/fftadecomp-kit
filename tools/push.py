@@ -50,6 +50,7 @@ import sys
 from rompath import rom_path
 from match_evidence import valid_match_verdict
 import empty_body_profile as empty_body
+import resource_abort
 import plausible
 
 KIT = os.path.dirname(os.path.realpath(__file__))
@@ -141,6 +142,11 @@ def check_matches(root, badge="", jobs=1, worker_processes=0):
     if worker_processes:
         cmd += ["--worker-processes", str(worker_processes)]
     code, out = run(cmd, cwd=root)
+    if code == resource_abort.EXIT:
+        log("    STOPPED  the verification used too much memory and gave no verdict; run this again.")
+        for line in out.strip().splitlines()[-12:]:
+            log(f"    {line}")
+        return False
     if code != 0:
         log("    FAIL  the progress block is stale or a source does not match.")
         for line in out.strip().splitlines()[-12:]:
