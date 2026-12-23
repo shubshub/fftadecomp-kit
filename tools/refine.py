@@ -25,12 +25,18 @@ Run after analyze.py, before split.py:
 It rewrites config/functions.json and symbols/functions.txt in place, and
 refuses to write anything it cannot corroborate - a return has to fall inside
 the span, and the span must not reach into the next entry.
+
+A corrected or added row gets the count the owner profiles compare it with: the
+instructions reached from the entry, without pool words and jump-table entries.
+Where that counter gives no answer the row is left as it was, with the reason.
+Every other row, and its line in symbols/functions.txt, is left untouched.
 """
 import json
 import os
 import re
 import struct
 import sys
+from pathlib import Path
 
 ROM_BASE = 0x08000000
 
@@ -162,7 +168,7 @@ def verified_extents(repo):
     for name in sorted(os.listdir(reports)):
         if not name.endswith(".md"):
             continue
-        text = open(os.path.join(reports, name), encoding="utf-8").read()
+        text = Path(reports, name).read_text(encoding="utf-8")
         if "MATCH - byte identical" not in text:
             continue
         m = re.search(r"MATCH - byte identical\**\s*-?\s*(\d+)/(\d+) bytes", text)
@@ -172,15 +178,29 @@ def verified_extents(repo):
     return out
 
 
+def instruction_count(rom, funcs, entry):
+    """(instructions reached in the entry's span, None), or (None, why the counter cannot tell)."""
+    import owner_admission_profile as owner
+
+    if entry.get("mode") != "thumb":
+        return None, "the instruction counter reads Thumb code only"
+    a, end = int(entry["rom"], 16), int(entry["end"], 16)
+    seen = owner.refine(rom[a - ROM_BASE:end - ROM_BASE], a, json.dumps(funcs))
+    if not seen["cfg_closed"]:
+        return None, "no instruction count: " + "; ".join(seen["partial_reasons"])
+    return seen["instrs"], None
+
+
 def main():
     repo = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
     from rompath import rom_path
-    rom = open(rom_path(repo), "rb").read()
+    rom = Path(rom_path(repo)).read_bytes()
 
     cfg_path = os.path.join(repo, "config", "functions.json")
-    funcs = json.load(open(cfg_path))
+    funcs = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
     by_start = {int(f["rom"], 16): f for f in funcs}
     starts = sorted(by_start)
+    before = {a: f["end"] for a, f in by_start.items()}
 
     extents = verified_extents(repo)
     fixed, skipped = [], []
@@ -202,7 +222,6 @@ def main():
             skipped.append((addr, f"would reach into 0x{nxt:08X}"))
             continue
         entry["end"] = f"0x{end:08X}"
-        entry["instrs"] = real // 2
         fixed.append((a, old, real))
 
     # Callees the index has never seen.  A matched function's call targets
@@ -226,7 +245,6 @@ def main():
             if e and e > t and has_return(rom, t, e):
                 leaves.append(t)
 
-    added = 0
     skipped_overlap = []
     for t in sorted(leaves):
         e = extent_after_return(rom, t, t + 0x400)
@@ -242,10 +260,9 @@ def main():
             skipped_overlap.append((t, clash))
             continue
         funcs.append({"rom": f"0x{t:08X}", "end": f"0x{e:08X}", "mode": "thumb",
-                      "instrs": (e - t) // 2, "kind": "call"})
+                      "instrs": 0, "kind": "call"})
         starts = sorted(starts + [t])
         by_start[t] = funcs[-1]
-        added += 1
 
     # Spans cut at a conditional branch, repaired from the ROM itself.
     #
@@ -254,7 +271,7 @@ def main():
     # profile, for instance, wants an exact mapped span, and a truncated span
     # is why it has none.  So this pass does not need a report: a conditional
     # branch cannot end a function, so the function ends at the next return.
-    extended = 0
+    extended = []
     ordered = sorted((int(f["rom"], 16), f) for f in funcs)
     for i, (a, entry) in enumerate(ordered):
         if entry.get("mode") != "thumb":
@@ -262,14 +279,17 @@ def main():
         end = int(entry["end"], 16)
         if not ends_on_conditional_branch(rom, a, end):
             continue
+        # The last word of a literal pool can look like such a branch.  When every
+        # path from the entry already ends inside the span, nothing was cut.
+        if instruction_count(rom, funcs, entry)[1] is None:
+            continue
         nxt = ordered[i + 1][0] if i + 1 < len(ordered) else end + 0x2000
         limit = min(nxt, end + 0x2000)
         found = extend_to_return(rom, a, end, limit)
         if found is None or found <= end or found > nxt:
             continue
         entry["end"] = f"0x{found:08X}"
-        entry["instrs"] = (found - a) // 2
-        extended += 1
+        extended.append(a)
 
     # Spans that end on the inter-function fill.  The ROM pads a function out
     # to the next prologue with two zero bytes; the assembler pads with
@@ -278,7 +298,7 @@ def main():
     # 110-byte function and match.py refused it: 'compiled symbol is shorter
     # than the indexed span'.  A span that ends with exactly two zero bytes
     # after a return is carrying the fill, not code.
-    trimmed = 0
+    trimmed = []
     for a, entry in by_start.items():
         if entry.get("mode") != "thumb":
             continue
@@ -300,8 +320,27 @@ def main():
         if last is None or last != end - 2:
             continue
         entry["end"] = f"0x{last:08X}"
-        entry["instrs"] = (last - a) // 2
-        trimmed += 1
+        trimmed.append(a)
+
+    # Every span is final here, so each changed row is counted once.  A row the
+    # counter cannot judge goes back to what it was; a new one is not added.
+    changed = {a for a, entry in by_start.items()
+               if a not in before or entry["end"] != before[a]}
+    uncounted = []
+    for a in sorted(changed):
+        count, why = instruction_count(rom, funcs, by_start[a])
+        if why is None:
+            by_start[a]["instrs"] = count
+        else:
+            uncounted.append((a, why))
+    for a, why in uncounted:
+        skipped.append((f"{a:08X}", why))
+        changed.discard(a)
+        if a in before:
+            by_start[a]["end"] = before[a]
+        else:
+            funcs.remove(by_start.pop(a))
+    added = sum(a not in before for a in changed)
 
     funcs.sort(key=lambda f: int(f["rom"], 16))
 
@@ -322,41 +361,33 @@ def main():
 
     sym = os.path.join(repo, "symbols", "functions.txt")
     if os.path.exists(sym):
-        lines = [ln for ln in open(sym, encoding="utf-8").read().splitlines()
+        lines = [ln for ln in Path(sym).read_text(encoding="utf-8").splitlines()
                  if ln.split()]
-        # every corrected span, whichever pass corrected it: the report-driven
-        # one and the conditional-branch extension.  symbols/functions.txt used
-        # to get only the first, so a dozen spans were right in
-        # config/functions.json and still short in the text file - and
-        # match.py reads the text file.
-        ends = {f"{a:08X}": (real, a + real) for a, _, real in fixed}
-        for a, entry in by_start.items():
-            key = f"{a:08X}"
-            if key not in ends:
-                ends[key] = (int(entry["end"], 16) - a, int(entry["end"], 16))
+        # A line is rewritten when its span changed here or disagrees with
+        # config/functions.json: match.py reads the text file.
+        rows = {f"{a:08X}": entry for a, entry in by_start.items()}
         out = []
         for ln in lines:
             parts = ln.split()
-            if parts[0] in ends:
-                size, end = ends[parts[0]]
-                parts[1] = f"{end:08X}"
-                parts[2] = f"{size:>5}"
-                parts[3] = f"{size // 2:>3}"
-            out.append(" ".join(parts))
-        for t in sorted(leaves):
-            if any(ln.split()[0] == f"{t:08X}" for ln in out):
-                continue
-            e = extent_after_return(rom, t, t + 0x400)
-            if e:
-                out.append(f"{t:08X} {e:08X}     {e - t:>5}    "
-                           f"{(e - t) // 2:>3} call")
+            entry = rows.pop(parts[0], None)
+            if entry is not None:
+                a, end = int(entry["rom"], 16), int(entry["end"], 16)
+                if a in changed or parts[1] != f"{end:08X}":
+                    parts[1:4] = f"{end:08X}", f"{end - a:>5}", f"{entry['instrs']:>3}"
+                    ln = " ".join(parts)
+            out.append(ln)
+        for key, entry in rows.items():
+            a, end = int(entry["rom"], 16), int(entry["end"], 16)
+            if a not in before:
+                out.append(f"{key} {end:08X}     {end - a:>5}    {entry['instrs']:>3} call")
         out.sort(key=lambda ln: ln.split()[0])
         with open(sym, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("\n".join(out) + "\n")
 
-    print(f"refined: {len(fixed)} span(s) corrected from reports, "
-          f"{trimmed} trimmed of trailing fill, "
-          f"{extended} extended past a conditional branch, "
+    kept = lambda group: sum(a in changed for a in group)
+    print(f"refined: {kept(a for a, *_ in fixed)} span(s) corrected from reports, "
+          f"{kept(trimmed)} trimmed of trailing fill, "
+          f"{kept(extended)} extended past a conditional branch, "
           f"{added} callee/leaves added, {len(funcs):,} entries")
     for addr, why in skipped:
         print(f"  left alone: {addr} ({why})")
