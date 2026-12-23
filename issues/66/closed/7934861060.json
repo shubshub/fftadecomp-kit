@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "4a5eafce4005ae68e4ad2a7a712ef41de0403df7f3dce61e1fd2083fd2c9de2f",
+    "acknowledged_cursor": 7934861060,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "4a5eafce4005ae68e4ad2a7a712ef41de0403df7f3dce61e1fd2083fd2c9de2f",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0800E110\",\"who\":\"set14\",\"note\":\"byte-identical; its verifier rule is in review\"}",
+      "created_at": "2026-12-22T02:48:55Z",
+      "id": 7934861060,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-22T02:48:55Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "dcd5c936643dc03249a4b1ca3f9055be8e0801e945cc679c08bd613b6087da02",
+    "result": {
+      "address": "0x0800E110",
+      "claim_id": 7934861060,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 7934861060,
+      "status": "accepted",
+      "who": "set14"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "1e4ebf042ac4057a30a769091cbd6c671335f705f0595c13131704d18565937c",
+    "acknowledged_cursor": 8011884463,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "1e4ebf042ac4057a30a769091cbd6c671335f705f0595c13131704d18565937c",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0800E110\",\"who\":\"set14\",\"claim_id\":7934861060,\"reason\":\"matched; merged in shubshub/fftadecomp#414\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-23T22:49:29Z",
+      "id": 8011884463,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-23T22:49:29Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "fb3c13aebe979d072b6ffe4f9e4f2a056593d75a04465baf33e39ea774d3f83c",
+    "result": {
+      "address": "0x0800E110",
+      "claim_id": 7934861060,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8011884463,
+      "status": "accepted",
+      "who": "set14"
+    }
+  }
+}
