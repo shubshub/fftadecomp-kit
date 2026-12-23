@@ -20,7 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import match
 import match_evidence as evidence
+import data_buffer_profile as data_buffer
 import store_bound_premise_profile as store_bound
+# A module, not its classes: importing a TestCase class would make it run here again.
+import test_owner_switch_buffers as switch_tests
 
 BASE = match.ROM_BASE
 CALLER = ("push {r4, lr}\nsub sp, #4\nadds r4, r0, #0\nmov r1, sp\nadds r0, r4, #0\nbl callee\n"
@@ -464,6 +467,19 @@ class StoreBoundTests(unittest.TestCase):
         ((_, _, _, _, _, first), (_, _, _, _, _, second)) = sorted(proof.loop_replays[self.callee])
         self.assertEqual(sorted(set(first) | set(second)), [(0, 2), (2, 2), (4, 2), (6, 2)])
 
+    def test_the_plain_walks_passes_keep_the_stack_index_retry(self):
+        # Behind the trigger the owner loads a byte of its local at an unknown index below 4, which only the
+        # default stack-index retry proves: the plain walk has that retry, so both of its passes do.
+        self.build(caller=CALLER.replace("ldr r0, [sp]\n", "movs r1, #3\nands r1, r4\nmov r2, sp\nstr r1, [sp]\n"
+                                                            "ldrb r0, [r2, r1]\nmovs r2, #0\n"))
+        with self.assertRaises(ValueError) as caught:
+            self.run_walk(self.make_proof())
+        self.assertEqual(str(caught.exception), self.trigger())
+        _, proof = store_bound.walk(self.make_proof, self.run_walk, self.body, BASE, None,
+                                    self.premises([(self.callee, self.site, 2)]))
+        self.assertEqual(proof.store_bound_retry["trigger"], self.trigger())
+        self.assertEqual(len(proof.stack_index_retry["evidence"]["accesses"]), 1)
+
     def test_the_fingerprint_binds_the_record(self):
         self.build()
         _, proof = self.walk(self.premises([(self.callee, self.site, 2)]))
@@ -721,6 +737,115 @@ class StoreBoundTests(unittest.TestCase):
             store_bound.StoreBounds(BASE, {(self.callee, self.site): 2, (self.callee, self.site + 4): None})
 
 
+class OwnerSwitchTests(unittest.TestCase):
+    """The owner's own guarded table (owner_switch_buffer_profile): the typed-data proof's walk of it takes the
+    reviewed store bounds, and no other retry.  test_owner_switch_buffers' assembled owner, whose cases 0 and 2
+    pass sp and sp+4 of an 8-byte local to the 0812E4F4 loop."""
+
+    setUp = switch_tests.OwnerSwitchTests.setUp
+    fixture = switch_tests.OwnerSwitchTests.fixture
+    refinement = switch_tests.OwnerSwitchTests.refinement
+    linked = switch_tests.OwnerSwitchTests.linked
+    CASES = dict(case0="mov r1, sp\nbl callee", case2="add r1, sp, #4\nbl callee",
+                 callee=LOOP.format(extra="").replace("bl query", "bl child"))
+    # Case 1 loads a byte of the local at an unknown index below 4: only the default stack-index retry
+    # (default_stack_index_profile) proves it, and the owner switch walk has none.
+    INDEXED = "movs r1, #3\nands r1, r4\nmov r2, sp\nstr r1, [sp]\nldrb r0, [r2, r1]\nmovs r2, #0"
+
+    def owner(self, **change):
+        f = self.fixture(**dict(self.CASES, **change))
+        code = f["rom"][switch_tests.B - BASE:switch_tests.C - BASE]
+        (site,) = [offset for offset in range(0, len(code) - 1, 2) if code[offset:offset + 2] == bytes.fromhex("3480")]
+        return f, switch_tests.B + site
+
+    def entry(self, site, bound, review="fixture: at most two qualifying results", callee=switch_tests.B):
+        return json.dumps({f"0x{switch_tests.A:08X}": {"review": review, "rows": [
+            {"callee": f"0x{callee:08X}", "site": f"0x{site:08X}", "bound": bound}]}}).encode()
+
+    def prove(self, f, **options):
+        calls, words = self.linked(f)
+        return data_buffer.prove(f["data"], switch_tests.A, f["rom"], f["mapping"], b"{}", calls, {},
+                                 index=f["index"], switch_relocations=words, **options)
+
+    def refusal(self, f, **options):
+        with self.assertRaises(ValueError) as caught:
+            self.prove(f, **options)
+        return str(caught.exception)
+
+    def trigger(self, site):
+        # The local of case 2 has two halfwords left: its third store, at sp+8, is the first outside the frame.
+        return (f"buffer callee 0x{switch_tests.B:08X}: bounded loop replay at 0x{site:08X}: 2-byte strh at "
+                f"caller sp+8: buffer access is unaligned or outside allocated local words")
+
+    def test_a_reviewed_bound_admits_the_owner_and_states_both_records(self):
+        f, site = self.owner()
+        instructions, proof, schema, _ = self.prove(f, store_bound_premises=self.entry(site, 2))
+        self.assertEqual(schema, data_buffer.SCHEMA)
+        self.assertEqual({item.address for item in instructions}, proof.owner_switch.instructions)
+        record = proof.store_bound_retry
+        self.assertEqual((record["address"], record["trigger"]), (switch_tests.A, self.trigger(site)))
+        self.assertEqual(record["rows"], [{"callee": f"0x{switch_tests.B:08X}", "site": f"0x{site:08X}", "bound": 2}])
+        # Both calls are bounded, each at its own site: three replayed states of each run a third store.
+        self.assertEqual([row[:2] + row[3:] for row in record["pruned"]], [[switch_tests.B, site, 3]] * 2)
+        self.assertEqual({row[2] for row in record["pruned"]}, set(self.linked(f)[0]))
+        # At most two halfwords from sp and from sp+4 were written.
+        self.assertEqual({write for *_, writes in proof.loop_replays[switch_tests.B] for write in writes},
+                         {(0, 2), (2, 2), (4, 2), (6, 2)})
+        lines = proof.loop_replay_lines()
+        kinds = [line.split(":")[0] for line in lines]
+        self.assertEqual([kind for kind in kinds if kind != "* buffer loop replay"],
+                         ["* buffer owner switch", "* buffer store bound", "* buffer store bound row",
+                          "* buffer store bound row", "* buffer store bound premise"])
+
+    def test_without_an_entry_the_refusal_prints_it(self):
+        f, site = self.owner()
+        self.assertEqual(self.refusal(f), self.trigger(site))         # the rule is off without the file argument
+        for premises, why in ((None, "none found"), (self.entry(site, 3), "a bound lets a store leave the allocated "
+                                                                          "local words")):
+            with self.subTest(why=why):
+                message = self.refusal(f, store_bound_premises=premises)
+                self.assertTrue(message.startswith(self.trigger(site) + "; default store-bound retry: store bound: "
+                                                   f"the replayed stores of 0x{switch_tests.A:08X} need a reviewed "
+                                                   f"entry in {store_bound.PREMISES_PATH} that repeats these rows "
+                                                   f"({why})"), message)
+                self.assertIn('"bound": 2', message)
+        with patch.object(store_bound.POLICY, "enabled", False):
+            self.assertEqual(self.refusal(f, store_bound_premises=self.entry(site, 2)), self.trigger(site))
+
+    def test_another_refusal_is_raised_unchanged_and_not_retried(self):
+        # The fixture's own callee, which stores past the local that case 1 passes.
+        f = self.fixture(case1="add r0, sp, #8\nbl callee")
+        plain = self.refusal(f)
+        self.assertIsNone(store_bound.triggered(ValueError(plain)))
+        walks = []
+        walk = switch_tests.owner_switch.walk
+        with patch.object(switch_tests.owner_switch, "walk", lambda *args, **options: walks.append(1) or
+                          walk(*args, **options)):
+            self.assertEqual(self.refusal(f, store_bound_premises=self.entry(switch_tests.B, 2)), plain)
+        self.assertEqual(len(walks), 1)
+
+    def test_a_second_refusal_behind_the_trigger_keeps_the_trigger(self):
+        # Every case is walked in the retry too: behind the trigger, case 1 returns the address of the local.
+        alone = self.refusal(self.fixture(case1="mov r0, sp"), store_bound_premises=None)
+        self.assertEqual(alone, "local stack pointer escapes through a return register")
+        f, site = self.owner(case1="mov r0, sp")
+        self.assertEqual(self.refusal(f), self.trigger(site))
+        self.assertEqual(self.refusal(f, store_bound_premises=self.entry(site, 2)), self.trigger(site))
+
+    def test_the_passes_have_no_stack_index_retry(self):
+        # Alone, the variable index refuses on the owner switch walk, and the retry of the plain walk takes it.
+        # Behind the trigger it keeps the trigger: the store-bound passes are the owner switch walk, no wider, and
+        # an admitted owner's two passes never enter that retry either.
+        import default_stack_index_profile as default_index
+        alone = self.refusal(self.fixture(case1=self.INDEXED), store_bound_premises=None)
+        self.assertTrue(default_index.POLICY.triggered(ValueError(alone)), alone)
+        f, site = self.owner(case1=self.INDEXED)
+        with patch.object(default_index, "walk", side_effect=AssertionError("a stack-index retry")), \
+                patch.object(default_index, "retry", side_effect=AssertionError("a stack-index retry")):
+            self.assertEqual(self.refusal(f, store_bound_premises=self.entry(site, 2)), self.trigger(site))
+            f, site = self.owner()
+            self.assertIsNotNone(self.prove(f, store_bound_premises=self.entry(site, 2))[1].store_bound_retry)
+
 
 # ---- native: match.py issues the reports, and replay checks them --------------------------------
 NATIVE_LOOP = LOOP.format(extra="").replace("bl query", "bl func_08000500")
@@ -746,6 +871,38 @@ void func_08000200(void *unit)
     data_02000000[1] = entries[1];
 }
 """
+# The owner's own five-entry table, typed or untyped, two of whose cases read a u16[2] the loop filled.
+SWITCH_C = """typedef unsigned short u16;
+extern u16 data_02000000[];
+extern int func_08000400(void *unit, u16 *out);
+int func_08000200(void *unit, unsigned int kind)
+{
+    u16 entries[2];
+
+    func_08000400(unit, entries);
+    switch (kind) {
+    case 0:
+        return entries[0];
+    case 1:
+        data_02000000[0] = 5;
+        return 1;
+    case 2:
+        return entries[1] + 3;
+    case 3:
+        return 7;
+    case 4:
+        data_02000000[1] = 3;
+        return 2;
+    }
+    return 0;
+}
+"""
+# The typed owner with a function literal beside its table, which only the function-literal proof takes.
+LITERAL_SWITCH_C = SWITCH_C.replace("int func_08000200(", "extern void func_08000600(void (*hook)(void));\n"
+                                    "extern void func_08000700(void);\nint func_08000200(").replace(
+    "    switch (kind) {", "    func_08000600(func_08000700);\n    switch (kind) {")
+UNTYPED_SWITCH_C = SWITCH_C.replace("extern u16 data_02000000[];\n", "").replace(
+    "data_02000000[0] = 5;", "unit = 0;").replace("data_02000000[1] = 3;", "unit = 0;")
 
 
 def native_tools():
@@ -762,10 +919,18 @@ class StoreBoundNativeTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
 
-    def tree(self, name, source):
+    def tree(self, name, source, **opt_in):
         import test_data_buffer_calls as fixtures
-        root = fixtures.build(self.base / name, source, [("func_08000400", NATIVE_LOOP),
-                                                         ("func_08000500", QUERY)])
+        real = match.link_calls
+
+        def link(*args, **options):
+            # The fixture's own link takes the caller's table as match.py's default path does.
+            return real(*args, **(options if "switch_relocations" in options else
+                                  dict(options, switch_relocations={}, allow_switch_data=True, **opt_in)))
+        with patch.object(match, "link_calls", link):
+            root = fixtures.build(self.base / name, source, [
+                ("func_08000400", NATIVE_LOOP), ("func_08000500", QUERY), ("func_08000600", "bx lr"),
+                ("func_08000700", "bx lr")])
         rom = (root / "baserom.bin").read_bytes()
         loop = rom[fixtures.CALLEES - BASE:fixtures.CALLEES - BASE + 0x100]
         # The site is the loop's `strh r4, [r6]` (0x8034).
@@ -799,6 +964,7 @@ class StoreBoundNativeTests(unittest.TestCase):
                 self.entry(root, fixtures.A, site, 2)
                 self.assertFalse(evidence.report_matches(report, root, fixtures.A))
             self.assertTrue(evidence.report_matches(report, root, fixtures.A))
+        return report
 
     def test_the_plain_path_issues_and_replays(self):
         self.issue("plain", PLAIN_C, evidence.STACK_BUFFER_SCHEMA)
@@ -885,8 +1051,63 @@ class StoreBoundNativeTests(unittest.TestCase):
                       f"at its bound: the code itself runs the store more often than its row allows", output)
 
     def test_the_composed_data_buffer_proof_issues_and_replays(self):
-        import data_buffer_profile as data_buffer
         self.issue("data", DATA_C, data_buffer.SCHEMA)
+
+    def test_an_owner_with_its_own_table_issues_and_replays(self):
+        for name, source in (("switch", SWITCH_C), ("untyped", UNTYPED_SWITCH_C)):
+            with self.subTest(owner=name):
+                report = self.issue(name, source, data_buffer.SCHEMA)
+                self.assertEqual(sum(line.startswith(switch_tests.owner_switch.LINE + ": ")
+                                     for line in report.splitlines()), 1)
+
+    def test_an_owner_on_the_function_literal_proof_keeps_its_refusal(self):
+        # match.py passes no store-bound file there; the replay passes it for every owner, so the proof itself
+        # must leave the rule off.
+        root, fixtures, site = self.tree("literal", LITERAL_SWITCH_C, owner_switch_literals=True)
+        self.entry(root, fixtures.A, site, 2)
+        code, output, report = fixtures.run(root)
+        self.assertNotEqual(code, 0, output)
+        self.assertIsNone(report)
+        refusal = (f"buffer callee 0x08000400: bounded loop replay at 0x{site:08X}: 2-byte strh at caller sp+4: "
+                   "buffer access is unaligned or outside allocated local words")
+        self.assertTrue(output.rstrip().endswith(refusal), output)
+        prove, premises, passed = data_buffer.prove, store_bound.snapshot(root), []
+
+        def with_the_file(*args, **options):
+            passed.append(options["owner_switch_literals"])
+            return prove(*args, **dict(options, store_bound_premises=premises))
+        code, report = switch_tests.forced_main(root, [(data_buffer, "prove", with_the_file)])
+        self.assertEqual(passed, [True])
+        self.assertIsNone(report)
+        self.assertTrue(str(code).endswith(refusal), code)
+
+    def test_owners_that_divide_issue_and_replay_inside_the_division_leaf_retry(self):
+        # The 080C13C8 shape: a compiler remainder beside the bounded local, without and with the owner's own table.
+        import test_signed_remainder_leaf as division
+        runtime = division.approved_rom()
+        if runtime is None:
+            self.skipTest("FFTA_ROM must reference the approved ROM")
+        for name, source, schema in (
+                ("divide", PLAIN_C.replace("entries[0] + entries[1]", "(short)entries[0] % 101 + entries[1]"),
+                 evidence.STACK_BUFFER_SCHEMA),
+                ("divide_switch", SWITCH_C.replace("entries[1] + 3", "(short)entries[1] % 101"), data_buffer.SCHEMA)):
+            with self.subTest(owner=name):
+                root = division.build(self.base / name, source, [("func_08000400", NATIVE_LOOP),
+                                                                 ("func_08000500", QUERY)], runtime=runtime)
+                site = 0x08000400 + (root / "baserom.bin").read_bytes()[0x400:0x500].index(bytes.fromhex("3480"))
+                code, output, report = division.run(root)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("that repeats these rows (none found)", output)
+                self.entry(root, division.A, site, 2)
+                code, output, report = division.run(root)
+                self.assertEqual(code, 0, output)
+                self.assertIn(f"* verification: `{schema}`", report.splitlines())
+                self.assertTrue(division.leaf_lines(report))
+                self.assertEqual(sum(line.startswith("* buffer store bound row: ") for line in report.splitlines()), 1)
+                with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+                    self.assertTrue(evidence.report_matches(report, root, division.A))
+                    self.entry(root, division.A, site, 1)
+                    self.assertFalse(evidence.report_matches(report, root, division.A))
 
 
 if __name__ == "__main__":
