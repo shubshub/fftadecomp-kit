@@ -15,8 +15,9 @@ a fact about the game, not about the code.
 
 That refusal (`TRIGGER`, the whole message: callee chain, site, store, caller offset) is the only
 trigger; every walk that does not refuse with it is the walk it was before.  After it, and only
-then, the same walk (with the default stack-index retry, `default_stack_index_profile.walk`) is
-run again with a `StoreBounds` attached (`proof.store_bounds`), in two passes:
+then, the same walk (with the default stack-index retry, `default_stack_index_profile.walk`, where the
+walk has one: the owner switch walk does not) is run again with a `StoreBounds` attached
+(`proof.store_bounds`), in two passes:
 
 1. **Measure.** Rows are the trigger's (callee, site) and every row of the owner's reviewed entry.
    In the bounded loop replay of a row's callee, each path counts the executions of each row site
@@ -58,7 +59,8 @@ store at any other site keeps its checks and its refusal.
 
 Scope: rows apply only inside the bounded loop replay of an inspected callee (never to the owner's
 own instructions), only to the default stack-argument walk of match.py's plain path and of the
-composed data-buffer proof, and to their replays (`match_evidence.buffer_report_matches`,
+composed data-buffer proof, the latter also where it walks an owner's own jump table
+(`owner_switch_buffer_profile`), and to their replays (`match_evidence.buffer_report_matches`,
 `data_buffer_profile.verify_source`, and the legacy buffer replay of
 `function_thunk_profile.verify_source`), and only behind `POLICY` (disabled: the trigger is raised
 unchanged).
@@ -315,7 +317,7 @@ class CallBounds:
                              f'more often than its row allows')
 
 
-def run_pass(make_proof, run, data, address, index_premises, bounds):
+def run_pass(make_proof, run, data, address, index_premises, bounds, stack_index):
     import default_stack_index_profile as default_index
 
     def bounded():
@@ -324,14 +326,18 @@ def run_pass(make_proof, run, data, address, index_premises, bounds):
             raise ValueError('store bound retry requires a fresh stack-argument buffer proof')
         proof.store_bounds = StoreBounds(address, bounds)
         return proof
+    if not stack_index:
+        proof = bounded()
+        return run(proof), proof
     return default_index.walk(bounded, run, data, address, index_premises)
 
 
-def retry(error, make_proof, run, data, address, index_premises, premises):
+def retry(error, make_proof, run, data, address, index_premises, premises, stack_index=True):
     """After a trigger refusal ``error``: measure, compare with the reviewed entry, then prune.
 
     Anything but a trigger (or the policy disabled) raises ``error`` unchanged.  Returns
-    (instructions, proof) of the pruned pass."""
+    (instructions, proof) of the pruned pass.  ``stack_index=False``, for the owner switch walk, runs
+    each pass without the default stack-index retry, which that walk does not have."""
     trigger = triggered(error)
     if trigger is None or not POLICY.enabled:
         raise error
@@ -339,7 +345,7 @@ def retry(error, make_proof, run, data, address, index_premises, premises):
     needed = dict.fromkeys(sorted({trigger, *reviewed}))
     while True:
         try:
-            _, measured = run_pass(make_proof, run, data, address, index_premises, needed)
+            _, measured = run_pass(make_proof, run, data, address, index_premises, needed, stack_index)
         except ValueError as reason:
             if NOT_A_STORE in str(reason):
                 raise ValueError(f'{error}; default store-bound retry: {reason}') from reason
@@ -374,7 +380,7 @@ def retry(error, make_proof, run, data, address, index_premises, premises):
             f'frame allows are shown, and each must be proved from the ROM (a smaller proved bound is also '
             f'accepted); add:\n{text}', {f'0x{address:08X}': proposal})
     try:
-        instructions, proof = run_pass(make_proof, run, data, address, index_premises, reviewed)
+        instructions, proof = run_pass(make_proof, run, data, address, index_premises, reviewed, stack_index)
         bounds = proof.store_bounds
         unused = sorted(key for key in reviewed
                         if not any(key == (callee, site) for callee, site, _ in bounds.pruned))

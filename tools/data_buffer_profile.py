@@ -373,8 +373,9 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     retry (default_stack_index_profile) of the two plain walks below; the owner switch, the
     menu list frame and the map record loader keep their own walks.
     store_bound_premises, the decomp's reviewed callee store-bound file (or None without one),
-    serves the reviewed store-bound retry (store_bound_premise_profile) of the plain-path walk;
-    False, the default, leaves that rule off for callers that do not pass the file.
+    serves the reviewed store-bound retry (store_bound_premise_profile) of the plain-path walk and
+    of the plain proof's owner switch walk, whose passes keep that walk's own rules (no stack-index
+    retry); False, the default, leaves that rule off for callers that do not pass the file.
     readonly_initializer, the link's readonly_initializer_profile binding, types the owner's literal
     words that address the bound `.rodata` initialiser; the manifest records it.
     frame_thunks, the owner switch frame thunks schema's opt-in (match.py's retried default link and
@@ -468,8 +469,18 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         # The owner's own jump table: the plain proof takes it, or the function-literal proof with its opt-in
         # (owner_switch_buffer_profile, owner_switch_literal_profile).
         import owner_switch_buffer_profile as owner_switch
-        instructions = owner_switch.walk(proof, data, address, calls, switch_relocations, frame_thunks,
-                                         function_literals=owner_switch_literals)
+        run = lambda candidate: owner_switch.walk(candidate, data, address, calls, switch_relocations, frame_thunks,
+                                                  function_literals=owner_switch_literals)
+        try:
+            instructions = run(proof)
+        except ValueError as error:
+            if store_bound_premises is False or schema != SCHEMA:
+                raise
+            # The reviewed callee store bounds, the only retry of the plain proof's owner switch walk: each
+            # pass is that same walk, which has no stack-index retry.  Any other refusal is raised unchanged.
+            import store_bound_premise_profile as store_bound
+            instructions, proof = store_bound.retry(error, rebuild, run, data, address, premises,
+                                                    store_bound_premises, stack_index=False)
     elif schema == FUNCTION_SCHEMA:
         walk = lambda candidate: match.verify_leaf_instructions(
             data, address, True, calls, buffer_proof=candidate, menu_list_frame=frame)

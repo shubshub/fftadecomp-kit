@@ -1242,7 +1242,9 @@ class OptInSiteTests(unittest.TestCase):
         # The plain-path walks of match.py, its replay and the function thunk reach closure.walk through
         # store_bound_premise_profile.walk, whose own retry follows the default ones.
         expected = {("match.py", "verify_function_buffers"): ["closure.walk"],
-                    ("data_buffer_profile.py", "prove"): ["closure.retry", "closure.retry", "store_bound.retry"],
+                    # store_bound.retry twice: the plain path's walk, and the plain proof's owner switch walk.
+                    ("data_buffer_profile.py", "prove"): ["closure.retry", "closure.retry", "store_bound.retry",
+                                                          "store_bound.retry"],
                     ("match_evidence.py", "buffer_report_matches"): ["store_bound.walk"],
                     ("function_thunk_profile.py", "verify_source"): ["store_bound.walk"],
                     ("store_bound_premise_profile.py", "walk"): ["closure.walk"]}

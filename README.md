@@ -5583,6 +5583,14 @@ the fingerprint and recomputed by replay:
 * the STORE premise line, which binds the owner's entry by the SHA-256 of its
   canonical JSON (only that entry, so other entries do not change the report).
 
+The composed data-buffer proof runs the same retry when it walks an owner's
+own guarded jump table (`owner_switch_buffer_profile`), typed or untyped, in
+issue and replay. That walk has no stack-index retry, so neither pass has one:
+a walk that needs both keeps the trigger. `func_0812E6E0` is such an owner. It
+passes two `u16[2]` to `func_0812E55C` before a 15-entry table. An owner with
+function literals is proved on the function-literal proof, which has no
+store-bound retry.
+
 `store_bound_premise_profile.POLICY.enabled = False` raises the trigger
 unchanged.
 
