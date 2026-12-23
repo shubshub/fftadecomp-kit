@@ -185,6 +185,19 @@ class RuntimeSummaries:
     def covers(address):
         return covers(address)
 
+    # What an inspection writes here (match.BufferCallProof._snapshot_ledgers).  The proved
+    # components stay: they are facts about the pinned bytes, not about one inspection.
+    LEDGERS = ('sites', 'observations')
+
+    def snapshot(self):
+        return tuple(dict(getattr(self, name)) for name in self.LEDGERS)
+
+    def restore(self, saved):
+        for name, values in zip(self.LEDGERS, saved):
+            ledger = getattr(self, name)
+            ledger.clear()
+            ledger.update(values)
+
     def prove(self, target):
         import canonical_integer_scalar_inventory as integer
         import match

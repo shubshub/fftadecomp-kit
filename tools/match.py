@@ -4181,7 +4181,7 @@ Ledgers = collections.namedtuple("Ledgers", (
     "forward_releases", "forward_callee_releases", "store_bounds", "motion", "spline", "released_rows", "released_kills",
     "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
     "closure_captures", "forward_reserved_records", "conflicted_joins", "released_joins", "callee_index_retries",
-    "call_via_premise_uses"))
+    "call_via_premise_uses", "runtimes"))
 
 # What an inspection's records in each ledger are, for the dead-register proof kept over an inspection that needed a
 # premise (dead_register.DeadStackRegisters.prefer):
@@ -4207,7 +4207,7 @@ LEDGER_KINDS = dict(
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
     image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence",
     conflicted_joins="evidence", released_joins="evidence", callee_index_retries="premise",
-    call_via_premise_uses="premise")
+    call_via_premise_uses="premise", runtimes="evidence")
 
 
 def _ledger_premised(name, before, after):
@@ -4717,7 +4717,8 @@ class BufferCallProof:
             closure_captures=closure.capture_snapshot(self),
             conflicted_joins=set(self.conflicted_joins), released_joins=set(self.released_joins),
             callee_index_retries=set(self.callee_index_retries),
-            call_via_premise_uses=set(self.call_via_premise_uses))
+            call_via_premise_uses=set(self.call_via_premise_uses),
+            runtimes=self.runtime_summaries.snapshot() if self.runtime_summaries is not None else None)
 
     def _premised_since(self, saved, now=None):
         """The "premise" ledgers (``LEDGER_KINDS``) in which an inspection since ``saved`` (``_snapshot_ledgers``;
@@ -4793,6 +4794,8 @@ class BufferCallProof:
             self.switch_callees.records.update(saved.switches)
         if saved.dead is not None:
             self.dead_registers.restore(saved.dead)
+        if saved.runtimes is not None:
+            self.runtime_summaries.restore(saved.runtimes)
         closure.capture_restore(self, saved.closure_captures)
 
     def _replayed_arguments(self, address, arguments, stack, incoming, protected, **context):
