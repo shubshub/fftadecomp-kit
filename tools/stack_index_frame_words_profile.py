@@ -481,7 +481,7 @@ class FrameWordsAnalysis(sip.Analysis):
         return problem
 
     # ---- accesses -----------------------------------------------------------------
-    def fixed(self, state, site, offset, width, load, register):
+    def fixed(self, state, site, offset, width, load, register, signed=False):
         """A fixed-offset access to the frame (F3, F4, F10)."""
         word = offset - offset % 4
         entry = word_entry(state, word)
@@ -499,9 +499,9 @@ class FrameWordsAnalysis(sip.Analysis):
             result = sip.TOP
             if whole and entry is not None:
                 result = entry[0]
-            elif width == 1:
+            elif width == 1 and not signed:
                 result = ("S", 0, 255, 0)
-            elif width == 2:
+            elif width == 2 and not signed:
                 result = ("S", 0, 0xFFFF, 0)
             self.write(state, register, result)
             if whole:
@@ -548,7 +548,7 @@ class FrameWordsAnalysis(sip.Analysis):
             if self.check and self.partition is not None:
                 self.partition.accesses[site] = self.partition.accesses.get(site, 0) + 1
                 self.partition.fixed(self, state, site, offset, width, load)
-            return self.fixed(state, site, offset, width, load, value_register)
+            return self.fixed(state, site, offset, width, load, value_register, signed)
         if base[0] == "O":
             at = displacement + (0 if index is None else index[1]) if constant else None
             self.through_possible(state, self.spans(state, base, at, width), load,
