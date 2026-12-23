@@ -1,4 +1,11 @@
-"""The two mutually exclusive synchronous task initializers used by USA 080DCFE4."""
+"""The two mutually exclusive synchronous task initializers used by USA 080DCFE4 and 080DD09C.
+
+Each starter tests bit 7 of its object's flags and starts one of two tasks through the same
+scheduler BL. OWNERS holds one reviewed entry per starter: its exact body, frame, callback
+literals and the fragments that build and pass each descriptor. The callbacks, the scheduler
+and the installed copy are common to both and are checked once per proof.
+"""
+from collections import namedtuple
 from hashlib import sha256
 from pathlib import Path
 import struct
@@ -8,13 +15,76 @@ import scheduler_descriptor_lifetime as lifetime
 import scheduler_event_definition as event
 from scheduler_entry_profile import require
 
-OWNER, CREATE = 0x080DCFE4, 0x080DD082
 EFFECT, DELAY = 0x080DC55C, 0x080DCAD4
 CALLBACKS = {
     EFFECT: (1398, 'b0f66d500a3c111e45ec981de977b106af6440111f5c4b2469793a8382d6f5ad'),
     DELAY: (232, '66a2094ce841eefc89046e04d0601d60d8e642fe53fd0db2ee68ccf4e2cafc17'),
 }
-BINDINGS = dict(calls=[[158, 'func_08005B6C']], functions=[[108, 'func_080DC55C'], [164, 'func_080DCAD4']],
+# desc and payload are byte offsets from SP; initialized counts the payload bytes the owner writes.
+Arm = namedtuple('Arm', 'size payload desc initialized')
+ARMS = {EFFECT: Arm(56, 0, 12, 12), DELAY: Arm(12, 68, 40, 10)}
+# create is the one scheduler BL and join the first instruction both arms reach, from joined.
+# literals are (offset, callback). locals and saved count the words of the frame at the call.
+# stores lists every STR, STRB and STRH of the body. overrides are (BEQ, STRB, parameter byte):
+# a second write to a parameter byte that already holds its default. kept is (register, SP
+# offset) of a frame address the effect arm leaves there across the call: R6 only, which the
+# wrapper overwrites before it reads any register but R0-R3 and R8.
+Owner = namedtuple('Owner', 'bytes sha256 instructions create exit join joined literals locals saved '
+                            'fragments stores overrides kept')
+OWNERS = {
+    0x080DCFE4: Owner(
+        bytes=184, sha256='cf24b04613eba38ece78d32295519ad93004a5fd55a1d3671e7db7c12f82a28d',
+        instructions=87, create=0x080DD082, exit=0x080DD09A, join=0x080DD080,
+        joined=(0x080DD04E, 0x080DD07E), literals=((108, EFFECT), (164, DELAY)), locals=20, saved=7,
+        fragments=(
+            (0x080DD03E, (
+                'add r2, sp, #0xc', 'mov r0, r8', 'strh r0, [r2, #0x14]', 'strh r6, [r2, #0x16]',
+                'mov r1, sp', 'str r1, [sp, #0x10]', 'ldr r0, [pc, #4]', 'movs r1, #0x38', 'b #0x80dd080')),
+            (0x080DD074, (
+                'add r2, sp, #0x28', 'mov r1, sb', 'strh r1, [r2, #0x14]', 'str r0, [r2, #4]',
+                'ldr r0, [pc, #8]', 'movs r1, #0xc', 'ldr r3, [sp, #0x70]', 'bl #0x8005b6c'))),
+        stores=(0x080DD026, 0x080DD02A, 0x080DD02E, 0x080DD034, 0x080DD038, 0x080DD03C, 0x080DD042,
+                0x080DD044, 0x080DD048, 0x080DD068, 0x080DD06C, 0x080DD06E, 0x080DD070, 0x080DD072,
+                0x080DD078, 0x080DD07A),
+        overrides=(), kept=()),
+    0x080DD09C: Owner(
+        bytes=270, sha256='6450a8651c6f653f99acfc4f337300fbdd425d92f5f6edde0dacaaef4cfd17f9',
+        instructions=128, create=0x080DD18C, exit=0x080DD1A8, join=0x080DD18A,
+        joined=(0x080DD158, 0x080DD188), literals=((192, EFFECT), (248, DELAY)), locals=23, saved=8,
+        fragments=(
+            (0x080DD0FA, (
+                'str r7, [sp]', 'mov r0, sp', 'add r1, sp, #0x54', 'ldrb r1, [r1]', 'strb r1, [r0, #4]',
+                'movs r2, #6', 'strb r2, [r0, #5]', 'mov r1, sp', 'movs r0, #4', 'strb r0, [r1, #6]',
+                'mov r0, sp', 'strb r2, [r0, #7]',
+                'mov r2, ip', 'lsls r0, r2, #0x10', 'asrs r0, r0, #0x10', 'movs r1, #1', 'rsbs r1, r1, #0',
+                'cmp r0, r1', 'beq #0x80dd124', 'mov r0, sp', 'strb r2, [r0, #5]',
+                'mov r6, r8', 'lsls r0, r6, #0x10', 'asrs r0, r0, #0x10',
+                'cmp r0, r1', 'beq #0x80dd132', 'mov r0, sp', 'strb r6, [r0, #6]',
+                'mov r2, sl', 'lsls r0, r2, #0x10', 'asrs r0, r0, #0x10',
+                'cmp r0, r1', 'beq #0x80dd140', 'mov r0, sp', 'strb r2, [r0, #7]',
+                'ldr r6, [sp, #0x50]', 'str r6, [sp, #8]',
+                'add r2, sp, #0xc', 'add r0, sp, #0x58', 'ldrh r0, [r0]', 'strh r0, [r2, #0x14]',
+                'mov r1, sb', 'strh r1, [r2, #0x16]', 'mov r6, sp', 'str r6, [sp, #0x10]',
+                'ldr r0, [pc, #4]', 'movs r1, #0x38', 'b #0x80dd18a')),
+            (0x080DD174, (
+                'str r0, [sp, #0x44]', 'add r0, sp, #0x44', 'strb r1, [r0, #4]', 'strh r4, [r0, #6]',
+                'strb r2, [r0, #5]', 'strh r3, [r0, #8]', 'add r2, sp, #0x28', 'strh r5, [r2, #0x14]',
+                'str r0, [r2, #4]', 'ldr r0, [pc, #0xc]', 'movs r1, #0xc', 'ldr r3, [sp, #0x8c]',
+                'bl #0x8005b6c'))),
+        stores=(0x080DD0AA, 0x080DD0BA, 0x080DD0D2, 0x080DD0FA, 0x080DD102, 0x080DD106, 0x080DD10C,
+                0x080DD110, 0x080DD122, 0x080DD130, 0x080DD13E, 0x080DD142, 0x080DD14A, 0x080DD14E,
+                0x080DD152, 0x080DD174, 0x080DD178, 0x080DD17A, 0x080DD17C, 0x080DD17E, 0x080DD182,
+                0x080DD184),
+        overrides=((0x080DD11E, 0x080DD122, 5), (0x080DD12C, 0x080DD130, 6), (0x080DD13A, 0x080DD13E, 7)),
+        kept=((match.ARM_REG_R0+6, 0),)),
+}
+
+
+def bindings(address):
+    """The exact relocations of one starter: the scheduler call and its two callback literals."""
+    entry = OWNERS[address]
+    return dict(calls=[[entry.create-address, 'func_08005B6C']],
+                functions=[[at, f'func_{callback:08X}'] for at, callback in entry.literals],
                 data=[], switches=[])
 
 
@@ -85,22 +155,26 @@ def callback(proof, address):
 
 
 def bind(proof, data, address, ins, edges, calls):
-    require(address == OWNER and len(data) == 184 and len(ins) == 87 and calls == {CREATE:event.WRAPPER}
-            and sha256(data).hexdigest() == 'cf24b04613eba38ece78d32295519ad93004a5fd55a1d3671e7db7c12f82a28d',
+    entry = OWNERS[address]
+    require(len(data) == entry.bytes and len(ins) == entry.instructions and
+            calls == {entry.create: event.WRAPPER} and sha256(data).hexdigest() == entry.sha256,
             'expected complete original effect or delay task starter')
-    require([site for site, tails in edges.items() if not tails] == [0x080DD09A] and
-            set(site for site, tails in edges.items() if 0x080DD080 in tails) == {0x080DD04E,0x080DD07E},
+    require([site for site, tails in edges.items() if not tails] == [entry.exit] and
+            sorted(site for site, tails in edges.items() if entry.join in tails) == list(entry.joined),
             'unexpected task start join or return')
     # Only R3 is assigned between the two arms and the call. The callback in
     # R0 and the requested size in R1 therefore belong to the same R2 record.
-    event.sequence(data, OWNER, 0x080DD03E, [
-        'add r2, sp, #0xc', 'mov r0, r8', 'strh r0, [r2, #0x14]', 'strh r6, [r2, #0x16]',
-        'mov r1, sp', 'str r1, [sp, #0x10]', 'ldr r0, [pc, #4]', 'movs r1, #0x38', 'b #0x80dd080'])
-    event.sequence(data, OWNER, 0x080DD074, [
-        'add r2, sp, #0x28', 'mov r1, sb', 'strh r1, [r2, #0x14]', 'str r0, [r2, #4]',
-        'ldr r0, [pc, #8]', 'movs r1, #0xc', 'ldr r3, [sp, #0x70]', 'bl #0x8005b6c'])
-    require(struct.unpack_from('<I', data, 108)[0] == EFFECT | 1 and
-            struct.unpack_from('<I', data, 164)[0] == DELAY | 1, 'changed typed callback literals')
+    for start, expected in entry.fragments:
+        event.sequence(data, address, start, list(expected))
+    require(all(struct.unpack_from('<I', data, at)[0] == target | 1 for at, target in entry.literals),
+            'changed typed callback literals')
+    require(sorted(site for site, i in ins.items() if i.mnemonic in ('str', 'strb', 'strh')) == list(entry.stores),
+            'starter stores outside its reviewed sites')
+    for branch, store, byte in entry.overrides:
+        require(sorted(edges[branch]) == [branch+2, store+2] and ins[store].mnemonic == 'strb' and
+                ins[store].op_str.endswith(f', [r0, #{byte}]'), 'changed conditional parameter byte')
+    require(all(reg == match.ARM_REG_R0+6 for reg, _ in entry.kept),
+            'only R6 may hold a frame address across the scheduler call')
     wrapper, core = proof.span(event.WRAPPER), proof.span(event.CORE)
     require(wrapper[:30] == lifetime.WRAPPER_HEAD and wrapper[34:56] == lifetime.WRAPPER_TAIL
             and core[:34] == lifetime.CALLEE_HEAD and core[154:180] == lifetime.COPY + lifetime.CALL_SETUP
@@ -109,7 +183,8 @@ def bind(proof, data, address, ins, edges, calls):
     event.sequence(wrapper,event.WRAPPER,event.WRAPPER+30,['bl #0x8005954'])
     event.sequence(core,event.CORE,event.CORE+180,['bl #0x8142250'])
     event.check_payload_argument(core,proof.mapping)
-    return dict(owner=address, owner_sha256=sha256(data).hexdigest(),
+    overrides = dict(conditional_parameter_bytes=[list(row) for row in entry.overrides]) if entry.overrides else {}
+    return dict(owner=address, owner_sha256=entry.sha256, **overrides,
                 callback_phases=[callback(proof, EFFECT),callback(proof, DELAY)],
                 scheduler=dict(descriptor_bytes=28, phase_overwrite=event.CORE+174, phase=0,
                                dispatch_site=event.CORE+180,payload_offset=24,allocation_sizes=[84,40]),
@@ -125,15 +200,16 @@ def bind(proof, data, address, ins, edges, calls):
 
 
 def check_call(proof, aliases, stack, slots, constants, site):
+    entry = OWNERS[proof.root[0]]
     base=-4*len(stack)
-    require(site==CREATE and base==-108 and [i for i,w in enumerate(stack) if w[2]]==list(range(20)),
-            'unexpected 80-byte local frame or seven saved words')
-    beginning=aliases.get(match.ARM_REG_R2)
-    if beginning==base+12:
-        cb, size, payload, desc, initialized = EFFECT,56,0,12,12
-    else:
-        cb, size, payload, desc, initialized = DELAY,12,68,40,10
-    require(aliases=={match.ARM_REG_R2:base+desc} and slots=={base+desc+4:base+payload}
+    require(site==entry.create and len(stack)==entry.locals+entry.saved and
+            [i for i,w in enumerate(stack) if w[2]]==list(range(entry.locals)),
+            'unexpected local frame or saved words')
+    cb = EFFECT if aliases.get(match.ARM_REG_R2)==base+ARMS[EFFECT].desc else DELAY
+    size, payload, desc, initialized = ARMS[cb]
+    kept = entry.kept if cb==EFFECT else ()
+    require(aliases=={match.ARM_REG_R2:base+desc, **{reg:base+at for reg,at in kept}}
+            and slots=={base+desc+4:base+payload}
             and (constants or {}).get(match.ARM_REG_R0+1)==size,
             'changed branch descriptor, payload, task size or ambient frame alias')
     for start,length in ((desc,28),(payload,12)):
@@ -141,15 +217,21 @@ def check_call(proof, aliases, stack, slots, constants, site):
             proof.access(base+byte,1,stack)
     arm=dict(callback=cb,size=size,descriptor=[desc,desc+28],parameters=[payload,payload+12],
              initialized_parameter_bytes=initialized, pointer_word=desc+4)
+    if kept:
+        # The wrapper pushes R4-R6, overwrites R6 with its second instruction and pops
+        # them at its end (WRAPPER_HEAD, WRAPPER_TAIL).  The walk follows the pushed word;
+        # the report prints a callee-saved premise per call through a pointer below it.
+        arm['kept_frame_registers'] = [[f'R{reg-match.ARM_REG_R0}', at] for reg,at in kept]
     proof.observations.setdefault(site,{})[cb]=arm
     return {}
 
 
 def manifest(proof):
-    arms=proof.observations.get(CREATE,{})
-    require(set(proof.observations)=={CREATE} and set(arms)=={EFFECT,DELAY},
+    site=OWNERS[proof.root[0]].create
+    arms=proof.observations.get(site,{})
+    require(set(proof.observations)=={site} and set(arms)=={EFFECT,DELAY},
             'both disjoint descriptor paths must reach the original scheduler')
     return dict(schema='elf-symbol-thumb-conditional-scheduler-descriptor-payload-calls-v1',
                 runtime_dependencies=proof.runtime_dependencies, environment=proof.environment,
                 effect_or_delay=proof.effect_or_delay,
-                observations=[dict(site=CREATE,arms=[arms[EFFECT],arms[DELAY]])])
+                observations=[dict(site=site,arms=[arms[EFFECT],arms[DELAY]])])

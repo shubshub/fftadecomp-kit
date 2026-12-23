@@ -1087,9 +1087,9 @@ def verify(data, address, rom, mapping, index, objects, manifest=None, *, bindin
             bindings['calls'] != sorted(proof['calls'] + proof['runtime_calls']):
         raise ValueError('owner bindings do not cover every exact reached external call')
     ordinary.update(data=bindings['data'],functions=bindings['functions'])
-    if selector == local_calls.SCHEDULER_PAYLOAD and address == 0x080DCFE4:
+    if selector == local_calls.SCHEDULER_PAYLOAD:
         import effect_or_delay_task as choice
-        if bindings != choice.BINDINGS:
+        if address in choice.OWNERS and bindings != choice.bindings(address):
             raise ValueError('effect or delay starter requires its exact callback and scheduler relocations')
     if selector == local_calls.effect_registry.SELECTOR and bindings != local_calls.effect_registry.BINDINGS:
         raise ValueError('registry task starter requires its exact callback, named tables and scheduler relocations')
