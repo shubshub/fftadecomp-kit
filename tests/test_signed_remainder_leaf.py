@@ -405,15 +405,30 @@ class SignedRemainderLeafTests(unittest.TestCase):
         self.assertIn(leaf.EXCLUSION + leaf.RETRY, code)
         self.assertIn("division runtime requires its versioned nonzero-divisor proof", code)
 
-    def test_an_observed_site_without_a_record_refuses(self):
-        # The callee's inspection reaches the remainder and is refused; the dead-register rule then
-        # admits the call uninspected, but the observed site keeps needing its record.
+    def test_a_discarded_inspection_takes_its_site_with_it(self):
+        # The callee's inspection reaches the remainder and is refused, and the dead-register rule admits the
+        # call uninspected: the site is not part of the proof.
         two = (SWITCH % dict(remainder="value % 41")).replace(
             "extern void func_08000400(u16 value, u16 *out);",
             "extern void func_08000400(u16 value, u16 *out);\nextern void func_08000500(u16 value, u16 *out);").replace(
             "func_08000400(2, buffer);", "func_08000500(2, buffer);")
         root = self.fixture("dead", two, (("func_08000400", STORES), ("func_08000500", DEAD_CALLEE)))
-        self.assertRetryRefused(root, f"no numeric operand record: 0x{CALLEES + 0x104:08X}")
+        code, output, report = run(root)
+        self.assertEqual(code, 0, output)
+        self.assertTrue([line for line in report.splitlines() if line.startswith("* buffer dead register")])
+        self.assertEqual(len(leaf_lines(report)), 3)        # the summary and the owner's two sites
+        self.assertNotIn(f"0x{CALLEES + 0x104:08X}", report)
+        self.assertTrue(self.replays(report, root))
+
+    def test_the_ledgers_roll_the_sites_back(self):
+        with leaf.activated():
+            summary = leaf.summaries(b"", b"[]", b"[]")
+        summary.sites[2], summary.records[2], summary.observations["a"] = 3, [0, 2, "k"], {}
+        saved = summary.snapshot()
+        summary.sites[4], summary.records[4], summary.observations["b"] = 3, [0, 4, "k"], {}
+        summary.restore(saved)
+        self.assertEqual((set(summary.sites), set(summary.records), set(summary.observations)), ({2}, {2}, {"a"}))
+        self.assertEqual(match.LEDGER_KINDS["runtimes"], "evidence")
 
     def test_a_caller_pointer_in_r3_is_discarded_and_stated_but_r2_and_r12_refuse(self):
         root = self.fixture("scratch_r3", SWITCH % dict(remainder="value % 41"),

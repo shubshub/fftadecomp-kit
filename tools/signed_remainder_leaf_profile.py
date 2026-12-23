@@ -383,6 +383,8 @@ def summaries_class():
         from runtime_summary_profile import RuntimeSummaries
 
         class RemainderLeafSummaries(RuntimeSummaries):
+            LEDGERS = RuntimeSummaries.LEDGERS + ("records",)
+
             def __init__(self, rom, mapping, index):
                 super().__init__(rom, mapping, index)
                 self.records = {}
@@ -435,7 +437,8 @@ def summaries_class():
                 self.complete()
                 if not self.sites:
                     raise ValueError("signed remainder leaf evidence requires a summarised call")
-                common = dict(components=[self.components[key] for key in sorted(self.components)],
+                reached = set(self.sites.values()) | {ZERO_HOOK}
+                common = dict(components=[self.components[key] for key in sorted(self.components) if key in reached],
                               observations=[self.observations[key] for key in sorted(self.observations)],
                               caller_clobbers=["r0", "r1", "r2", "r3", "r12", "lr", "flags"],
                               numeric_equivalence_claim=False, termination_claim=False)
@@ -495,6 +498,7 @@ def summaries_class():
 
 
 ENTRY_NAMES = {entry: name for name, entry in ENTRIES.items()}
+ZERO_HOOK = 0x0814274C
 
 
 def operand_text(kind, value):
