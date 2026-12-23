@@ -459,6 +459,25 @@ class FrameWordTests(unittest.TestCase):
         with self.assertRaisesRegex(sip.Refusal, 'no defined source'):
             admit(frame_owner((0xA902, 0x780C, 0x4669, 0x2507, 0x550D), words=40, index=()))
 
+    def test_a_signed_narrow_fixed_load_has_no_unsigned_range(self):
+        # <before>; add r1,sp,#8; movs r2,#0; <load r4,[r1,r2]>; cmp r4,#3; bge +2; mov r1,sp; ldrb r2,[r1,r4]
+        def body(load, before=()):
+            return (*FORCE, *before, 0xA902, 0x2200, load, 0x2C03, 0xDA01, 0x4669, 0x5D0A)
+        # movs r0,#0; mvns r0,r0; str r0,[sp,#8]: the value loaded back is -1, and the access reads sp-1.
+        negative = (0x2000, 0x43C0, 0x9002)
+        for name, load in (('ldrsb', 0x568C), ('ldrsh', 0x5E8C)):
+            for before in ((), negative):
+                with self.subTest(name=name, negative=bool(before)), self.assertRaisesRegex(
+                        sip.Refusal, r'index range leaves the allocated local frame \(\[-36, 4294967260\)'):
+                    admit(frame_owner(body(load, before), index=()))
+        for name, load in (('ldrb', 0x5C8C), ('ldrh', 0x5A8C)):
+            for before in ((), negative):
+                # Unsigned, the same word gives 255 or 65535, and the compare skips the access.
+                with self.subTest(name=name, negative=bool(before)):
+                    _, (manifest, _) = admit(frame_owner(body(load, before), index=()))
+                    self.assertEqual([row[1:] for row in evidence(manifest)['accesses']], [['load', 1, -36, -34, 0]])
+                    self.assertEqual(evidence(manifest)['preconditions'], [])
+
     def test_a_fixed_store_initialises_its_bytes(self):
         # Four copied bytes and movs r0,#5; str r0,[sp,#4]: sp+0..7 is initialised for r4 < 8.
         body = FORCE + (0x2005, 0x9001, 0x4669, 0x5D08)
