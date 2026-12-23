@@ -163,12 +163,13 @@ class ConditionalLocalBufferProof(named.NamedDataBufferProof):
                 'local-buffer contracts exclude local BL and switches')
         self.root, self.calls = (address, bytes(data)), dict(calls)
         self.environment = environment_fingerprint()
-        if self.policy == SCHEDULER_PAYLOAD and address == 0x080DCFE4:
+        if self.policy == SCHEDULER_PAYLOAD:
             import effect_or_delay_task as choice
-            self.dependency_budget = 8
-            self.effect_or_delay = choice.bind(self, data, address, ins, edges, calls)
-            self.callee_frames = True
-            self.exact_alias_state_budget = 256
+            if address in choice.OWNERS:
+                self.dependency_budget = 8
+                self.effect_or_delay = choice.bind(self, data, address, ins, edges, calls)
+                self.callee_frames = True
+                self.exact_alias_state_budget = 256
         if self.policy == SCHEDULER_EVENT:
             import scheduler_event_definition as event
             self.event_definition = event.bind(self, data, address, ins, edges, calls)

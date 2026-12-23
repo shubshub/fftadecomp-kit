@@ -11310,13 +11310,22 @@ all clear writes, RNG effects and the returned pointer using the original callee
 Set `FFTA_ACTIVE_SELECTION_ROOT` to the recovered game tree to run
 `tests/test_active_entry_selection.py`.
 
-For the USA effect-or-delay starter at `080DCFE4`, the opt-in
-`conditional-scheduler-descriptor-payload-calls-v1` selector keeps the
+For the USA effect-or-delay starters at `080DCFE4` and `080DD09C`, the
+opt-in `conditional-scheduler-descriptor-payload-calls-v1` selector keeps the
 two stack layouts distinct at their common BL. It authenticates the
 synchronous zero-phase callback for each and the installed 20-byte
 copy from the effect record. The record must be readable and separate
 from the fresh task. Allocator success, valid independent manager
 storage and the IWRAM installation remain explicit premises.
+Each starter has one reviewed entry in `effect_or_delay_task.OWNERS`: its exact
+body, frame, callback literals, store sites and descriptor fragments. The entry
+of `080DD09C` also lists the three conditional stores that replace a default
+parameter byte (+5, +6 and +7), and R6, which still holds the parameter
+block's address at the effect call. The scheduler wrapper overwrites R6 before
+it reads it. The report states both. Set `FFTA_EFFECT_OR_DELAY_ROOT` to a game
+tree to run the original-code regressions in `tests/test_effect_or_delay_task.py`.
+The tree must hold both reports as this kit writes them: one written by an older
+kit fails the replay check.
 
 The USA starter at `080D3508` uses `--owner-runtime-profile conditional-effect-registry-scheduler-v1`.
 Its two eight-byte registries hold 341 and 20 entries. The owner passes the
