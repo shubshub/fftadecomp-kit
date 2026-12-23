@@ -3626,6 +3626,30 @@ def thumb_literal_stack_adjustment(instruction, data, address):
     return displacement // 4
 
 
+def thumb_shifted_stack_release(instruction, data, address):
+    """Recognize MOVS Rd,#N; LSLS Rd,Rd,#S; ADD SP,Rd only: agbcc's release of a frame too large for ADD SP,#imm.
+
+    The caller must also prove that each of the first two instructions is the next one's sole CFG
+    predecessor.  The displacement is exact and positive; like every other release it is checked
+    against the tracked frame.  No scalar constant or pointer/index fact is introduced by this rule.
+    """
+    offset = instruction.address - address
+    if instruction.size != 2 or offset < 4 or instruction.cc not in (ARM_CC_AL, ARM_CC_INVALID):
+        return None
+    addition = int.from_bytes(instruction.bytes, "little")
+    if (addition & 0xFFC7) != 0x4485:
+        return None
+    register = (addition >> 3) & 7
+    moved, shifted = struct.unpack_from("<HH", data, offset - 4)
+    if (moved & 0xFF00) != (0x2000 | (register << 8)) or (shifted & 0xF800) or \
+            (shifted & 7) != register or ((shifted >> 3) & 7) != register:
+        return None
+    value = (moved & 255) << ((shifted >> 6) & 31)
+    if not value or value % 4 or value > 4096:
+        raise ValueError("shifted stack release is not a bounded aligned displacement")
+    return value // 4
+
+
 def thumb_shifted_stack_constant(instruction, data, address):
     """Recognize MOVS Rd,#N; LSLS Rd,Rd,#S; ADD Rd,SP,Rd only.
 
@@ -4938,7 +4962,8 @@ class BufferCallProof:
                     if self.callee_frames:
                         del stack[:len(registers)]
                 elif (adjustment := thumb_stack_adjustment(instruction)) is not None or \
-                        (adjustment := thumb_literal_stack_adjustment(instruction, data, address)) is not None:
+                        (adjustment := thumb_literal_stack_adjustment(instruction, data, address)) is not None or \
+                        (adjustment := thumb_shifted_stack_release(instruction, data, address)) is not None:
                     if self.forwarded_stack_arguments:
                         self.forwarded_frame_change(aliases, depth, depth - adjustment, by_address,
                                                     writes=False, site=(address, instruction.address))
@@ -6411,6 +6436,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     far_jumps = set()
     literal_adjustments = set()
     frame_allocations = set()
+    shifted_releases = set()
     shifted_stack_constants = set()
     literal_stack_constants = set()
     if cursor is not None and path_states is not None:
@@ -6494,6 +6520,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
             adjustment = thumb_literal_stack_adjustment(instruction, data, address)
             if adjustment is not None:
                 literal_adjustments.add(current)
+            else:
+                adjustment = thumb_shifted_stack_release(instruction, data, address)
+                if adjustment is not None:
+                    shifted_releases.add(current)
         if scalar_switch_frame:
             if instruction.mnemonic.startswith(("ldm", "stm")):
                 if switch_constants_policy is ONE_FRAME_POLICY:
@@ -7242,6 +7272,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
            predecessors.get(current - 2) != {current - 4}
            for current in shifted_stack_constants):
         raise ValueError("shifted stack constant is bypassed by a control-flow edge")
+    if any(predecessors.get(current) != {current - 2} or
+           predecessors.get(current - 2) != {current - 4}
+           for current in shifted_releases):
+        raise ValueError("shifted stack release is bypassed by a control-flow edge")
     if frame_allocations:
         # A callee that saves R4-R11 leaves their values, frame addresses included, in words below the caller's SP.
         # The walk does not know those words, so SP may not move down over them: SUB SP does not write them.  (A PUSH

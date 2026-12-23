@@ -1945,6 +1945,20 @@ each kind off. `tests/test_conflicted_word_joins.py` covers every observation,
 the merge records, the ledger and two compiled owners replayed through
 `report_matches` (the second under the default stack-index retry).
 
+### Large fixed frames
+
+`sub sp, #imm` and `add sp, #imm` reach 508 bytes. agbcc allocates a larger
+frame with `ldr rN, =-size; add sp, rN` and releases it either the same way or
+with `movs rN, #a; lsls rN, rN, #b; add sp, rN`. Both walks (a function's own,
+and the one that follows a caller's pointer into a callee) take the two
+sequences as exact adjustments of SP. The instructions must be adjacent and in
+one low register, the displacement aligned, nonzero and at most 4,096 bytes,
+and no other branch may lead into the sequence. The result is checked against
+the tracked frame like any other adjustment. Any other addition of a register
+to SP refuses with `unsupported stack-pointer adjustment`. Boundaries are in
+`tests/test_literal_stack_adjustment.py` and
+`tests/test_shifted_stack_release.py`.
+
 ### Forwarded buffer pointer slots on the default path
 
 The default plain and function-literal stack-argument proofs (the frame-buffer

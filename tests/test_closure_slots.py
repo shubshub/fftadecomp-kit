@@ -290,6 +290,15 @@ class ClosureNativeTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("SP moves down after a call", output)
 
+    def test_k5_lifetime_sees_a_release_built_with_a_shift(self):
+        # MOVS, LSLS, ADD SP releases the frame like ADD SP,#imm does: nothing may be allocated after it.
+        release = "sub sp, #8\nmovs r3, #2\nlsls r3, r3, #2\nadd sp, r3\n"
+        self.refused("k5_shifted", r"descriptor word lifetime excludes allocation after deallocation",
+                     adapter_body=adapter(before_call=release + "sub sp, #8\nadd sp, #8\n"))
+        code, output, report = self.case("k5_shifted_once", adapter_body=adapter(before_call=release))
+        self.assertEqual(code, 0, output[-2000:])
+        self.assertIn("verdict MATCH", output)
+
     def test_cf1_callee_stores_of_a_frame_address_refuse(self):
         for name, source, extra in (("cf1c", OWNER, {"callback": SPILL_SELF}),
                                     ("cf1h", OWNER_WRITE, {"callback": SPILL_SELF})):

@@ -55,6 +55,8 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
             adjustment = match.thumb_stack_adjustment(item)
             if adjustment is None:
                 adjustment = match.thumb_literal_stack_adjustment(item, data, address)
+            if adjustment is None:
+                adjustment = match.thumb_shifted_stack_release(item, data, address)
             grows = item.mnemonic == 'push' or adjustment is not None and adjustment < 0
             if grows and shrunk:
                 raise ValueError('descriptor word lifetime excludes allocation after deallocation')
