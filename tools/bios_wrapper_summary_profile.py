@@ -502,7 +502,7 @@ class BiosWrapperSummaries:
                 if self.owner_states is None:
                     self.owner_states = cpuset.prove_bits(instructions, edges, owner, code,
                                                           zero_extension=True)
-                self._discharge(key, code, owner, instructions, self.owner_states)
+                self._discharge_owner(key, code, owner, instructions, edges, self.owner_states)
         # No callee-clobber record: like every uninspected call, R4-R11 survival is
         # trusted under the premise, and a loop replay that relies on it says so.
         proof.dependencies[address] = data
@@ -517,7 +517,7 @@ class BiosWrapperSummaries:
         states = cpuset.prove_bits(instructions, edges, address, data, zero_extension=True)
         for key in pending:
             try:
-                self._discharge(key, data, address, instructions, states)
+                self._discharge_owner(key, data, address, instructions, edges, states)
             except ValueError as error:
                 raise ValueError(f'buffer callee 0x{key[1]:08X}: {error}') from error
             del self.pending[key]
@@ -543,9 +543,29 @@ class BiosWrapperSummaries:
                 raise ValueError(f'buffer callee 0x{key[1]:08X}: {error}') from error
             del self.nested_pending[key]
 
-    def _discharge(self, key, data, address, instructions, states, nested=None):
+    def _discharge_owner(self, key, data, address, instructions, edges, states):
+        """_discharge of the owner's own call.  Only where that refuses a CpuSet call, R2's bits are proved
+        again with cpuset.SPILL_RULES; if they do not admit it either, the first refusal stands."""
+        import match
+        try:
+            return self._discharge(key, data, address, instructions, states)
+        except ValueError as refusal:
+            target = key[1]
+            if target != cpuset.ADDRESS or not cpuset.SPILL_SLOT_POLICY.enabled:
+                raise
+            # The walk checked the wrapper at this target, so every BL to it is a CpuSet call.
+            fills = frozenset(at for at, item in instructions.items() if item.id == match.ARM_INS_BL and
+                              len(item.operands) == 1 and item.operands[0].imm == target)
+            try:
+                spilled = cpuset.prove_spill_bits(instructions, edges, address, data, fills)
+                self._discharge(key, data, address, instructions, spilled, spill=True)
+            except ValueError:
+                raise refusal from None
+
+    def _discharge(self, key, data, address, instructions, states, nested=None, spill=False):
         """Prove one memory call's spans and kills, then record it (``nested``: the walked callee's
-        (address, span end, walk depth) when the call is that callee's own, NESTED_OWN_POLICY)."""
+        (address, span end, walk depth) when the call is that callee's own, NESTED_OWN_POLICY;
+        ``spill``: whether ``states`` rest on cpuset.SPILL_RULES)."""
         import match
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
@@ -581,6 +601,9 @@ class BiosWrapperSummaries:
         if call_kills:
             # Only a record that relies on a callee carries the key, so every other manifest is unchanged.
             record['call_kills'] = sorted(call_kills, key=lambda kill: (kill['site'], kill['register']))
+        if spill:
+            # Only a record that needed the spill-slot rule carries the key.
+            record['spill_slots'] = True
         if nested is not None:
             # Only a walked callee's own call carries the key, so every other manifest is unchanged.
             callee, end, depth = nested
@@ -740,6 +763,8 @@ class BiosWrapperSummaries:
                         memory_sites=[self.memory[key] for key in sorted(self.memory)])
         if self.memory:
             manifest['bit_rules'] = cpuset.ZERO_EXTENSION_RULES
+        if any('spill_slots' in record for record in self.memory.values()):
+            manifest['spill_rules'] = cpuset.SPILL_RULES
         return manifest
 
     def digest(self):

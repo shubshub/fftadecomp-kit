@@ -7,7 +7,8 @@ import hashlib
 import json
 from capstone import CS_GRP_CALL
 from capstone.arm_const import (ARM_CC_AL, ARM_CC_INVALID, ARM_OP_IMM,
-    ARM_OP_MEM, ARM_OP_REG, ARM_REG_PC, ARM_REG_R0)
+    ARM_OP_MEM, ARM_OP_REG, ARM_REG_LR, ARM_REG_PC, ARM_REG_R0, ARM_REG_R12,
+    ARM_REG_SP)
 
 ADDRESS = 0x0814186C
 NAME = 'func_0814186C'
@@ -25,14 +26,37 @@ ZERO_EXTENSION_RULES = (
     'zero above bit 7; MULS of values below 2**a and 2**b is below '
     '2**(a+b) when a+b<=32; LDRH is excluded (a misaligned halfword load '
     'rotates); no other instruction gains facts')
+SPILL_RULES = (
+    'spill-slot-bits-v1: LDR Rd,[SP,#k] has the known bits of the register the '
+    'last STR Rn,[SP,#k] on every path stored, while nothing else can have '
+    'written the word: the word is in the stack this function has allocated, '
+    'SP has not changed, no address of the frame has been '
+    'stored, left in a register at any other call, at a BX or at a SWI, or '
+    'used with an unknown offset as the base or index of a store, no store '
+    'through a frame address overlaps the word, and the only calls since are '
+    'CpuSet calls whose R1 and R2 hold no frame address (GBATEK: CpuSet writes '
+    'only at R1); a pointer the walk does not derive from SP is outside the '
+    'frame under the frame premise of this report')
 MASK = 0xFFFFFFFF
 MAX_UPDATES = 4096
+NUMBERED = tuple(ARM_REG_R0 + n for n in range(12)) + (ARM_REG_R12,)
+# What a call may leave changed under the conditional ordinary returning ABI.
+SCRATCH = {*NUMBERED[:4], ARM_REG_R12, ARM_REG_LR}
 LOCAL_SOURCE_CONTRACT = (
     'bounded local fill source address is used only to read one initialized '
     'unit; no numeric source-pointer observation or retention; exact source '
     'content, destination and control; opaque outputs retain raw arguments; '
     'no physical readability, physical nonalias, destination extent or '
     'termination theorem')
+
+
+class SpillSlotPolicy:
+    """The one policy object of the spill-slot rule (SPILL_RULES): ``enabled = False`` restores
+    every refusal it lifts."""
+    enabled = True
+
+
+SPILL_SLOT_POLICY = SpillSlotPolicy()
 
 
 class ConditionalVolatileInterfaces:
@@ -325,6 +349,154 @@ def prove_bits(instructions, edges, address, data, zero_extension=False):
     return states
 
 
+def thumb_store(code):
+    """(base, byte offset or None, bytes or None, stored registers, index register or None) of a Thumb
+    store, or None for any other halfword.  An offset of None is not one constant."""
+    low = lambda shift: ARM_REG_R0 + ((code >> shift) & 7)
+    listed = [ARM_REG_R0 + n for n in range(8) if code >> n & 1]
+    if code & 0xF000 == 0x5000 and (code >> 9) & 7 < 3:           # STR, STRH, STRB Rd,[Rb,Ro]
+        return low(3), None, None, [low(0)], low(6)
+    if code & 0xF800 in (0x6000, 0x7000, 0x8000):                 # STR, STRB, STRH Rd,[Rb,#imm5]
+        width = {0x6000: 4, 0x7000: 1, 0x8000: 2}[code & 0xF800]
+        return low(3), ((code >> 6) & 31) * width, width, [low(0)], None
+    if code & 0xF800 == 0x9000:                                   # STR Rd,[SP,#imm8*4]
+        return ARM_REG_SP, (code & 255) * 4, 4, [low(8)], None
+    if code & 0xFE00 == 0xB400:                                   # PUSH {rlist,LR}
+        return ARM_REG_SP, None, None, listed + [ARM_REG_LR] * (code >> 8 & 1), None
+    if code & 0xF800 == 0xC000:                                   # STMIA Rb!,{rlist}
+        return low(8), None, None, listed, None
+    return None
+
+
+def frame_address(code, frame):
+    """(register, offset from SP) a Thumb halfword forms from SP or a register of ``frame``, or None when
+    it is not one of the forms with an exact result: ADD Rd,SP,#imm; MOV Rd,Rs; ADDS/SUBS Rd,Rs,#imm3;
+    ADDS/SUBS Rd,#imm8.  An offset of None is a frame address at an unknown offset."""
+    low = lambda shift: ARM_REG_R0 + ((code >> shift) & 7)
+    moved = lambda register, delta: None if frame[register] is None else frame[register] + delta
+    if code & 0xF800 == 0xA800:
+        return low(8), (code & 255) * 4
+    if code & 0xFF00 == 0x4600:
+        number, source = (code & 7) + ((code >> 4) & 8), (code >> 3) & 15
+        if number < 13 and source == 13:
+            return NUMBERED[number], 0
+        if number < 13 and source < 13 and NUMBERED[source] in frame:
+            return NUMBERED[number], frame[NUMBERED[source]]
+    if code & 0xFC00 == 0x1C00 and low(3) in frame:
+        return low(0), moved(low(3), -((code >> 6) & 7) if code & 0x0200 else (code >> 6) & 7)
+    if code & 0xF000 == 0x3000 and low(8) in frame:
+        return low(8), moved(low(8), -(code & 255) if code & 0x0800 else code & 255)
+    return None
+
+
+def allocation(code, allocated):
+    """The bytes from SP up that the function has allocated, after a halfword that writes SP: exact for
+    PUSH, POP and ADD/SUB SP,#imm, and none for any other.  It is negative while SP is above its entry value."""
+    if code & 0xF600 == 0xB400:
+        size = 4 * (code & 0x1FF).bit_count()
+        return allocated - size if code & 0x0800 else allocated + size
+    if code & 0xFF00 == 0xB000:
+        size = 4 * (code & 127)
+        return allocated + size if code & 0x0080 else allocated - size
+    return 0
+
+
+def spill_step(instruction, site, state, data, address, fills):
+    """One instruction of prove_spill_bits: (register bits, slot bits by SP offset, frame addresses by
+    register with their SP offset or None, whether an address of the frame is known outside registers,
+    the bytes from SP up that this function has allocated)."""
+    bits, slots, frame, escaped, allocated = state
+    code = int.from_bytes(instruction.bytes, 'little')
+    call = CS_GRP_CALL in instruction.groups
+    if call or instruction.size != 2 or code & 0xFF00 in (0x4700, 0xDF00):
+        # Code this function does not contain.  An authenticated CpuSet reads R0-R2 and writes only at R1.
+        fill = call and site in fills and not {ARM_REG_R0 + 1, ARM_REG_R0 + 2} & set(frame)
+        if not fill:
+            slots, escaped = {}, escaped or bool(frame)
+        dirty = bool(SCRATCH & set(frame))
+        frame = {register: offset for register, offset in frame.items() if register not in SCRATCH}
+        if dirty:
+            frame.update(dict.fromkeys(SCRATCH))
+        bits = {register: known for register, known in bits.items() if register not in SCRATCH}
+        return bits, slots, frame, escaped, allocated
+    reads, writes = map(set, instruction.regs_access())
+    store = thumb_store(code)
+    if store is not None:
+        base, offset, width, stored, index = store
+        if set(stored) & set(frame):
+            escaped = True
+        if base == ARM_REG_SP and offset is not None:
+            slots = {k: known for k, known in slots.items() if k != offset}
+            # A word above the allocation is the caller's: the frame premise does not cover it.
+            if offset + 4 <= allocated and bits.get(stored[0], (0, 0)) != (0, 0):
+                slots[offset] = bits[stored[0]]
+        elif base in frame or index in frame:
+            start = None if offset is None or frame[base] is None else frame[base] + offset
+            slots = {} if start is None else {k: known for k, known in slots.items()
+                                              if k + 4 <= start or start + width <= k}
+    result = transfer(instruction, bits, data, address, True)
+    if code & 0xF800 == 0x9800:                                   # LDR Rd,[SP,#imm8*4]
+        result = ARM_REG_R0 + ((code >> 8) & 7), slots.get((code & 255) * 4, (0, 0))
+    bits = {register: known for register, known in bits.items() if register not in writes}
+    if result is not None and result[1] != (0, 0):
+        bits[result[0]] = result[1]
+    formed = frame_address(code, frame)
+    # A word read from memory is no frame address while none has been stored (and the frame premise).
+    loaded = code & 0xF800 in (0x9800, 0x6800, 0x7800, 0x8800) or code & 0xF000 == 0x5000 and store is None
+    derived = not loaded and bool(reads & {ARM_REG_SP, *frame})
+    frame = {register: offset for register, offset in frame.items() if register not in writes}
+    if formed is not None:
+        frame[formed[0]] = formed[1]
+    elif derived:
+        frame.update(dict.fromkeys(writes & {*NUMBERED, ARM_REG_LR}))
+    if ARM_REG_SP in writes:
+        slots, frame, allocated = {}, dict.fromkeys(frame), allocation(code, allocated)
+    return bits, {} if escaped else slots, frame, escaped, allocated
+
+
+def meet_bits(first, second):
+    met = {key: (ones & second[key][0], zeros & second[key][1])
+           for key, (ones, zeros) in first.items() if key in second}
+    return {key: known for key, known in met.items() if known != (0, 0)}
+
+
+def meet_states(first, second):
+    """What holds on both paths; a register either may leave with a frame address keeps it, and where the
+    two disagree about the allocation, no word is in it."""
+    frame = {register: first[2][register] if register in first[2] and register in second[2] and
+             first[2][register] == second[2][register] else None for register in {*first[2], *second[2]}}
+    return (meet_bits(first[0], second[0]), meet_bits(first[1], second[1]), frame,
+            first[3] or second[3], first[4] if first[4] == second[4] else -MASK)
+
+
+def prove_spill_bits(instructions, edges, address, data, fills):
+    """Each instruction's register bits by prove_bits' rules, ZERO_EXTENSION_RULES and SPILL_RULES;
+    ``fills`` are the sites whose callee is the authenticated CpuSet wrapper.
+
+    A register that may hold an address of the frame is never forgotten: where paths disagree about it,
+    its offset is unknown, and a store through it then clears every slot."""
+    if address not in instructions or set(edges) != set(instructions):
+        raise ValueError('BIOS fill bits require an exact closed native CFG')
+    states, pending, updates = {address: ({}, {}, {}, False, 0)}, [address], 0
+    while pending:
+        site = pending.pop()
+        after = spill_step(instructions[site], site, states[site], data, address, fills)
+        for successor in edges[site]:
+            if successor not in instructions:
+                raise ValueError('BIOS fill CFG escapes an instruction boundary')
+            previous = states.get(successor)
+            merged = after if previous is None else meet_states(previous, after)
+            if merged != previous:
+                updates += 1
+                if updates > MAX_UPDATES:
+                    raise ValueError('BIOS fill bit proof-state budget exhausted')
+                states[successor] = merged
+                pending.append(successor)
+    if set(states) != set(instructions):
+        raise ValueError('BIOS fill facts omit reached native instructions')
+    return {site: state[0] for site, state in states.items()}
+
+
 class BiosFillProof:
     def __init__(self, data, address, rom, mapping, index, calls, *, one_object_word_switch=False,
                  zero_extension=False):
@@ -361,6 +533,22 @@ class BiosFillProof:
         self.zero_extension = zero_extension
         self.states = prove_bits(instructions, edges, address, data, zero_extension)
         self.observations = set()
+        self.cfg = instructions, edges
+        self.spill_states = None
+        self.spill_sites = set()
+
+    def spilled(self, site):
+        """R2's bits at a fill with SPILL_RULES as well, or None when the rule is off or proves nothing.
+        Asked only where the register facts refuse, so it changes no proof they admit."""
+        if not SPILL_SLOT_POLICY.enabled:
+            return None
+        if self.spill_states is None:
+            try:
+                self.spill_states = prove_spill_bits(*self.cfg, self.address, self.data, frozenset(
+                    call for call, target in self.calls.items() if target == ADDRESS))
+            except ValueError:
+                return None
+        return self.spill_states[site].get(ARM_REG_R0 + 2)
 
     def check_call(self, site, aliases, stack):
         import match
@@ -373,12 +561,23 @@ class BiosFillProof:
         # Unknown width is conservatively a complete aligned 32-bit source unit.
         width = 2 if zeros & (1 << 26) else 4
         offset = aliases[ARM_REG_R0]
-        match.BufferCallProof.access(offset, width, stack)
+        try:
+            match.BufferCallProof.access(offset, width, stack)
+        except ValueError:
+            spilled = self.spilled(site)
+            if spilled is None or not spilled[0] & (1 << 24) or not spilled[1] & (1 << 26):
+                raise
+            (ones, zeros), width = spilled, 2
+            match.BufferCallProof.access(offset, width, stack)
+            self.spill_sites.add(site)
         self.observations.add((site, offset, width, ones, zeros))
         return {}
 
     def manifest(self):
-        extra = dict(bit_rules=ZERO_EXTENSION_RULES) if self.zero_extension else {}
+        extra = dict(bit_rules=ZERO_EXTENSION_RULES) if self.zero_extension or self.spill_sites else {}
+        if self.spill_sites:
+            # Only a proof that needed the rule carries the keys, so every other manifest is unchanged.
+            extra.update(spill_rules=SPILL_RULES, spill_sites=sorted(self.spill_sites))
         return dict(schema=SCHEMA, contract=CONTRACT, **extra,
                     owner=[self.address, len(self.data), hashlib.sha256(self.data).hexdigest()],
                     dependency=[ADDRESS, len(self.wrapper), hashlib.sha256(self.wrapper).hexdigest()],
