@@ -949,8 +949,13 @@ summary. Existing unframed schemas remain accepted without report churn.
 The frame proof protects the saved registers, the saved return address and the frame words whose
 contents the walk relies on only against the stores it can place: through SP, and through a tracked
 stack alias, in the root walk and in every walked callee. A store through any other base is not
-checked, and a call or SWI is walked only when a frame address reaches it. Inside walked code every
-SP-derived value is tracked, and an escape is refused or premised by its own line. That a pointer from
+checked, and a call or SWI is walked only when a frame address reaches it. Inside walked code
+every SP-derived value is tracked, and an escape is refused or premised by its own line, with one
+exception: a callee that saves R4-R11 leaves their values below its caller's SP, and the walk does not
+record a frame address left there by such a push. SP may therefore not move down after a call, over
+words the callee may have left (`SP moves down after a call`; `tests/test_stack_reallocation.py`). A
+later callee that reads a word of its own frame before writing it could still find the address there;
+the premise below covers it, and no line of its own states it. That a pointer from
 outside (an incoming argument, a word read from memory, a result of code that is not walked, an
 absolute address) never addresses the live frame, and that code the walk does not inspect does not
 write it, is assumed, not proved. This holds on every framed walk, buffer proof or not, so every MATCH

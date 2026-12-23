@@ -39,8 +39,8 @@ from test_motion_wrapper_summary import approved_rom, compiler_present, decomp_r
 
 SOLVER, DIV, MUL = 0x08008480, 0x08142280, 0x08142A20
 OWNER = 0x08200000
-SPILL, NEST, REREAD, FORWARDER, LEAF, READER, MAYBE, WALKER, CALLBACK, KEEPER, RESERVER = (
-    OWNER + 0x1000 * n for n in range(1, 12))
+NEST, REREAD, FORWARDER, LEAF, READER, MAYBE, WALKER, CALLBACK, KEEPER, RESERVER = (
+    OWNER + 0x1000 * n for n in range(2, 12))
 
 RET0 = [0xbc01, 0x4700]                              # pop {r0}; bx r0
 VIA_R3, VIA_R4 = (match.RUNTIME_HELPERS[f'_call_via_{name}'] for name in ('r3', 'r4'))
@@ -51,16 +51,14 @@ COUNT3 = [0x2003]
 SP_DOWN = [0xb090, 0x9800, 0x2100, 0x7001, 0xb010]   # sub sp, #0x40; ldr r0, [sp]; strb 0, [r0]; add sp, #0x40
 
 
-def recover(callee):
-    """push {lr}; str r1, [sp]; bl SPILL (leaves r0 at entry SP-8); sub sp, #8 puts that word at SP+0; r1 = its r1;
-    r2 = r3 = 0x02000000; r0 = 3; call; return."""
-    return [0xb500, 0xb081, 0x9100, SPILL, 0xb082, 0x9902, 0x2202, 0x0612, 0x2302, 0x061b, 0x2003, callee, 0xb003, *RET0]
+def recover(*between):
+    """push {lr}; sub sp, #4; str r0, [sp]; ``between``; r2 = r3 = 0x02000000; r0 = 3; call the solver; return."""
+    return [0xb500, 0xb081, 0x9000, *between, 0x2202, 0x0612, 0x2302, 0x061b, 0x2003, SOLVER, 0xb001, *RET0]
 
 
 BODIES = {
-    SPILL: [0xb500, 0xb081, 0x9000, 0x2000, 0xb001, 0xbc02, 0x4708],              # str r0, [sp] and return
     NEST: [0xb500, 0xb081, 0x9000, *ZERO, *COUNT3, SOLVER, 0xb001, *RET0],        # passes its r0 as the workspace
-    REREAD: recover(SOLVER),
+    REREAD: recover(0xb001, 0xb081),                                              # add sp, #4; sub sp, #4
     FORWARDER: [0xb500, 0xb090, 0x9000, 0xab04, 0x2100, 0x2200, *COUNT3, SOLVER, 0xb010, *RET0],   # r3 = its own sp+0x10
     LEAF: [0x2003, 0x4770],                                                       # returns 3
     READER: [0xb090, 0x9a00, 0xb010, 0x2000, 0x2200, 0x4770],                     # reads the word at entry SP-0x40
@@ -357,8 +355,9 @@ class StandInRuleTests(unittest.TestCase):
         self.refuses('a local address in r0, r12 or lr', [0xab08, 0x469c], WORKSPACE, ZERO, COUNT3, [SOLVER])
 
     def test_a_released_word_as_the_fifth_argument(self):
-        # REREAD puts a word that still holds sp+0x40 at the solver's entry SP; the walk refuses its twin's read too.
+        # REREAD releases the word it wrote sp+0x40 to and takes it back: it is at the solver's entry SP, still unwritten.
         self.refuses('the fifth argument is a released word', [0xa810, 0xa904, REREAD])
+        walk(self.rows, {**BODIES, SOLVER: self.tokens, REREAD: recover()}, owner([0xa810, 0xa904, REREAD]))   # kept
 
     def test_a_word_a_runtime_may_overwrite(self):
         images = stand_images()

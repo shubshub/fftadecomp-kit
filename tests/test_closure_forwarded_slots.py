@@ -27,7 +27,7 @@ SLOT_REFUSAL = "unsupported buffer pointer use or escape"
 def forwarding_adapter():
     """The adapter forwards the pointer it reloaded from the closure (&found) to the callback as its fifth
     (stack) argument: a forwarding store made inside a closure-slot walk."""
-    return (f"push {{r4, lr}}\nadds r4, r1, #0\nbl 0x08000600\nldr r1, [r4]\nsub sp, #8\nstr r1, [sp]\n"
+    return (f"push {{r4, lr}}\nadds r4, r1, #0\nsub sp, #8\nbl 0x08000600\nldr r1, [r4]\nstr r1, [sp]\n"
             f"ldr r2, [r4, #4]\nbl 0x{R2T:08X}\nadd sp, #8\npop {{r4}}\npop {{r1}}\nbx r1")
 
 

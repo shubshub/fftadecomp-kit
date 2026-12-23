@@ -214,9 +214,12 @@ class FrameWordTests(unittest.TestCase):
                 admit(frame_owner((0x4668, CALLEE, 0x9003) + ACCESS), **callee(0x4770))
 
     def test_identity_ends_at_a_release(self):
-        # movs r0,#7; strb r0,[r1]; add sp,#4; sub sp,#4; ldrb r0,[r1]: the word was released.
-        with self.assertRaisesRegex(sip.Refusal, 'uninitialised|no array bytes'):
-            admit(frame_owner((0x4669, 0x1909, 0x2007, 0x7008, 0xB001, 0xB081, 0x7808), index=RANGED))
+        # movs r0,#7; strb r0,[r1]; add sp,#4; sub sp,#4; ldrb r0,[r1]: the word was released.  All of it is ahead of
+        # the copy call: after a call the core walk refuses SUB SP itself (test_stack_reallocation).
+        store = (*RANGED, 0x4669, 0x1909, 0x2007, 0x7008)
+        with self.assertRaisesRegex(sip.Refusal, 'uninitialised.*no array bytes'):
+            admit(frame_owner(ACCESS, index=(*store, 0xB001, 0xB081, 0x7808)))
+        admit(frame_owner(ACCESS, index=(*store, 0x7808)))          # without the release the byte just stored is read
 
     # ---- F8: possible stack addresses ----------------------------------------------------
     # mov r0,sp; bl callee (bx lr): the core keeps R0 = sp+0 as the callee's returned alias.
@@ -480,9 +483,12 @@ class FrameWordTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'no defined source'):
                     admit(frame_owner((0x2000, 0x9001) + write + RELOAD, index=index), **kwargs)
         # add sp,#4; sub sp,#4 releases sp+0 and allocates it again: movs r0,#0; str r0,[sp,#0];
-        # ...; ldr r0,[sp,#0]; mov r1,sp; strb r5,[r1,r0]
-        with self.assertRaisesRegex(ValueError, 'no defined source'):
-            admit(frame_owner((0x2000, 0x9000, 0xB001, 0xB081, 0x9800, 0x4669, 0x540D)))
+        # ...; ldr r0,[sp,#0]; mov r1,sp; strb r5,[r1,r0], ahead of the copy call (after a call the core walk
+        # refuses SUB SP itself)
+        use = (0x9800, 0x4669, 0x540D)
+        with self.assertRaisesRegex(sip.Refusal, 'no defined source'):
+            admit(frame_owner(ACCESS, index=(*MASKED, 0x2000, 0x9000, 0xB001, 0xB081, *use)))
+        admit(frame_owner(ACCESS, index=(*MASKED, 0x2000, 0x9000, *use)))       # the same without the release
         # A callee that leaves the word alone keeps it.
         _, (manifest, _) = admit(frame_owner((0x2000, 0x9001, CALLEE) + RELOAD), **callee(0x4770))
         self.assertEqual(evidence(manifest)['preconditions'], [])
@@ -620,7 +626,17 @@ class FrameWordTests(unittest.TestCase):
         spill = (0x4668, 0x9003) + ACCESS
         with self.assertRaisesRegex(sip.Refusal, 'call after a pointer-bearing local word was released'):
             admit(frame_owner(spill, tail=(0xb004, CALLEE, 0xbcf0, 0xbc02, 0x4708)), **callee(0x4770))
-        with self.assertRaisesRegex(ValueError, 'moves SP down after releasing|stack'):
+        # mov r0,sp; str r0,[sp,#12]; add sp,#16; sub sp,#16, ahead of the copy call: after a call the core walk refuses
+        # SUB SP itself.  With the word overwritten by a number first, the growth is admitted.
+        for overwrite, admitted in (((), False), ((0x2000, 0x9003), True)):
+            code = frame_owner(ACCESS, index=(*MASKED, 0x4668, 0x9003, *overwrite, 0xB004, 0xB084))
+            with self.subTest(overwritten=admitted):
+                if admitted:
+                    admit(code)
+                else:
+                    with self.assertRaisesRegex(sip.Refusal, 'moves SP down after releasing a pointer-bearing local word'):
+                        admit(code)
+        with self.assertRaisesRegex(ValueError, 'SP moves down after a call'):
             admit(frame_owner(spill, tail=(0xb004, 0xb084, 0xb004, 0xbcf0, 0xbc02, 0x4708)))
 
     def test_tampered_frame_words_make_the_manifest_stale(self):

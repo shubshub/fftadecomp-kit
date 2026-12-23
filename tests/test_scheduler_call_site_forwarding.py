@@ -182,14 +182,17 @@ class ForwardedCallSiteTests(unittest.TestCase):
             verified(owner_program(), bodies(forwarder(0x9100, 0x466A, 0x6813, 0x2200)))
 
     def test_released_word_read_refuses(self):
-        # After ADD SP the word still holds the pointer: sub sp,#4; ldr r2,[sp] reads it.
+        # str r1,[sp]; add sp,#4 leaves the pointer in the word: sub sp,#4; ldr r2,[sp] reads it.
         with self.assertRaisesRegex(ValueError, 'released forwarded pointer word before it is written'):
-            verified(owner_program(), bodies(forwarder(after=(0xB081, 0x9A00, 0x2200, 0xB001))))
+            verified(owner_program(), bodies(forwarder(0x9100, 0xB001, 0xB081, 0x9A00, 0x2200)))
 
     def test_released_word_overwritten_is_admitted(self):
-        # sub sp,#4; movs r2,#0; str r2,[sp]; add sp,#4: the pointer is gone.
-        found = record(verified(owner_program(), bodies(forwarder(after=(0xB081, 0x2200, 0x9200, 0xB001)))))
+        # str r1,[sp]; add sp,#4; sub sp,#4; movs r2,#0; str r2,[sp]: the pointer is gone.
+        found = record(verified(owner_program(), bodies(forwarder(0x9100, 0xB001, 0xB081, 0x2200, 0x9200))))
         self.assertEqual(found['released'], [])
+        # After the forwarder's call the walk refuses the SUB SP, though the word is overwritten there too.
+        with self.assertRaisesRegex(ValueError, 'SP moves down after a call'):
+            verified(owner_program(), bodies(forwarder(after=(0xB081, 0x2200, 0x9200, 0xB001))))
 
     def test_slot_overwritten_before_release_leaves_no_premise(self):
         # movs r1,#0; str r1,[sp] after the leaf: no released word, so no premise line.
@@ -231,8 +234,25 @@ class ForwardedCallSiteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, profile.STACK_POINTER_REFUSAL):
             p.contract_manifest()
 
+    def refuses_sp_down(self, make):
+        """``make(*words)`` is an owner with two halfwords after a release.  With sub sp,#4; add sp,#4 the walk refuses it.
+        The profile's own check runs after the walk: walk the owner with two NOPs and hand the check the real pair."""
+        down, nops = (0xB081, 0xB001), (0x46C0, 0x46C0)
+        with self.assertRaisesRegex(ValueError, 'SP moves down after a call'):
+            verified(make(*down))
+        p = verified(make(*nops))
+        p.contract_manifest()
+        address, data = p.root
+        self.assertEqual(data.count(half(*nops)), 1)
+        p.root = address, data.replace(half(*nops), half(*down))
+        with self.assertRaisesRegex(ValueError, profile.SP_DOWN_REFUSAL):
+            p.contract_manifest()
+        return p
+
     def test_owner_may_not_move_sp_down_after_a_release(self):
-        p = verified(owner_program(tail=(0xB081, 0xB001)))
+        self.refuses_sp_down(lambda *words: owner_program(tail=words))
+        # Of the SUB SPs only #0 passes the walk and reaches the check in a whole program.
+        p = verified(owner_program(tail=(0xB080,)))
         with self.assertRaisesRegex(ValueError, profile.SP_DOWN_REFUSAL):
             p.contract_manifest()
 
@@ -308,40 +328,43 @@ class ForwardedCallSiteTests(unittest.TestCase):
     def test_sp_decrement_on_a_fall_through_arm_after_a_release_refuses(self):
         # movs r1,#0; cmp r0,#0; beq skip; sub sp,#4; add sp,#4; skip: only the fall-through
         # arm moves SP down.
-        program = Owner()
-        program.emit(0xB510, 0xB088)
-        scheduler_call(program, name='site')
-        program.emit(0xA907)
-        program.call(B, 'forwarding')
-        program.emit(0x2100, 0x2800)
-        program.branch(0xD000, 'skip')
-        program.emit(0xB081, 0xB001)
-        program.label('skip')
-        epilogue(program, 8)
-        p = verified(program)
-        with self.assertRaisesRegex(ValueError, profile.SP_DOWN_REFUSAL):
-            p.contract_manifest()
+        def make(*words):
+            program = Owner()
+            program.emit(0xB510, 0xB088)
+            scheduler_call(program, name='site')
+            program.emit(0xA907)
+            program.call(B, 'forwarding')
+            program.emit(0x2100, 0x2800)
+            program.branch(0xD000, 'skip')
+            program.emit(*words)
+            program.label('skip')
+            epilogue(program, 8)
+            return program
+        self.refuses_sp_down(make)
 
     def test_every_release_site_is_followed(self):
         # Two exclusive arms each release a slot; only the later arm then moves SP down.
-        program = Owner()
-        program.emit(0xB510, 0xB088)
-        scheduler_call(program, name='site')
-        program.emit(0x2800)
-        program.branch(0xD000, 'other')                    # beq other
-        program.emit(0xA907)
-        program.call(B, 'first')
-        program.branch(0xE000, 'join')                     # b join
-        program.label('other')
-        program.emit(0xA906)
-        program.call(B, 'second')
-        program.emit(0xB081, 0xB001)                       # sub sp,#4; add sp,#4
-        program.label('join')
-        epilogue(program, 8)
-        p = verified(program)
-        self.assertEqual(sorted(p.forward_releases), [program.labels['first'], program.labels['second']])
-        with self.assertRaisesRegex(ValueError, profile.SP_DOWN_REFUSAL):
-            p.contract_manifest()
+        def make(*words):
+            program = Owner()
+            program.emit(0xB510, 0xB088)
+            scheduler_call(program, name='site')
+            program.emit(0x2800)
+            program.branch(0xD000, 'other')                # beq other
+            program.emit(0xA907)
+            program.call(B, 'first')
+            program.branch(0xE000, 'join')                 # b join
+            program.label('other')
+            program.emit(0xA906)
+            program.call(B, 'second')
+            program.emit(*words)                           # sub sp,#4; add sp,#4
+            program.label('join')
+            epilogue(program, 8)
+            programs.append(program)
+            return program
+        programs = []
+        p = self.refuses_sp_down(make)
+        labels = programs[-1].labels
+        self.assertEqual(sorted(p.forward_releases), [labels['first'], labels['second']])
 
     def test_stack_pointer_in_r12_or_a_frame_word_after_a_release_refuses(self):
         # mov r12,r1 (the pointer the leaf hands back); and add r0,sp,#28; str r0,[sp,#24]:

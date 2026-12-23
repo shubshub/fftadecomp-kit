@@ -642,7 +642,7 @@ class FarJumpNativeTests(unittest.TestCase):
     def closure_root(self, name, before):
         import test_closure_slots as tcs
         from test_call_via_targets import index_thunks
-        return index_thunks(build(self.base / name, tcs.OWNER, tcs.callees(adapter_body=tcs.adapter(before_reload=before)),
+        return index_thunks(build(self.base / name, tcs.OWNER, tcs.callees(adapter_body=tcs.adapter(before_call=before)),
                                   large=True, function_literal_thunks=True))
 
     def test_closure_lifetime_follows_a_callee_far_jump(self):
