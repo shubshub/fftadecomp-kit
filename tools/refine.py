@@ -60,7 +60,13 @@ def has_return(rom, a, e):
 
 
 def bl_targets(rom, a, e):
-    """every Thumb BL target inside a function"""
+    """every Thumb BL target inside a function
+
+    The ARM7TDMI is ARMv4T, where BL is a pair of halfwords: 11110 with the upper
+    eleven offset bits, then 11111 with the lower eleven (ARM DDI 0100I, A7.1.17;
+    tools/armv4t.py holds the proofs to the same rule).  Thumb-2 gave other second
+    halfwords a meaning; here such a pair is data.
+    """
     out = []
     off = a - ROM_BASE
     stop = e - ROM_BASE
@@ -69,15 +75,9 @@ def bl_targets(rom, a, e):
         n = width(rom, off)
         if n == 4:
             hw2 = struct.unpack_from("<H", rom, off + 2)[0]
-            if (hw & 0xF800) == 0xF000 and (hw2 & 0xD000) == 0xD000:
-                s = (hw >> 10) & 1
-                i1 = 1 - (((hw2 >> 13) & 1) ^ s)
-                i2 = 1 - (((hw2 >> 11) & 1) ^ s)
-                v = ((s << 24) | (i1 << 23) | (i2 << 22) |
-                     ((hw & 0x3FF) << 12) | ((hw2 & 0x7FF) << 1))
-                if s:
-                    v -= 1 << 25
-                t = off + 4 + v + ROM_BASE
+            if (hw & 0xF800) == 0xF000 and (hw2 & 0xF800) == 0xF800:
+                upper = (hw & 0x3FF) - (hw & 0x400)
+                t = off + 4 + (upper << 12) + ((hw2 & 0x7FF) << 1) + ROM_BASE
                 if t % 2 == 0 and ROM_BASE <= t < ROM_BASE + len(rom):
                     out.append(t)
         off += n
@@ -392,8 +392,9 @@ def main():
     for addr, why in skipped:
         print(f"  left alone: {addr} ({why})")
     for addr, clash in skipped_overlap:
-        print(f"  left alone: 0x{addr:08X} (it lies inside the span of "
-              f"0x{clash:08X}, which is too large)")
+        why = (f"it lies inside the span of 0x{clash:08X}, which is too large"
+               if clash < addr else f"its span runs into the row at 0x{clash:08X}")
+        print(f"  left alone: 0x{addr:08X} ({why})")
     return 0
 
 
