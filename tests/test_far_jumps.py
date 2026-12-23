@@ -96,6 +96,8 @@ SUCCESSOR_SITES = {
     "libgcc_divdi3_bounds.py:instruction": RUNTIME,
     "runtime_summary_profile.py:scratch_inputs": RUNTIME,
     "software_float_profile.py:prove_runtime": RUNTIME,
+    "spline_summary_profile.py:one_image": RUNTIME,  # the pinned 64-bit runtimes
+    "spline_summary_profile.py:step": RUNTIME,  # the pinned solver; a BL to anything but its two runtimes refuses
     "volatile_table_calls.py:image_interface": RUNTIME,  # a SHA-256-pinned boot image routine; any BL refuses
     # SELECTOR
     "action_coordinate_query.py:visit": SELECTOR,

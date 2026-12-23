@@ -2240,6 +2240,57 @@ they are. A report without a summarised call keeps its lines and fingerprint.
 `iwram_image_summary_profile.POLICY` gates the rule; boundaries are in
 `tests/test_iwram_image_summary.py`.
 
+### The s64 spline solver at count 3 as a summarised call
+
+`0x08008480` solves a natural cubic spline on s64 fixed point:
+`(count, knots, values, coefficients, workspace)`, the last on the stack. A
+function that passes it local arrays is refused inside it, because the buffer
+walk admits no 64-bit runtime as a callee:
+
+```
+buffer callee 0x08008480: software float requires its canonical runtime proof
+```
+
+At a fixed count the solver's control flow does not depend on its data, so its
+effect on the caller's frame is a fixed footprint. `spline_summary_profile`
+(`pinned-spline-solver-summary-v1`) executes the pinned solver symbolically at
+count 3, on every run and every replay, and requires exactly the footprint in
+its `PIN` record: knots and values read [0,24), coefficients read and written
+[0,24), workspace read and written [0,16) and [32,48). The `__divdi3` and
+`__muldi3` calls rest on the existing wide-integer closure proof, plus a
+dataflow over the same pinned bodies that says which registers and stack words
+may still hold the solver's own pointers when each returns.
+
+The rule takes a `bl` to the solver, in the plain and function-literal
+stack-argument proofs built with a copy-helper index, when a region (r1-r3 or
+the first stack word) is a tracked frame address. A call through `_call_via_rN`
+and a call without a tracked region are walked as before. It refuses unless:
+
+1. r0 is the exact constant 3;
+2. r0, r12 and LR hold no frame address, and the first stack word is not a
+   released forwarded word;
+3. every word read or written through a tracked region is an allocated local
+   word that holds no pointer, outgoing argument words included;
+4. the tracked regions do not overlap over those words;
+5. no register or stack word holds a frame address on some paths only;
+6. the proof tracks released forwarded words, has none reserved, and is none
+   of the contexts the motion-wrapper summary excludes.
+
+The solver leaves its pointers in its released frame, and restores r8 through
+r3. Every such word comes back as a released forwarded word, so a later read
+refuses and the report states that rule's premise; a frame address the caller
+holds in r8 comes back in r3. The callee-saved watch still walks the solver
+itself. The report lists each call and states what is not proved:
+
+```
+* buffer spline solver site: 0x080A0CE4: regions W0=entry-SP-108; released entry-SP-84=owner-100 ...; returned none
+* buffer spline solver premise: the solver and its s64 runtimes 0x08142280 and 0x08142A20 terminate; no numeric result and no defined result for a zero divisor is claimed
+```
+
+The evidence is bound into the buffer fingerprint. A report without a
+summarised call keeps its lines and fingerprint. `spline_summary_profile.POLICY`
+gates the rule; boundaries are in `tests/test_spline_summary.py`.
+
 ### A call target stored into a freshly allocated block
 
 `0x08005954` (task creation) takes a block from the arena allocator
