@@ -540,7 +540,10 @@ def summaries_class():
             def check_rows(self, proof):
                 """No reviewed row of ``proof`` rests on a division: a stack-index row that names the result
                 of a summarised call (``ret(site)``); and beside a site without a record, a store bound, or a row
-                that names any call's result, since the callee may hand the division's result on."""
+                that names any call's result, since the callee may hand the division's result on.  Nor a row that
+                names a value the analysis does not derive: it may be a division's result, spilled and reloaded."""
+                import stack_index_named_values_profile as named_values
+                named_values.refuse_beside_division(proof)
                 rows = json.dumps(proof.stack_index_retry) + "".join(sorted(proof.callee_index_retries))
                 results = {int(site, 16) for site in re.findall(r"ret\(0x([0-9A-F]{8})\)", rows)}
                 named = sorted(results & set(self.sites))

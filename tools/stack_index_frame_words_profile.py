@@ -481,7 +481,7 @@ class FrameWordsAnalysis(sip.Analysis):
         return problem
 
     # ---- accesses -----------------------------------------------------------------
-    def fixed(self, state, site, offset, width, load, register, signed=False):
+    def fixed(self, state, site, offset, width, load, register, signed):
         """A fixed-offset access to the frame (F3, F4, F10)."""
         word = offset - offset % 4
         entry = word_entry(state, word)
@@ -503,7 +503,7 @@ class FrameWordsAnalysis(sip.Analysis):
                 result = ("S", 0, 255, 0)
             elif width == 2 and not signed:
                 result = ("S", 0, 0xFFFF, 0)
-            self.write(state, register, result)
+            self.write(state, register, result, self.frame_load_expr(state, site, offset, width, signed))
             if whole:
                 state.mirrors = state.mirrors + ((register, word),)
             return
@@ -657,7 +657,7 @@ class FrameWordsAnalysis(sip.Analysis):
         if raw & 0xF000 == 0x9000:
             state = state.copy()
             offset = -4 * sip.depth(state) + 4 * (raw & 255)
-            self.fixed(state, site, offset, 4, bool(raw & 0x800), (raw >> 8) & 7)
+            self.fixed(state, site, offset, 4, bool(raw & 0x800), (raw >> 8) & 7, False)
             return [(site + 2, state)]
         if raw & 0xF800 == 0xF000:
             second = self.halfword(site + 2)

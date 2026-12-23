@@ -99,6 +99,7 @@ from capstone.arm import ARM_REG_R0, ARM_REG_SP
 import match
 import named_data_buffer_profile as named
 from frame_access import FrameAccess
+import reviewed_rows
 import rom_table_copy_profile as rom_copy
 
 SELECTOR = named.STACK_INDEX_SELECTOR
@@ -146,7 +147,8 @@ class AccessRefusal(Refusal, FrameAccess):
 
 
 class PremiseRefusal(ValueError):
-    """Every access is admissible, but its premises have no reviewed entry; ``entry`` is the one to add."""
+    """Every access is admissible, but its premises have no reviewed entry that holds; ``entry`` is the one to
+    add."""
 
     def __init__(self, message, entry):
         super().__init__(message)
@@ -186,6 +188,10 @@ def render(expr):
         return f"ret(0x{expr[1]:08X})"
     if kind == "ld":
         return f"{'s' if expr[2] else 'u'}{8 * expr[1]}[{render(expr[3])}]@0x{expr[4]:08X}"
+    if kind == "read":      # stack_index_named_values_profile, as "frame" below
+        return f"R{expr[1]}@0x{expr[2]:08X}"
+    if kind == "frame":
+        return f"entry_SP{expr[1]:+#x}"
     if kind == "sh":
         return f"({render(expr[2])} {expr[1]} {expr[3]})"
     symbol = {"add": "+", "sub": "-", "and": "&", "orr": "|", "eor": "^", "mul": "*",
@@ -209,6 +215,14 @@ def variable(expr):
                                                     if type(part) is tuple)
 
 
+def named_parts(expr):
+    """The named values an expression holds (stack_index_named_values_profile): each ("read", n, site) leaf and
+    each load from a ("frame", offset) address."""
+    if expr[0] == "read" or expr[0] == "ld" and expr[3][0] == "frame":
+        return {expr}
+    return {found for part in expr if type(part) is tuple for found in named_parts(part)}
+
+
 def shift_expr(operation, value, amount):
     """Compose a constant shift, recognising the u8/u16 narrowing idiom."""
     if value is None:
@@ -230,6 +244,9 @@ class Policy:
     # The retry of a refused analysis with counted-loop passes kept apart
     # (stack_index_pass_partition_profile.Retry). Only the default path's policy sets one.
     pass_partition = None
+    # The last attempt after that, in which a load's premise row may name a value the analysis does not
+    # derive (stack_index_named_values_profile.Retry). Only the default path's policy sets one.
+    named_values = None
 
     def __init__(self, owner, size, selector=SELECTOR):
         self.owner, self.size = owner, size
@@ -311,6 +328,7 @@ class Policy:
                                                for register, offsets in found.items()}
                                         for site, found in self.returned.items()},
                               callee_watch=self.callee_watch, pass_partition=self.pass_partition,
+                              named_values=self.named_values,
                               far_jumps={instruction.address: instruction.far_jump_target
                                          for instruction in instructions
                                          if getattr(instruction, "far_jump_target", None) is not None})
@@ -336,14 +354,19 @@ def precondition_lines(evidence):
     if "frame_words" in evidence:
         import stack_index_frame_words_profile as frame_words
         lines.extend(frame_words.lines(evidence["frame_words"]))
+    lines.extend(f"* stack index premise rests on: {text}"
+                 for text in reviewed_rows.rests_on_lines(evidence.get("accepted") or {}))
     return lines
 
 
 def suggested_entry(evidence):
     """The config entry a reviewer copies once every row has been checked against the callers."""
-    return {"review": "<why every execution of each site keeps its index below the bound>",
-            "rows": [{"site": f"0x{row['site']:08X}", "expression": row["expression"],
-                      "bound": row["bound"]} for row in evidence["preconditions"]]}
+    entry = {"review": "<why every execution of each site keeps its index below the bound>",
+             "rows": [{"site": f"0x{row['site']:08X}", "expression": row["expression"],
+                       "bound": row["bound"]} for row in evidence["preconditions"]]}
+    if "named_values" in evidence:
+        entry["rests_on"] = ["<the functions and tables the review relies on (python tools/reviewed_rows.py)>"]
+    return entry
 
 
 def parse_premises(snapshot):
@@ -367,7 +390,7 @@ def parse_premises(snapshot):
         if not isinstance(key, str) or len(key) != 10 or not key.startswith("0x") or \
                 key != f"0x{int(key, 16):08X}":
             raise ValueError("stack index premise keys are canonical 0xXXXXXXXX addresses")
-        if not isinstance(entry, dict) or set(entry) != {"review", "rows"} or \
+        if not isinstance(entry, dict) or set(entry) - {"rests_on"} != {"review", "rows"} or \
                 not isinstance(entry["review"], str) or not entry["review"].strip() or \
                 entry["review"].strip().startswith("<") or \
                 any(word in entry["review"].upper() for word in ("SCRATCH", "TODO")) or \
@@ -378,12 +401,16 @@ def parse_premises(snapshot):
                     not isinstance(row["site"], str) or not isinstance(row["expression"], str) or \
                     type(row["bound"]) is not int:
                 raise ValueError(f"stack index premise rows of {key} are exactly site, expression, bound")
+        reviewed_rows.rests_on(entry, f"stack index premise entry {key}")
         entries[int(key, 16)] = entry
     return entries
 
 
-def accept(evidence, address, premises):
-    """Bind the reviewed entry for ``address``; refuse, printing the rows to review, without one."""
+def accept(evidence, address, premises, rom=None, functions=None):
+    """Bind the reviewed entry for ``address``; refuse, printing the rows to review, without one.
+
+    ``rom`` and ``functions``: the ROM and index the entry's ``rests_on`` items are checked against.  A route
+    that passes none refuses an entry that has any."""
     generated = suggested_entry(evidence)["rows"]
     entry = premises.get(address) if premises else None
     if generated and (entry is None or entry["rows"] != generated):
@@ -395,6 +422,19 @@ def accept(evidence, address, premises):
             f"caller, add:\n{text}", suggested_entry(evidence))
     if not generated and entry is not None:
         raise ValueError(f"stack index: {PREMISES_PATH} lists premises 0x{address:08X} does not need")
+    if entry is not None:
+        where = f"stack index: the {PREMISES_PATH} entry of 0x{address:08X}"
+        if "named_values" in evidence and "rests_on" not in entry:
+            raise PremiseRefusal(f"{where} names a value the analysis does not derive, so it needs rests_on: the "
+                                 f"functions and tables its review relies on (tools/reviewed_rows.py)",
+                                 suggested_entry(evidence))
+        if "rests_on" in entry and rom is None:
+            raise ValueError(f"{where} has rests_on, which this route does not check")
+        if rom is not None:
+            try:
+                reviewed_rows.check_rests_on(entry, rom, functions, where)
+            except ValueError as error:
+                raise PremiseRefusal(str(error), suggested_entry(evidence)) from None
     accepted = dict(evidence)
     accepted["preconditions"] = [dict(row, premise_proved=False, discharged_by=PREMISES_PATH)
                                  for row in evidence["preconditions"]]
@@ -647,6 +687,9 @@ class Analysis:
         self.check = False
         # Set by prove_words in the pass-partition retry only (stack_index_pass_partition_profile).
         self.partition = None
+        # Set by prove_words in the named-values attempt only (stack_index_named_values_profile): the
+        # (site, register) reads that go by their name.
+        self.naming = None
         self.switch_site = None
         self.switch_edges = ()
         # The far jumps the core walk took (far_jump_profile), site -> target; set by prove_words.
@@ -689,6 +732,43 @@ class Analysis:
         if value[1] == value[2] and value[3] == 32:
             return ("c", value[1])
         return state.exprs[register]
+
+    def address_expr(self, state, register, site):
+        """The derivation of an address operand of the load at ``site``; in the named-values attempt, a
+        scalar without one is named by that load."""
+        found = self.expr(state, register)
+        if self.naming is None or state.regs[register][0] != "S":
+            return found
+        return self.named(site, register, found, found is None)
+
+    def named(self, site, register, found, wanted):
+        """``found``, or the name of what ``site`` reads in ``register`` once some state there wanted it.
+
+        One read keeps one name in every state: a register that is a constant on the first pass of a loop
+        and has no derivation later would otherwise join as two different expressions.  What an earlier
+        state derived without the name is stale, so a run that adds a name is made again
+        (stack_index_named_values_profile.Retry)."""
+        if wanted:
+            self.naming.add((site, register))
+        return ("read", register, site) if (site, register) in self.naming else found
+
+    def addend_exprs(self, state, left, right, site):
+        """The derivations of the two scalar operands of the addition at ``site``.  In the named-values
+        attempt one operand without a derivation is named by the addition when the other operand's derivation
+        reads something that is not a constant."""
+        found = [self.expr(state, left), self.expr(state, right)]
+        if self.naming is None:
+            return found
+        return [self.named(site, register, own, own is None and other is not None and variable(other))
+                for register, own, other in ((left, *found), (right, *reversed(found)))]
+
+    def frame_load_expr(self, state, site, offset, width, signed):
+        """In the named-values attempt, the name of a byte or halfword the load at ``site`` reads at the fixed
+        offset ``offset`` of the allocated local frame.  A whole word may be a spilled address: no name."""
+        if self.naming is not None and width < 4 and offset % width == 0 and \
+                self.frame_check(state, offset, offset, width, load=False) is None:
+            return ("ld", width, signed, ("frame", offset), site)
+        return None
 
     def write(self, state, register, value, expr=None):
         if register in (13, 15):
@@ -785,7 +865,7 @@ class Analysis:
         ``tlo`` is the lowest address the access reaches and ``tmod`` its congruence: every
         reachable address must be ``start`` plus a multiple of the width, or a premise that
         only bounds the index from above would admit an always-misaligned access."""
-        if c is None or texpr is None:
+        if c is None or texpr is None or not load and named_parts(texpr):
             return "index has no defined source (no premise can be stated)"
         if self.partition is not None and not variable(texpr):
             # One pass's exact index: a premise on it is always true or always false.
@@ -815,6 +895,8 @@ class Analysis:
                 bound=bound, scale=scale, loads=sorted(load_sites(index)),
                 array_sp=[start + 4 * depth(state), start + 4 * depth(state) + tmax + width],
                 array_entry_sp=[start, start + tmax + width])
+            if self.naming is not None:
+                row["names"] = named_parts(index)       # for prove_words, which is the only one to ask for names
             if self.partition is not None:
                 self.partition.outcome(site, row)
             else:
@@ -895,12 +977,15 @@ class Analysis:
                 result = ("S", 0, 0xFFFF, 0)
             expr = None
             if base[0] == "S":
-                address = self.expr(state, base_register)
+                address = self.address_expr(state, base_register, site)
                 if index_register is not None:
-                    address = make("bin", "add", address, self.expr(state, index_register))
+                    address = make("bin", "add", address, self.address_expr(state, index_register, site))
                 if displacement:
                     address = make("bin", "add", address, ("c", displacement))
                 expr = make("ld", width, signed, address, site)
+            elif base[0] == "A" and not bounded and (index is None or index[0] == "S" and index[1] == index[2]):
+                offset = base[1] + displacement + (0 if index is None else index[1])
+                expr = self.frame_load_expr(state, site, offset, width, signed)
             self.write(state, value_register, result, expr)
 
     # ---- transfer -----------------------------------------------------
@@ -919,7 +1004,7 @@ class Analysis:
             if deferred:
                 self.fail("deferred index addition has no stack-derived operand")
             result = add_values(a, b)
-            expr = make("bin", "add", self.expr(state, left), self.expr(state, right))
+            expr = make("bin", "add", *self.addend_exprs(state, left, right, site))
         elif kinds in (("A", "S"), ("S", "A")):
             alias, scalar_register = (a, right) if a[0] == "A" else (b, left)
             result = add_values(a, b)
@@ -1410,26 +1495,32 @@ def forwarded_lines(evidence):
 
 def prove(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
           forwarding=None, spills=frozenset(), callee_span=None, returned=None, callee_watch=None,
-          carry_callee_saved=True, far_jumps=None, pass_partition=None):
+          carry_callee_saved=True, far_jumps=None, pass_partition=None, named_values=None):
     import stack_index_frame_words_profile as frame_words
 
-    def attempt(partitioned):
+    def attempt(partitioned, naming=None):
         # The #350 callee walk checks each call either analysis makes.
         return frame_words.prove(functools.partial(prove_words, callee_watch=callee_watch,
                                                    carry_callee_saved=carry_callee_saved,
-                                                   far_jumps=far_jumps, partitioned=partitioned),
+                                                   far_jumps=far_jumps, partitioned=partitioned,
+                                                   naming=naming),
                                  data, address, verified_sites, derivations, accesses, copies,
                                  selector=selector, forwarding=forwarding, spills=spills,
                                  callee_span=callee_span, returned=returned or {})
-    return attempt(False) if pass_partition is None else pass_partition.run(attempt)
+
+    def derived():
+        return attempt(False) if pass_partition is None else pass_partition.run(attempt)
+    return derived() if named_values is None else \
+        named_values.run(derived, lambda names: attempt(False, naming=names))
 
 
 def prove_words(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
                 forwarding=None, analysis_type=None, leaf_switch=None, callee_watch=None,
-                carry_callee_saved=True, far_jumps=None, partitioned=False):
+                carry_callee_saved=True, far_jumps=None, partitioned=False, naming=None):
     """One analysis; ``analysis_type`` (frame words) replaces the plain one when given.
 
-    ``partitioned``: the pass-partition retry (stack_index_pass_partition_profile)."""
+    ``partitioned``: the pass-partition retry (stack_index_pass_partition_profile).
+    ``naming``: the named-values attempt's names, (site, register) (stack_index_named_values_profile)."""
     from scroll_wave_table_index import OWNER, ScrollWaveAnalysis
     scroll_wave = address == OWNER and selector == SELECTOR and analysis_type is None
     factory = ScrollWaveAnalysis if scroll_wave else analysis_type or Analysis
@@ -1462,6 +1553,8 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         if scroll_wave or leaf_switch is not None:
             refuse("the pass-partition retry excludes the scroll-wave table and the leaf switch")
         analysis.partition = passes.Partition(analysis)
+    if naming is not None:
+        analysis.naming = naming
     states = analysis.run()
     reachable_derivations = {site for site in derivations if site in states}
     reachable_accesses = {site for site in accesses if site in states}
@@ -1472,10 +1565,12 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         refuse("no variable stack index access to prove")
     # A field the owner may itself have written before the load is not purely the caller's.
     written = analysis.reaches(analysis.writers)
-    preconditions = []
+    preconditions, named = [], set()
     for _, row in sorted(analysis.premises.items()):
-        loads = row.pop("loads")
-        preconditions.append(dict(row, may_be_owner_written=any(site in written for site in loads)))
+        loads, names = row.pop("loads"), row.pop("names", set())
+        # Where a named value comes from is not derived, so this owner may have written it.
+        preconditions.append(dict(row, may_be_owner_written=bool(names) or any(site in written for site in loads)))
+        named |= names
     evidence = {"schema": SCHEMAS[selector],
             "accesses": [[site - address, *record] for site, record in sorted(analysis.records.items())],
             "derivations": [[site - address, *record] for site, record in sorted(analysis.derived.items())],
@@ -1486,6 +1581,9 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         evidence["frame_words"] = analysis.frame_words_evidence()
     if partitioned:
         evidence["pass_partitions"] = analysis.partition.passes
+    if naming is not None:
+        import stack_index_named_values_profile as named_values
+        evidence["named_values"] = named_values.evidence(named, states, analysis.halfword)
     return evidence
 
 

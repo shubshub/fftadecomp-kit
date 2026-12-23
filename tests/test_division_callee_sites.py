@@ -178,7 +178,7 @@ class CalleeDivisionTests(unittest.TestCase):
             summary = leaf.summaries(b"", b"[]", b"[]")
 
         class Proof:
-            stack_index_retry, callee_index_retries, store_bounds = None, set(), None
+            runtime_summaries, stack_index_retry, callee_index_retries, store_bounds = None, None, set(), None
 
         summary.sites[0x08000404] = leaf.ADDRESS
         summary.records[0x08000404] = [0x08000400, 4, leaf.REMAINDER_KINDS[0], 41]
@@ -384,7 +384,7 @@ int func_08000200(u16 value)""").replace("    return", "    func_08000500(func_0
 
     def test_completion_needs_a_summarised_site(self):
         class Proof:
-            stack_index_retry, callee_index_retries, store_bounds = None, set(), None
+            runtime_summaries, stack_index_retry, callee_index_retries, store_bounds = None, None, set(), None
 
         with leaf.activated(True):
             proof = Proof()

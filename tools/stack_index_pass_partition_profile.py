@@ -81,7 +81,7 @@ POLICY = Policy(True)
 # ---- names -------------------------------------------------------------------------------
 ATOMS = frozenset({int, bool, str, type(None)})
 CONTAINERS = frozenset({tuple, list, set, frozenset})
-EXPRESSIONS = frozenset({"c", "entry", "ret", "ld", "sh", "bin", "iteration"})      # sip.render
+EXPRESSIONS = frozenset({"c", "entry", "ret", "ld", "sh", "bin", "iteration", "read", "frame"})      # sip.render
 
 
 def slots(state):
@@ -95,6 +95,8 @@ def is_name(node, site):
         return False
     if node[0] == "ld":
         return len(node) == 5 and node[4] == site
+    if node[0] == "read":       # no partitioned attempt makes one; the single-state one retires nothing
+        return len(node) == 3 and node[2] == site
     return node[0] in ("ret", "id") and len(node) == 2 and node[1] == site
 
 

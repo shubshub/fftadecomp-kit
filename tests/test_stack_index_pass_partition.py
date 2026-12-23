@@ -22,6 +22,7 @@ import default_stack_index_profile as default_index
 import push
 import resource_abort
 import stack_index_frame_words_profile as frame_words
+import stack_index_named_values_profile as named_values
 import stack_index_pass_partition_profile as passes
 import stack_index_precondition_profile as sip
 import status
@@ -134,6 +135,11 @@ def walk(code, premises=None):
 def disabled():
     with patch.object(passes.POLICY, 'enabled', False):
         yield
+
+
+def without_named_values():
+    """The attempt after this one, which may name a counter in a premise row, taken off."""
+    return patch.object(named_values.POLICY, 'enabled', False)
 
 
 class Case(unittest.TestCase):
@@ -448,13 +454,15 @@ class PremiseTests(Case):
         def code(last):
             return owner(*ZERO, *loop(movs(3, 3), ands(3, 4), add3(3, 2, 3), mov_sp(1), add3(0, 1, 3), ldrb(0, 0),
                                       last=last), movs(0, 0))
-        self.assertRefused(code(5), 'do not all state one premise row')
+        with without_named_values():
+            self.assertRefused(code(5), 'do not all state one premise row')
         self.assertUnchanged(code(4))
 
     def test_rows_that_differ_by_pass_refuse(self):
         code = owner(*ZERO, *loop(movs(3, 15), ands(3, 4), add3(3, 2, 3), mov_sp(1), add3(0, 1, 3), ldrb(0, 0),
                                   last=2), movs(0, 0))
-        self.assertRefused(code, 'do not all state one premise row')
+        with without_named_values():
+            self.assertRefused(code, 'do not all state one premise row')
 
     def test_a_constant_index_is_no_premise(self):
         # Pass 7 alone reads buf[i + 1], the saved r4 word: "7 < 7" must not be offered for review.

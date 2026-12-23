@@ -31,6 +31,7 @@ import modsi3_profile as modsi3
 import owner_runtime_profile as owner
 import owner_switch_buffer_profile as owner_switch
 import signed_remainder_leaf_profile as leaf
+import stack_index_named_values_profile as named_values
 # A module, not its classes: importing a TestCase class would make it run here again.
 import test_data_buffer_calls as data_calls
 
@@ -227,11 +228,12 @@ def run(root, *options):
     return result.returncode, result.stdout + result.stderr, report.read_text() if report.exists() else None
 
 
-def cli(root, *options):
+def cli(root, *options, write=False):
     """match.main in this process (for patched policies): (exit status or message, stdout)."""
+    options = options if write else ("--no-write", *options)
     output = io.StringIO()
     with patch.dict(os.environ, FFTA_ROM=str(Path(root) / "baserom.bin")), \
-            patch.object(sys, "argv", ["match.py", "--root", str(root), "0x08000200", "--no-write", *options]), \
+            patch.object(sys, "argv", ["match.py", "--root", str(root), "0x08000200", *options]), \
             patch.object(match, "ROOT", match.ROOT), redirect_stdout(output):
         try:
             code = match.main()
@@ -646,6 +648,52 @@ class ComposedWithStackIndexTests(unittest.TestCase):
         code, output, _ = run(root, "--check-report", "--no-write")
         self.assertEqual(code, 0, output)
         self.assertIn("report  identical to the saved docs/match/08000200.md", output)
+
+
+    def test_a_row_that_names_a_value_refuses_beside_the_division(self):
+        """The remainder is stored in a local byte whose address escapes, reloaded and added to the index: the row
+        names the byte and no longer shows the division."""
+        import stack_index_precondition_profile as stack_index
+        root = build(self.base / "named", NAMED_REMAINDER, [("func_08000400", "bx lr")], objects={}, runtime=self.runtime)
+        code, output, _ = run(root)
+        self.assertNotEqual(code, 0)
+        rows = json.loads(output[output.index("add:\n") + 5:output.rindex("}") + 1])["0x08000200"]["rows"]
+        self.assertRegex(rows[0]["expression"], r"u8\[entry_SP-0x[0-9a-f]+\]@0x080002")
+        self.assertNotIn("ret(", rows[0]["expression"])
+        rom = (root / "baserom.bin").read_bytes()
+        (root / stack_index.PREMISES_PATH).write_text(json.dumps({"0x08000200": {
+            "review": "the remainder is below three", "rows": rows, "rests_on": [
+                {"function": "0x08000400", "what": "func_08000400",
+                 "sha256": hashlib.sha256(rom[0x400:0x402]).hexdigest()}]}}))
+        code, output, report = run(root)
+        self.assertNotEqual(code, 0)
+        self.assertIn("names a value the analysis does not derive, beside a summarised division: 0x08000200", output)
+        self.assertIsNone(report)
+        # So does a run that writes no report.
+        code, output = cli(root)
+        self.assertIn("beside a summarised division: 0x08000200", str(code) + output)
+        # Nothing else refuses it, and a replay checks it too.
+        with patch.object(named_values, "refuse_beside_division", lambda proof: None):
+            code, output = cli(root, write=True)
+            self.assertFalse(code, output)
+            report = (root / "docs/match/08000200.md").read_text()
+            self.assertTrue(self.replays(root, report))
+        self.assertFalse(self.replays(root, report))
+
+
+NAMED_REMAINDER = "typedef unsigned char u8;\n" + HEADER + """extern void func_08000400(u8 *rest);
+u32 func_08000200(u32 value, void (*hook)(void), int number)
+{
+    u8 table[8];
+    u8 rest;
+
+    hook();
+%s    rest = number %% 3;
+    func_08000400(&rest);
+    return table[(value & 1) + rest];
+}
+""" % COMPOSED_TABLE
+
 
 if __name__ == "__main__":
     unittest.main()

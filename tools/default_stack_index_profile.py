@@ -40,7 +40,8 @@ route has it, and three differences from the opt-in route:
 
 When the analysis refuses, it is run once more with the passes of counted loops kept apart
 (`stack_index_pass_partition_profile`): the same transfer and the same checks on finer states. A walk
-it does not admit keeps the refusal above.
+it does not admit keeps the refusal above. After that, once more, a load's premise row may name a value the
+analysis does not derive by the instruction that reads it (`stack_index_named_values_profile`).
 
 A walk the retry admits records, in the buffer proof's fingerprint and report lines: the trigger,
 the analysis evidence (proved accesses, derivations, premise rows with the accepted reviewed entry,
@@ -51,6 +52,8 @@ import json
 from pathlib import Path
 
 import match
+import reviewed_rows
+import stack_index_named_values_profile as named_values
 import stack_index_pass_partition_profile as pass_partition
 import stack_index_precondition_profile as stack_index
 
@@ -84,11 +87,15 @@ class IndexPolicy(stack_index.Policy):
 
     carry_callee_saved = False
 
-    def __init__(self, owner, data, premises):
+    def __init__(self, owner, data, premises, proof=None):
         super().__init__(owner, len(data), stack_index.SELECTOR_V2)
         self.data = bytes(data)
         self.premises = premises
+        # What a reviewed entry's ``rests_on`` items are checked against: the walk's own ROM and index.
+        self.rom, self.functions = (None, None) if proof is None else \
+            (proof.rom, reviewed_rows.index_functions(proof.entries))
         self.pass_partition = pass_partition.Retry()
+        self.named_values = named_values.Retry()
 
     def applies(self, address, data):
         return address == self.owner and bytes(data) == self.data
@@ -99,20 +106,21 @@ class IndexPolicy(stack_index.Policy):
             self.admit_loads_only(evidence)
         premises = stack_index.parse_premises(self.premises)    # a malformed file is an error of its own
         with self.replaced_refusal():
-            self.evidence = stack_index.accept(evidence, address, premises)
+            self.evidence = stack_index.accept(evidence, address, premises, self.rom, self.functions)
         return self.evidence
 
     @contextlib.contextmanager
     def replaced_refusal(self):
-        """Evidence that only the pass-partition retry admitted: when a check here refuses it, the refusal the
-        retry replaced is raised.  A request to review premise rows stays."""
+        """Evidence that only a later attempt admitted (pass partition, named values): when a check here refuses
+        it, the refusal the attempt replaced is raised.  A request to review premise rows stays."""
         try:
             yield
         except stack_index.PremiseRefusal:
             raise
         except ValueError:
-            if self.pass_partition.plain is not None:
-                raise self.pass_partition.plain
+            for attempt in (self.pass_partition, self.named_values):
+                if attempt.plain is not None:
+                    raise attempt.plain
             raise
 
     @staticmethod
@@ -161,7 +169,7 @@ def retry(error, walk, make_proof, data, address, premises):
     proof = make_proof()
     if proof.index_policy is not None or proof.stack_index_retry is not None or not proof.stack_arguments:
         raise ValueError("default stack-index retry requires a fresh stack-argument buffer proof")
-    proof.index_policy = IndexPolicy(address, data, premises)
+    proof.index_policy = IndexPolicy(address, data, premises, proof)
     # The #350 callee walk, with this proof's ROM and mapping, checks every call made while R4-R11
     # hold a ranged address; without it IndexPolicy refuses such a call.
     proof.index_policy.callee_watch = proof
@@ -198,6 +206,7 @@ def lines(record):
         out.append(f"* buffer stack index initialisation: copy helper 0x{COPY_HELPER:08X} at 0x{site:08X} writes "
                    f"entry_SP{destination:+#x}..{destination + count:+#x} from a non-local source")
     out.extend(pass_partition.lines(evidence, address))
+    out.extend(named_values.lines(evidence))
     out.extend("* buffer " + line[2:] for line in stack_index.precondition_lines(evidence))
     return out
 
