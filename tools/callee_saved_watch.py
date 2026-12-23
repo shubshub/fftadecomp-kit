@@ -63,7 +63,8 @@ The walk is interprocedural and follows one frame model:
 * A use is a dependent bit reaching any of these, and each refuses:
   * a load or store address or index, or the bits a store writes outside the walked frames;
   * a comparison, a conditional branch on dependent flags, or a carry into ADC or SBC;
-  * a SWI argument in R0-R3, or a branch target;
+  * a SWI argument in R0-R3, or a branch target (a value in R3 at a BIOS call documented not to
+    take R3 is premised unread instead, and R3 still counts as holding it afterwards);
   * an unresolved callee in R0-R3 or R12.
 * At the checked callee's return each watched register must hold its own value again, and
   no other callee-saved register may hold a dependent value or a frame address.  A
@@ -146,6 +147,16 @@ def bios_premise(number):
     if number not in BIOS_WRITES:
         return BIOS_PREMISE
     return BIOS_PREMISE.replace(", and returns", f", {BIOS_WRITES_CLAUSE[BIOS_WRITES[number][1]]}, and returns")
+
+
+def unread_r3(number):
+    """Whether SWI ``number`` is a documented BIOS call that does not take R3: only those of the kit's one
+    list of BIOS inputs (volatile_semantics.BIOS_CALLS, from GBATEK).  A SWI it does not list may read R3.
+    R0-R2 have no such exception: the BIOS dispatcher itself stores R2 below SP."""
+    import volatile_semantics
+    return number in volatile_semantics.BIOS_CALLS and "r3" not in volatile_semantics.BIOS_CALLS[number][1]
+
+
 R12_PREMISE = "does not branch to the address R12 holds"
 INDEX_PREMISE = ("unproved premise: an access through a variable index or pointer into a stack array stays "
                  "inside that array, so it reaches no saved register, return address, word below SP or "
@@ -2365,14 +2376,14 @@ class Checker:
                     high += 4
                 return somewhere(low, high)
 
-            def arguments_refused(what, registers, stacked):
+            def arguments_refused(what, registers, stacked, unread=False):
                 """Code that is not walked may receive frame addresses in R0-R3 or R12 (its buffer
                 arguments), but no dependent value and no address of a word that holds one.  IP is
                 scratch that thunks and veneers read (``_call_via_ip``), so no dependent value may
                 be there either; a frame address a walked callee returned and left in IP is premised
-                unread instead (``scratch``)."""
+                unread instead (``scratch``), and so is R3 where ``unread`` (see ``unread_r3``)."""
                 for number in (0, 1, 2, 3, 12):
-                    if taints(regs[number]) and not (number == 12 and scratch()):
+                    if taints(regs[number]) and not (number == 12 and scratch()) and not (number == 3 and unread):
                         refuse(function, f"{what} at 0x{site:08X} receives an owner stack address in R{number}")
                     pointed = [point - sp for token in regs[number] if is_frame(token) and token[0] in ("F", "FR")
                                for point in offsets(token)]
@@ -3155,8 +3166,15 @@ class Checker:
                 else:
                     successors = call(target)
             elif mnemonic in ("svc", "swi"):
+                # A watched value in R3 that the routine does not read (``unread_r3``) is no use of it.
+                # (Only a check has watched values: a summary's probe and ``known_at`` start without any.)
+                leftover = tainted(taints(regs[3]), frozenset()) \
+                    if unread_r3(operands[0].imm if operands else 0) else frozenset()
                 for number in (0, 1, 2, 3):
-                    use(regs[number], f"R{number} at a SWI")
+                    if number != 3 or not leftover:
+                        use(regs[number], f"R{number} at a SWI")
+                if leftover:
+                    self.premises.add(("unread", function, site, operands[0].imm))
                 if mode == PROBE:
                     exits["premises"].add(("swi", function, site, operands[0].imm if operands else 0,
                                            passed(), sp))
@@ -3168,7 +3186,7 @@ class Checker:
                     if sp <= off < entry_sp and off not in pushed)
                 if mode in (ROOT, CONT) and (registers or stacked or regs[FLAGS] or live(regs[12]) or
                                              number_ in BIOS_WRITES and given_frames):
-                    arguments_refused("a SWI", registers, stacked)
+                    arguments_refused("a SWI", registers, stacked, unread=bool(leftover))
                     self.premises.add(("swi", function, site, operands[0].imm if operands else 0,
                                        tuple(registers) + ((12,) if scratch() else ()), tuple(stacked),
                                        bool(regs[FLAGS])))
@@ -3176,6 +3194,8 @@ class Checker:
                     if mode != KNOWN else frozenset()
                 for number in (0, 1, 2, 3):
                     regs[number] = EMPTY | handed
+                # A routine may return R3 as it was (CpuFastSet of no data), so it still counts as watched.
+                regs[3] = normal(regs[3] | leftover)
                 regs[12] = normal(regs[12] | EMPTY | handed)    # the BIOS restores IP
                 for key in [key for key in constants if key < SAVED - INF]:
                     del constants[key]
@@ -3718,7 +3738,7 @@ def merged_premises(records):
     """One record per site: the registers and words a site relies on in any context."""
     sites = {}
     for record in records:
-        if record[0] == "dangling":
+        if record[0] in ("dangling", "unread"):
             sites[record] = ()
             continue
         cut = 3 if record[0] in ("stale", "stale+", "rebuilt", "rebuilt+", "bytes", "bytes+",
@@ -3758,6 +3778,14 @@ def premise_lines(proof):
                 lines.append(f"{PREMISE_PREFIX} code not walked from 0x{site:08X} in 0x{function:08X} can reach the "
                              f"uninitialised, partly overwritten or unknown-provenance frame word{'s' if len(words) > 1 else ''} at "
                              f"{','.join(f'sp{offset:+d}' for offset in words)}; {STALE_PREMISE}")
+                continue
+            if record[0] == "unread":
+                import volatile_semantics
+                _, function, site, number = record
+                name, inputs = volatile_semantics.BIOS_CALLS[number]
+                lines.append(f"{PREMISE_PREFIX} SWI 0x{number:02X} ({name}, inputs {', '.join(inputs).upper()}) at "
+                             f"0x{site:08X} in 0x{function:08X} with R3 depending on owner stack addresses or on a frame "
+                             f"address a callee returned; unproved premise: {volatile_semantics.BIOS_PREMISE}")
                 continue
             if record[0] == "args":
                 _, function, site, words = record

@@ -929,6 +929,82 @@ class CheckerTests(unittest.TestCase):
         with self.assertRaisesRegex(watch.WatchRefusal, 'nested too deeply'):
             check({CALLEE: recursive}, {7})
 
+    def test_a_watched_value_in_r3_at_a_bios_call_that_does_not_take_r3(self):
+        # adds r3,r7,#0; svc N; bx lr: the epilogue `pop {r3}; mov r8,r3` leaves such a copy in R3, and the
+        # wrapper of a BIOS call that takes R0-R2 at most never sets it.  GBATEK's inputs: ObjAffineSet
+        # (0x0F) takes R3; 0x01, 0x05 and 0x10 are not on the kit's list of BIOS inputs.
+        for number in (0x06, 0x08, 0x0A, 0x0B, 0x0C, 0x0E, 0x11, 0x12, 0x2A):
+            with self.subTest(swi=number):
+                rom, entries = rom_with({CALLEE: (0x1C3B, 0xDF00 | number, BX_LR)})
+                checker = watch.Checker(rom, entries)
+                # R3 comes back still holding R7: the caller's code after the call is checked for it.
+                # (The adds leaves the flags depending on R7 too, as the usual SWI line states.)
+                self.assertEqual(checker.call(CALLEE, frozenset({7})), {3: 7})
+                self.assertEqual(checker.premises, {('unread', CALLEE, CALLEE + 2, number),
+                                                    ('swi', CALLEE, CALLEE + 2, number, (7,), (), True)})
+        for number in (0x0F, 0x01, 0x05, 0x10):
+            with self.subTest(swi=number):
+                with self.assertRaisesRegex(watch.WatchRefusal, 'R3 at a SWI'):
+                    check({CALLEE: (0x1C3B, 0xDF00 | number, BX_LR)}, {7})
+        # R0-R2 stay arguments at every SWI, R2 at ArcTan2 (inputs R0 and R1) too: the BIOS dispatcher
+        # stores R2 below SP.
+        for number, move in ((0, 0x1C38), (1, 0x1C39), (2, 0x1C3A)):
+            with self.subTest(register=number):
+                with self.assertRaisesRegex(watch.WatchRefusal, f'R{number} at a SWI'):
+                    check({CALLEE: (move, 0xDF0A, BX_LR)}, {7})
+                # Beside a copy in R3, which is allowed, it refuses all the same.
+                with self.assertRaisesRegex(watch.WatchRefusal, f'R{number} at a SWI'):
+                    check({CALLEE: (move, 0x1C3B, 0xDF0A, BX_LR)}, {7})
+
+        # Nor does it excuse a copy in R12 (mov ip,r7), which the BIOS stacks.
+        with self.assertRaisesRegex(watch.WatchRefusal, 'a SWI at 0x08014004 receives an owner stack address in R12'):
+            check({CALLEE: (0x46BC, 0x1C3B, 0xDF0A, BX_LR)}, {7})
+
+    def test_r3_still_counts_as_watched_after_the_bios_call(self):
+        # CpuFastSet of no data returns R3 as it was.  Every later use refuses, a part of it included;
+        # setting R3 again ends it.
+        uses = {'a comparison': (0x2B00,), 'a memory access base': (0x6018,), 'a stored value': (0x600B,),
+                'a memory access index': (0x5CC9,)}
+        for what, use in uses.items():
+            with self.subTest(use=what):
+                with self.assertRaises(watch.WatchRefusal):
+                    check({CALLEE: (0x1C3B, 0xDF0C) + use + (BX_LR,)}, {7})
+        # lsrs r3,r7,#24; svc 0x0C; cmp r3,#0
+        with self.assertRaisesRegex(watch.WatchRefusal, 'a comparison'):
+            check({CALLEE: (0x0E3B, 0xDF0C, 0x2B00, BX_LR)}, {7})
+        # All of its bits do: svc 0x0C; lsrs r3,r3,#24; cmp r3,#0
+        with self.assertRaisesRegex(watch.WatchRefusal, 'a comparison'):
+            check({CALLEE: (0x1C3B, 0xDF0C, 0x0E1B, 0x2B00, BX_LR)}, {7})
+        self.assertEqual(check({CALLEE: (0x1C3B, 0xDF0C, 0x2300, 0x2B00, BX_LR)}, {7}), {})
+        # A second BIOS call: R3 is still the copy there, so ObjAffineSet after ArcTan2 refuses.
+        with self.assertRaisesRegex(watch.WatchRefusal, 'R3 at a SWI at 0x08014004'):
+            check({CALLEE: (0x1C3B, 0xDF0A, 0xDF0F, BX_LR)}, {7})
+
+    def test_the_unread_r3_premise_line(self):
+        rom, entries = rom_with({CALLEE: (0x1C3B, 0xDF0A, BX_LR)})
+        proof = watch.Context(rom, entries)
+        watch.checker_for(proof).call(CALLEE, frozenset({7}))
+        self.assertEqual([line for line in watch.premise_lines(proof) if 'inputs' in line],
+                         ['* callee-saved premise: SWI 0x0A (ArcTan2, inputs R0, R1) at 0x08014002 in 0x08014000 with R3 '
+                          'depending on owner stack addresses or on a frame address a callee returned; unproved premise: a '
+                          'BIOS call reads no argument register GBATEK does not list as its input'])
+
+    def test_a_frame_address_the_callee_returned_in_r3_at_a_bios_call(self):
+        # The callee returns its own frame address in R3 (push {lr}; mov r3,sp; pop {pc}); the caller's
+        # code after the call makes a BIOS call: bl CALLEE; svc N; movs r3,#0; pop {pc}.
+        for number, admitted in ((0x0A, True), (0x0F, False), (0x05, False)):
+            with self.subTest(swi=number):
+                rom, entries = rom_with({CALLEE: (0xB500, 0x466B, 0xBD00),
+                                         OTHER: (0xB500, CALLEE, 0xDF00 | number, 0x2300, 0xBD00)})
+                checker = watch.Checker(rom, entries)
+                if admitted:
+                    self.assertEqual(checker.call(CALLEE, frozenset({7}), caller=OTHER, site=OTHER + 2),
+                                     {3: watch.DEAD})
+                    self.assertIn(('unread', OTHER, OTHER + 6, number), checker.premises)
+                else:
+                    with self.assertRaisesRegex(watch.WatchRefusal, 'R3 at a SWI .* uses a frame address a callee'):
+                        checker.call(CALLEE, frozenset({7}), caller=OTHER, site=OTHER + 2)
+
     def test_a_handed_back_copy_is_checked_in_the_caller(self):
         rom, entries = rom_with({CALLEE: (0xB500, OTHER, 0x6018, 0xBD00),     # bl; str r0,[r3]; pop {pc}
                                  OTHER: (0x2300, 0x6018, 0xBD00)})           # movs r3,#0; ...
