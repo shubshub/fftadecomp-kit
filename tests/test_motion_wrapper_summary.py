@@ -7,8 +7,8 @@ Three layers:
   process, including the hostile variants;
 * the real pinned spans, read from ``FFTA_ROM`` into a synthetic ROM, with agbcc-compiled owners
   issued by match.py in a subprocess and replayed (skipped without the ROM or the compiler);
-* the two decomp functions the rule was built for, 08100EF0 and 08103510, issued from an
-  ``FFTA_ROOT`` checkout that carries their sources (skipped otherwise).
+* the decomp functions the rule was built for, issued from an ``FFTA_ROOT`` checkout that carries
+  their sources (skipped otherwise).
 
 No ROM-derived body or disassembly is checked in.
 """
@@ -27,10 +27,13 @@ from unittest.mock import patch
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests'))
 import match
 import data_buffer_profile as data_buffer
+import iwram_image_profile as iwram
 import match_evidence as evidence
 import motion_wrapper_summary_profile as motion
+from test_iwram_image_summary import COPY_BODY
 
 BASE = match.ROM_BASE
 R0, R1, R2, R3 = (match.ARM_REG_R0 + n for n in range(4))
@@ -153,6 +156,66 @@ CALLBACK = """
     pop {r0}
     bx r0
 """
+# func_080D62CC's shape: the wrapper reads both positions itself (two halfwords each) and keeps their values in
+# a 16-byte block with one halfword it never writes (+10); the callback copies the block whole into the task
+# with the boot image's copy routine, through _call_via_r3 and a ROM word.
+SENDER = """
+    push {r4, r7, lr}
+    mov r7, r8
+    push {r7}
+    sub sp, #@FRAME@
+    movs r4, #0
+    mov r8, r4
+    movs r7, #0
+    str r0, [sp]
+    mov r4, sp
+    ldrh r0, [r1]
+    strh r0, [r4, #4]
+    ldrh r0, [r1, #2]
+    strh r0, [r4, #6]
+    ldrh r0, [r2]
+    strh r0, [r4, #8]
+    ldr r0, [sp, #@W0@]
+    str r0, [sp, #12]
+@SENDER_EXTRA@
+    add r2, sp, #16
+    mov r0, sp
+    str r0, [r2, #4]
+    ldr r0, 1f
+    movs r1, #24
+    ldr r3, [sp, #@W1@]
+    bl scheduler
+    add sp, #@FRAME@
+    pop {r3}
+    mov r8, r3
+    pop {r4, r7}
+    pop {r1}
+    bx r1
+    .align 2
+1:  .word copying + 1
+"""
+COPYING = """
+    push {r4, lr}
+    ldrh r0, [r1]
+    cmp r0, #0
+    bne 3f
+    ldr r1, [r1, #4]
+    adds r4, r2, #0
+@COPY_TO@
+    ldr r3, 4f
+    ldr r3, [r3]
+    movs r2, #@COPY_COUNT@
+copy_call:
+    bl via_r3
+copy_return:
+@COPYING_EXTRA@
+3:  pop {r4}
+    pop {r0}
+    bx r0
+    .align 2
+4:  .word 0x08020100
+"""
+IMAGE = (0x03005E78, 0x08020000, 176)       # the boot image: IWRAM address, stand-in ROM source, bytes
 # The owner: two 6-byte positions at sp+8 and sp+16, two stack words, and R1/R2 pointing at them.
 OWNER_BODY = """
     push {r4, r7, lr}
@@ -180,7 +243,8 @@ OWNER_BODY = """
     pop {r1}
     bx r1
 """
-NAMES = {0x080D6238: 'wrapper_a', 0x080D6284: 'wrapper', motion.SCHEDULER: 'scheduler',
+NAMES = {0x080D6238: 'wrapper_a', 0x080D6284: 'wrapper', 0x080D62CC: 'sender', 0x080D5A60: 'copying',
+         motion.SCHEDULER: 'scheduler',
          motion.SCHEDULER_BODY: 'body', 0x080D5128: 'callback_a', 0x080D5594: 'callback',
          motion.CALL_VIA_R2: 'via_r2', motion.CALL_VIA_R3: 'via_r3'}
 
@@ -191,7 +255,8 @@ def tools_present():
 
 def stand_ins(work, owner_setup='', owner_after='', target='wrapper', r1='    add r1, sp, #8', r3='    movs r3, #0',
               wrapper_extra='', callback_extra='', phase=ZERO_PHASE, second_call='', before_allocator='',
-              after_allocator='', wrapper_after='', frame=44):
+              after_allocator='', wrapper_after='', frame=44, sender_extra='', copy_to='    adds r0, r2, #4',
+              copy_count=16, copying_extra='', copy_word=motion.IMAGE_COPY | 1):
     """Assemble the stand-ins; returns (rom, mapping entries, symbols, pins)."""
     owner = (OWNER_BODY.replace('@OWNER_SETUP@', owner_setup).replace('@OWNER_AFTER@', owner_after)
              .replace('@TARGET@', target).replace('@R1@', r1).replace('@R3@', r3))
@@ -201,22 +266,33 @@ def stand_ins(work, owner_setup='', owner_after='', target='wrapper', r1='    ad
     callback = CALLBACK.replace('@CALLBACK_EXTRA@', callback_extra)
     body = (BODY.replace('@PHASE@', phase).replace('@SECOND_CALL@', second_call)
             .replace('@BEFORE_ALLOCATOR@', before_allocator).replace('@AFTER_ALLOCATOR@', after_allocator))
+    sender = (SENDER.replace('@SENDER_EXTRA@', sender_extra).replace('@FRAME@', str(frame))
+              .replace('@W0@', str(frame + 16)).replace('@W1@', str(frame + 20)))
+    copying = (COPYING.replace('@COPY_TO@', copy_to).replace('@COPY_COUNT@', str(copy_count))
+               .replace('@COPYING_EXTRA@', copying_extra))
     parts = [(0x5954, 'body', body), (0x5B6C, 'scheduler', SCHEDULER), (0x7138, 'allocator', 'movs r0, #0\nbx lr'),
              (0x10000, 'owner', owner), (0x11000, 'copy', wrapper.replace('@CALLBACK@', 'callback')),
              # An ordinary callee that keeps R1 in its own frame, 200 bytes down: a released word.
              (0x12000, 'deep', 'push {lr}\nsub sp, #200\nstr r1, [sp]\nadd sp, #200\npop {r0}\nbx r0'),
-             (0xD5128, 'callback_a', callback), (0xD5594, 'callback', callback),
+             # An ordinary callee that passes its own R1 and R2 on to the sender.
+             (0x12100, 'relay', 'push {r4, lr}\nsub sp, #8\nmovs r4, #0\nstr r4, [sp]\nstr r4, [sp, #4]\nbl sender\n'
+                                'add sp, #8\npop {r4}\npop {r1}\nbx r1'),
+             # Leaves that hand R0 back: as it is, and as a sum the walk doesn't compute.
+             (0x12200, 'same', 'bx lr'), (0x12300, 'summed', 'adds r0, r0, r1\nbx lr'),
+             (IMAGE[1] - BASE + motion.IMAGE_COPY - IMAGE[0], 'image_copy',
+              ''.join(f'.byte {byte}\n' for byte in COPY_BODY)), (0x20100, 'copy_word', f'.word {copy_word}'),
+             (0xD5128, 'callback_a', callback), (0xD5594, 'callback', callback), (0xD5A60, 'copying', copying),
              (0xD6238, 'wrapper_a', wrapper.replace('@CALLBACK@', 'callback_a')),
-             (0xD6284, 'wrapper', wrapper.replace('@CALLBACK@', 'callback')),
-             (0x14224C, 'via_r2', 'bx r2'), (0x142250, 'via_r3', 'bx r3')]
+             (0xD6284, 'wrapper', wrapper.replace('@CALLBACK@', 'callback')), (0xD62CC, 'sender', sender),
+             (0x14224C, 'via_r2', 'bx r2'), (0x142250, 'via_r3', 'bx r3'), (0x142254, 'via_r4', 'bx r4')]
     # The runtime's call-via thunks are `bx rN` then `mov r8, r8`; the pinned span is the `bx` alone.
-    tails = {'via_r2': 'nop', 'via_r3': 'nop'}
+    tails = {'via_r2': 'nop', 'via_r3': 'nop', 'via_r4': 'nop'}
     names = [name for _, name, _ in parts]
     text = ('.syntax unified\n.arch armv4t\n.thumb\n.text\n.global ' +
             ', '.join(f'{name}, {name}_end' for name in names) + '\n' +
             ''.join(f'.org 0x{offset:x}\n.thumb_func\n{name}:\n{code}\n{name}_end:\n{tails.get(name, "")}\n'
                     for offset, name, code in parts) +
-            '.global fill_return\n')
+            '.global fill_return, copy_return\n')
     (work / 'standin.s').write_text(text)
     for command in (
             [match.DEFAULT_AS, '-mthumb-interwork', str(work / 'standin.s'), '-o', str(work / 'standin.o')],
@@ -229,7 +305,7 @@ def stand_ins(work, owner_setup='', owner_after='', target='wrapper', r1='    ad
     image = match.elf_image((work / 'standin.elf').read_bytes())
     symbols = {symbol['name']: symbol['value'] & ~1 for symbol in image['symbols']}
     entries = [{'rom': f'0x{symbols[name]:08X}', 'end': f'0x{symbols[name + "_end"]:08X}', 'mode': 'thumb'}
-               for name in names]
+               for name in names if name != 'copy_word']
     pins = {}
     for address, name in NAMES.items():
         assert symbols[name] == address, (name, hex(symbols[name]))
@@ -244,8 +320,8 @@ def index_text(entries):
 
 
 @unittest.skipUnless(tools_present(), 'ARM binutils required')
-class StandInTests(unittest.TestCase):
-    """The derivation and the site rules on stand-in bodies."""
+class StandInCase(unittest.TestCase):
+    """Builds the stand-in bodies and runs the derivation or an owner's walk over them."""
 
     def setUp(self):
         scratch = Path(os.environ.get('FFTA_TEST_SCRATCH', ROOT / 'build'))
@@ -256,15 +332,16 @@ class StandInTests(unittest.TestCase):
 
     def build(self, **variant):
         rom, entries, symbols, pins = stand_ins(self.work, **variant)
-        for patcher in (patch.dict(motion.PINS, pins), patch.object(motion, 'ZERO_FILL_RETURN', symbols['fill_return'])):
+        for patcher in (patch.dict(motion.PINS, pins), patch.object(motion, 'ZERO_FILL_RETURN', symbols['fill_return']),
+                        patch.dict(motion.IMAGE_COPY_SITES, {0x080D5A60: symbols['copy_return'] - 4})):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.rom, self.entries, self.symbols = rom, entries, symbols
         return rom
 
-    def derive(self, wrapper=0x080D6284, released=(), **variant):
+    def derive(self, wrapper=0x080D6284, released=(), image_copy=None, **variant):
         rom = self.build(**variant)
-        return motion.Derivation(rom, wrapper, released).run()
+        return motion.Derivation(rom, wrapper, released, image_copy).run()
 
     def walk(self, **variant):
         """The owner through the default stack-argument proof, as match.py builds it."""
@@ -278,6 +355,14 @@ class StandInTests(unittest.TestCase):
         match.verify_leaf_instructions(rom[OWNER - BASE:end - BASE], OWNER, True,
                                        buffer_proof=proof, call_resolver=proof.target)
         return proof
+
+    def refused(self, pattern, **variant):
+        with self.assertRaisesRegex(ValueError, pattern):
+            self.walk(**variant)
+
+
+class StandInTests(StandInCase):
+    """The derivation and the site rules on stand-in bodies."""
 
     # ---- the derivation ---------------------------------------------------------------------
     def test_derivation_finds_the_block_reads_kept_words_and_returns(self):
@@ -521,10 +606,6 @@ class StandInTests(unittest.TestCase):
         self.assertIn([R3, 8 - 40], record['returned'])
         self.assertIn([match.FORWARD_STALE_BASE - 16, 8 - 40], record['returned'])
 
-    def refused(self, pattern, **variant):
-        with self.assertRaisesRegex(ValueError, pattern):
-            self.walk(**variant)
-
     def test_a_wrapper_that_stores_r1_outside_its_block_is_refused(self):
         self.refused('R1 is stored outside the wrapper\'s parameter block', wrapper_extra='    str r1, [sp, #24]')
 
@@ -610,6 +691,268 @@ class StandInTests(unittest.TestCase):
         self.assertNotIn('x', proof.motion_summaries.observations)
 
 
+class SenderTests(StandInCase):
+    """func_080D62CC's shape: the values are in the block, and the callback copies it with the image routine."""
+
+    ROUTINE = 'message copied by the boot image routine 0x03005EE8 called at '
+    HELD = 'the message copy holds a frame address or a released word'
+
+    def derive(self, **variant):
+        return super().derive(0x080D62CC, **{'image_copy': COPY_BODY, **variant})
+
+    def walk(self, image=True, **variant):
+        """The owner calling the sender, with a boot image proved (or not) for the stand-in ROM."""
+        def derived(rom, entries):
+            destination, source, length = IMAGE
+            data = rom[source - BASE:source - BASE + length]
+            return iwram.Image(destination, source, length, dict(
+                policy=iwram.POLICY_NAME, source=source, destination=destination, length=length, words=[],
+                sha256=hashlib.sha256(data).hexdigest())) if image else None
+        with patch.object(iwram, 'derived', derived):
+            proof = super().walk(**{'target': 'sender', **variant})
+            self.lines, self.fingerprint = proof.loop_replay_lines(), proof.fingerprint()
+        return proof
+
+    # ---- the derivation ---------------------------------------------------------------------
+    def test_the_values_are_kept_and_the_positions_are_not(self):
+        facts = self.derive()
+        record = motion.facts_record(0x080D62CC, facts, ())
+        self.assertEqual(dict(record['reads']), {'R1': [[0, 2], [2, 2]], 'R2': [[0, 2]]})
+        self.assertEqual((record['stored'], record['written'], record['numbers']), (['R0', 'W0', 'W1'], [], []))
+        self.assertEqual(record['frame_stores'], [])
+        self.assertEqual((record['callback'], record['block']), (0x080D5A60, 'entry-SP-60'))
+        self.assertEqual(record['image_copies'], [self.symbols['copy_return'] - 4])
+        self.assertIn('0x03005EE8', [address for address, _, _ in record['bodies']])
+        # Block +10 and +11 go to allocation +14 and +15: the payload starts at +4 and the callback copies to +4 of
+        # it.  An aligned allocation is copied by words and an unaligned one by bytes; both are followed.
+        self.assertEqual((record['padding'], record['paths']), ([18, 19], 2))
+
+    def test_the_other_wrappers_record_no_copy(self):
+        record = motion.facts_record(0x080D6284, StandInCase.derive(self), ())
+        self.assertFalse({'image_copies', 'padding'} & set(record))
+
+    def test_an_unaligned_source_is_copied_by_bytes_only(self):
+        # From block +2 the routine's second alignment test is decided: no path copies words.
+        facts = self.derive(copy_to='    adds r1, #2\n    adds r0, r2, #4', copy_count=12)
+        self.assertEqual((facts.paths, sorted(facts.padding)), (1, [16, 17]))
+        self.assertEqual(facts.stored, {'R0', 'W0', 'W1'})
+
+    def test_a_frame_address_in_the_block_refuses(self):
+        whole = '    mov r0, sp\n    str r0, [sp, #12]'
+        half = '    mov r0, sp\n    strh r0, [r4, #10]'
+        with self.assertRaisesRegex(ValueError, 'stores a walked-frame address outside the frames'):
+            self.derive(sender_extra=whole)                     # copied as one word
+        with self.assertRaisesRegex(ValueError, self.HELD):
+            self.derive(sender_extra=half)                      # half of a mixed word
+        with self.assertRaisesRegex(ValueError, self.HELD):     # copied byte by byte: the count is under 4
+            self.derive(sender_extra=whole, copy_to='    adds r1, #12\n    adds r0, r2, #4', copy_count=3)
+        self.refused('stores a walked-frame address outside the frames', sender_extra=whole)
+        self.refused(self.HELD, sender_extra=half)
+
+    def test_part_of_a_return_or_allocation_address_refuses(self):
+        # At the callback's entry LR is a return address of the walked bodies and R2 points into the allocation.
+        for code in ('mov r0, lr', 'adds r0, r2, #0'):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, self.HELD):
+                self.derive(copy_count=3, copy_to=f'    sub sp, #4\n    {code}\n    str r0, [sp]\n    mov r1, sp\n'
+                                                  '    adds r0, r2, #4')
+
+    def test_a_word_of_several_numbers_is_kept(self):
+        # Block +10 written with a constant, or with half of R3 (kept there, so R3 counts as stored).
+        for code, stored in (('    movs r0, #7\n    strh r0, [r4, #10]', {'R0', 'W0', 'W1'}),
+                             ('    strh r3, [r4, #10]\n    ldrh r0, [r4, #10]\n    strh r0, [r4, #10]',
+                              {'R0', 'R3', 'W0', 'W1'})):
+            with self.subTest(code=code):
+                facts = self.derive(sender_extra=code)
+                self.assertEqual((facts.padding, facts.stored), (set(), stored))
+
+    def test_a_copy_through_an_entry_value_uses_it_as_a_number(self):
+        # The source is the object R0 (block +0): the alignment test counts, as any arithmetic on an entry value.
+        facts = self.derive(copy_to='    ldr r1, [r1]\n    adds r0, r2, #4')
+        self.assertEqual(facts.numbers, {'R0'})
+        self.assertLessEqual({(0, 4), (0, 1)}, facts.reads['R0'])
+
+    def test_a_released_word_in_the_block_refuses(self):
+        # The caller's released word at entry-SP-52 is block +8: its upper half is never overwritten.
+        with self.assertRaisesRegex(ValueError, self.HELD):
+            self.derive(released=(-52,))
+        # A word below SP at the allocator call (the callback's SP - 88), and the scheduler's whole copy of descriptor
+        # word +8: by words both refuse as any store of a released word does, by bytes as part of one.
+        whole = 'stores an uninitialised or released frame word outside the frames'
+        for position, source in ((-204, '    mov r1, sp\n    subs r1, #88'), (-36, '    add r1, sp, #16')):
+            for count, refusal in ((4, whole), (3, self.HELD)):
+                with self.subTest(position=position, count=count), self.assertRaisesRegex(ValueError, refusal):
+                    self.derive(released=(position,), copy_count=count, copy_to=source + '\n    adds r0, r2, #4')
+        # Block +12 is overwritten whole, so a released word there is gone before the copy.
+        self.assertNotIn(-48, [offset for offset, values in self.derive(released=(-48,)).released.items()
+                               if any('released' in motion.describe(value) for value in values)])
+
+    def test_a_whole_unwritten_word_refuses(self):
+        # 20 bytes reach the descriptor's first word, which the wrapper never writes; 24 its block address.
+        with self.assertRaisesRegex(ValueError, 'keeps a whole word that nothing wrote'):
+            self.derive(copy_count=20)
+        with self.assertRaisesRegex(ValueError, 'stores a walked-frame address outside the frames'):
+            self.derive(copy_count=24)
+
+    def test_only_the_copy_routine_may_keep_an_unwritten_byte(self):
+        with self.assertRaisesRegex(ValueError, 'stores an uninitialised or released frame word outside the frames'):
+            self.derive(copying_extra='    mov r1, sp\n    subs r1, #100\n    ldr r0, [r1]\n    str r0, [r4]')
+
+    def test_the_routine_runs_only_at_its_own_site(self):
+        word = f'indirect jump to 0x{motion.IMAGE_COPY | 1:08X}'
+        again = ('    ldr r3, 5f\n    ldr r3, [r3]\n    bl via_r3\n    b 3f\n    .align 2\n'
+                 '5:  .word 0x08020100\n')
+        with self.assertRaisesRegex(ValueError, word):
+            self.derive(copying_extra=again)                    # a second call of it in the callback
+        with self.assertRaisesRegex(ValueError, word):          # in the callback of another wrapper
+            StandInCase.derive(self, callback_extra=again)
+        with self.assertRaisesRegex(ValueError, word):          # no routine bytes: nothing to execute
+            self.derive(image_copy=None)
+        with self.assertRaisesRegex(ValueError, word):          # from the wrapper itself, outside every call
+            self.derive(sender_extra='    ldr r0, 5f\n    bx r0\n    .align 2\n'
+                                     f'5:  .word 0x{motion.IMAGE_COPY | 1:08X}')
+
+    def test_another_image_routine_refuses(self):
+        for value in (0x03005E79, 0x03005EAD, motion.IMAGE_COPY):
+            with self.subTest(value=hex(value)), self.assertRaisesRegex(ValueError, f'indirect jump to 0x{value:08X}'):
+                self.derive(copy_word=value)
+
+    def test_an_address_in_other_arithmetic_still_refuses(self):
+        refusal = 'frame, allocation or return address in arithmetic'
+        for code in ('    movs r3, #3\n    ands r0, r3', '    mov r0, sp\n    movs r3, #3\n    ands r0, r3'):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, refusal):
+                self.derive(copy_to='    adds r0, r2, #4\n' + code)
+        # The routine's own bytes: movs r4, #3 -> #7 and ands r0, r4 -> eors r0, r4.
+        for at, old, new in ((12, 0x2403, 0x2407), (14, 0x4020, 0x4060)):
+            with self.subTest(at=at), self.assertRaisesRegex(ValueError, refusal):
+                self.derive(image_copy=self.routine(at, old, new))
+
+    @staticmethod
+    def routine(at, old, new):
+        """The copy routine with one halfword changed."""
+        assert COPY_BODY[at:at + 2] == old.to_bytes(2, 'little')
+        return COPY_BODY[:at] + new.to_bytes(2, 'little') + COPY_BODY[at + 2:]
+
+    def test_a_word_stored_in_part_refuses(self):
+        # stm r3!, {r0} -> strb r0, [r3]: one byte of a loaded word.
+        with self.assertRaisesRegex(ValueError, 'a partial message copy'):
+            self.derive(image_copy=self.routine(30, 0xC301, 0x7018), copy_to='    adds r1, #8\n    adds r0, r2, #4',
+                        copy_count=4)
+
+    # ---- the site rules ---------------------------------------------------------------------
+    def test_the_owner_s_positions_leave_no_word_behind(self):
+        proof = self.walk()
+        (record,) = proof.motion_summaries.observations.values()
+        self.assertEqual((record['wrapper'], record['owner'], record['returned']),
+                         (0x080D62CC, [['R1', 8 - 40], ['R2', 16 - 40]], []))
+        site = self.symbols['copy_return'] - 4
+        facts = next(line for line in self.lines if line.startswith('* buffer motion wrapper facts: '))
+        self.assertIn(f'{self.ROUTINE}0x{site:08X}; allocation bytes copied from bytes nothing wrote: +18 +19', facts)
+        # The call into the image is stated with the image rule's own line and premise.
+        self.assertEqual(iwram.calls(proof), {(site, motion.IMAGE_COPY)})
+        (stated,) = [line for line in self.lines if line.startswith(iwram.FIELD)]
+        self.assertIn(f'0x{site:08X} -> 0x03005EE8', stated)
+        self.assertTrue(stated.endswith(iwram.PREMISE))
+
+    def test_the_other_wrapper_states_no_image_call(self):
+        proof = self.walk(target='wrapper')
+        self.assertEqual(iwram.calls(proof), set())
+        self.assertFalse([line for line in self.lines if self.ROUTINE in line or line.startswith(iwram.FIELD)])
+
+    def test_a_position_kept_in_the_block_is_refused(self):
+        self.refused('R1 is written through, kept or used as a number', sender_extra='    str r1, [sp, #12]')
+        self.refused('R2 is written through, kept or used as a number', sender_extra='    strh r2, [r4, #10]')
+
+    def test_an_owner_address_the_task_would_keep_is_refused(self):
+        # The object (R0), the kept stack word and the parent, each alone: a local address on every path, or on one
+        # path of two (R4 is the owner's own caller's value, so both ways of the branch are walked).
+        word = 'pointer-bearing local word is an argument word'
+        for label, code, refusal in (
+                ('object', '    add r0, sp, #8', 'only in R1 and R2'),
+                ('kept word', '    add r3, sp, #8\n    str r3, [sp]', word),
+                ('parent', '    add r3, sp, #8\n    str r3, [sp, #4]', word)):
+            for paths, setup in (('every path', code), ('one path', f'    cmp r4, #0\n    beq 7f\n{code}\n7:')):
+                with self.subTest(kept=label, paths=paths):
+                    self.refused(refusal, owner_setup=setup)
+
+    # R3 becomes R0, the object the task keeps, by a detour; {} sets R3 to a local address or to a number.
+    DETOURS = {
+        'sum with an unknown': '    adds r0, r3, r4',
+        'complement twice': '    mvns r0, r3\n    mvns r0, r0',
+        'shifted out and back': '    lsls r0, r3, #4\n    lsrs r0, r0, #4',
+        'spilled, reloaded in halves': '    str r3, [sp, #12]\n    add r4, sp, #12\n    ldrh r0, [r4]\n'
+                                       '    ldrh r4, [r4, #2]\n    lsls r4, r4, #16\n    orrs r0, r4',
+        'summed in a callee': '    adds r0, r3, #0\n    bl summed',
+        'spilled and reloaded': '    str r3, [sp, #12]\n    ldr r0, [sp, #12]',
+        'pushed and popped': '    push {r3}\n    pop {r0}',
+        'returned by a callee': '    adds r0, r3, #0\n    bl same',
+    }
+    # Where the walk would lose the address it refuses at once; the other two detours it tracks to the call.
+    LOST = {
+        'sum with an unknown': '^unsupported stack-alias use or escape$',
+        'complement twice': '^unsupported stack-alias use or escape$',
+        'shifted out and back': '^unsupported stack-alias use or escape$',
+        'spilled, reloaded in halves': '^partial access to a pointer-bearing local word$',
+        'summed in a callee': 'buffer callee 0x08012300: unsupported buffer pointer use or escape',
+        'pushed and popped': '^stack aliases cannot be pushed or spilled$',
+    }
+
+    def test_a_laundered_address_never_reaches_the_message(self):
+        for label, detour in self.DETOURS.items():
+            with self.subTest(detour=label):
+                self.walk(owner_setup='    movs r3, #8\n' + detour)          # the detour itself is admitted
+                self.refused(self.LOST.get(label, 'only in R1 and R2'), owner_setup='    add r3, sp, #8\n' + detour)
+
+    def test_the_phase_is_the_scheduler_s_zero(self):
+        # What the sender writes there is overwritten; without the scheduler's zero the callback is not entered.
+        self.assertEqual(self.derive(sender_extra='    movs r0, #1\n    strh r0, [r4, #16]').paths, 2)
+        for phase in ('', '    movs r0, #1\n    mov r1, sp\n    strh r0, [r1]'):
+            with self.subTest(phase=phase):
+                self.refused('nonzero phase', phase=phase)
+
+    def test_only_a_direct_or_exact_call_of_the_sender_is_summarised(self):
+        # Through a walked callee, which has its own frame, the sender is walked and refused as before.
+        with self.assertRaises(ValueError) as caught:
+            self.walk(target='relay')
+        self.assertIn('buffer callee 0x080D62CC: stack aliases cannot be stored or spilled', str(caught.exception))
+        # A call through _call_via_r4 whose register holds the sender's exact address is that call.
+        proof = self.walk(target='via_r4', owner_setup=f'    ldr r4, 5f\n    b 6f\n    .align 2\n'
+                                                       f'5:  .word 0x{0x080D62CC | 1:08X}\n6:')
+        (record,) = proof.motion_summaries.observations.values()
+        self.assertEqual((record['wrapper'], record['returned']), (0x080D62CC, []))
+
+    def test_the_owner_cannot_reuse_the_dead_message(self):
+        # The message address is left at entry-SP-40 and nothing is handed back as released: the frame walk's own
+        # rule (no SP move down after a call) keeps the owner from reading it.  A local address the sender saved
+        # with R4 is a released word, whose rule refuses first.
+        self.assertEqual([record['returned'] for record in self.walk().motion_summaries.observations.values()], [[]])
+        after = '    sub sp, #60\n{}\n    add sp, #60'
+        for label, code in (('read', '    ldr r0, [sp, #20]'),
+                            ('store through', '    ldr r0, [sp, #20]\n    movs r1, #0\n    str r1, [r0]'),
+                            ('kept object', '    ldr r0, [sp]')):
+            with self.subTest(use=label):
+                self.refused('SP moves down after a call', owner_after=after.format(code))
+                self.refused('the owner moves SP down after a callee released a forwarded pointer word',
+                             owner_after=after.format(code), owner_setup='    add r4, sp, #8')
+        self.refused('stack alias arithmetic leaves the tracked frame',
+                     owner_after='    mov r1, sp\n    subs r1, #40\n    ldr r0, [r1]')
+
+    def test_a_read_outside_the_allocated_locals_is_refused(self):
+        self.walk(r1='    add r1, sp, #20')                     # the last local word: both halfwords are inside
+        self.refused('buffer access is unaligned or outside allocated local words', r1='    add r1, sp, #24')
+
+    def test_without_a_proved_image_the_call_is_refused(self):
+        unproved = 'the boot image that holds the message copy routine is not proved here'
+        self.refused(unproved, image=False)
+        with patch.object(iwram.POLICY, 'enabled', False):
+            self.refused(unproved)
+
+    def test_a_changed_routine_byte_is_refused(self):
+        pin = motion.image_routines.ROUTINES[motion.IMAGE_COPY]
+        changed = type(pin)(pin.name, pin.size, '0' * 64, pin.count_register)
+        with patch.dict(motion.image_routines.ROUTINES, {motion.IMAGE_COPY: changed}):
+            self.refused('image routine at 0x03005EE8 differs from the pinned copy')
+
+
 # ---- the real pinned bodies -------------------------------------------------------------------
 NATIVE_C = """typedef struct { short x, y, z; } Point;
 extern short gMotionOrigin;
@@ -659,8 +1002,11 @@ def replay_in_subprocess(root, address, report_text, rom):
 
 
 @unittest.skipUnless(approved_rom() and compiler_present(), 'FFTA_ROM, agbcc and ARM binutils required')
-class RealBodyNativeTests(unittest.TestCase):
-    """An agbcc-compiled owner calling both real wrappers, issued by match.py and replayed."""
+class RealBodyCase(unittest.TestCase):
+    """An agbcc-compiled owner over the real pinned bodies, issued by match.py."""
+
+    SOURCE = NATIVE_C
+    WHOLE_ROM = False           # the boot image's proof needs the boot path and the image's source
 
     def setUp(self):
         scratch = Path(os.environ.get('FFTA_TEST_SCRATCH', ROOT / 'build'))
@@ -674,8 +1020,9 @@ class RealBodyNativeTests(unittest.TestCase):
         root, real = self.root, approved_rom().read_bytes()
         for name in ('src', 'include', 'config', 'symbols'):
             (root / name).mkdir(parents=True, exist_ok=True)
-        rom = bytearray(ROM_END - BASE)
-        entries = []
+        rom = bytearray(real if self.WHOLE_ROM else ROM_END - BASE)
+        entries = [{'rom': f'0x{iwram.CPUSET:08X}', 'end': f'0x{iwram.CPUSET + 4:08X}', 'mode': 'thumb'}] \
+            if self.WHOLE_ROM else []
         for address, (size, _) in sorted(motion.PINS.items()):
             # The call-via thunks are followed by their `mov r8, r8`, which the thunk check reads.
             copied = size + (2 if address in (motion.CALL_VIA_R2, motion.CALL_VIA_R3) else 0)
@@ -685,7 +1032,7 @@ class RealBodyNativeTests(unittest.TestCase):
             rom[address - BASE:end - BASE] = real[address - BASE:end - BASE]
             entries.append({'rom': f'0x{address:08X}', 'end': f'0x{end:08X}', 'mode': 'thumb'})
         entries.sort(key=lambda entry: entry['rom'])
-        (root / f'src/{OWNER:08X}.c').write_text(NATIVE_C)
+        (root / f'src/{OWNER:08X}.c').write_text(self.SOURCE)
         objects = b'{"gMotionOrigin": "0x02001000"}\n'
         (root / 'config/data_symbols.json').write_bytes(objects)
         args = argparse.Namespace(cc=match.DEFAULT_CC, cpp=match.DEFAULT_CPP, assembler=match.DEFAULT_AS,
@@ -716,6 +1063,10 @@ class RealBodyNativeTests(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True, timeout=900,
                                 env=dict(os.environ, FFTA_ROM=str(self.root / 'baserom.bin'), PYTHONDONTWRITEBYTECODE='1'))
         return result.returncode, result.stdout + result.stderr, report.read_text() if report.exists() else None
+
+
+class RealBodyNativeTests(RealBodyCase):
+    """An owner calling the two wrappers whose callback reads the positions."""
 
     def test_both_wrappers_are_summarised_and_the_report_replays(self):
         code, output, report = self.issue()
@@ -759,8 +1110,81 @@ class RealBodyNativeTests(unittest.TestCase):
         self.assertIn('differs from the pinned motion-task body', output)
 
 
-# ---- the two decomp functions -----------------------------------------------------------------
-DECOMP = {0x08100EF0: 2, 0x08103510: 1}        # address: motion-wrapper sites
+SENDER_C = """typedef struct { short x, y; } Point;
+extern short gMotionOrigin;
+extern int func_080D62CC(void **object, Point *from, Point *to, int a, int b, int count,
+                         short *xs, short *ys, int behavior, void *parent);
+int func_08010000(void **object, short *xs, short *ys, int n)
+{
+    Point from, to;
+
+    from.x = gMotionOrigin;
+    from.y = 1;
+    to.x = 2;
+    to.y = 3;
+    return func_080D62CC(object, &from, &to, 4, 5, 6, xs, ys, 7, 0);
+}
+"""
+
+
+class RealSenderTests(RealBodyCase):
+    """An owner calling func_080D62CC, whose callback copies the values with the boot image's routine."""
+
+    SOURCE = SENDER_C
+    WHOLE_ROM = True
+
+    def test_the_sender_is_summarised_and_the_report_replays(self):
+        code, output, report = self.issue()
+        self.assertEqual(code, 0, output[-3000:])
+        lines = report.splitlines()
+        (facts,) = [line for line in lines if line.startswith('* buffer motion wrapper facts: ')]
+        self.assertIn('R1 read at +0:2 +2:2; R2 read at +0:2 +2:2; W5 read at +16:4', facts)
+        # The task keeps the object, the two offsets, the count and the two arrays; +50 is block +18.
+        self.assertIn('kept outside the frames R0 R3 W0 W1 W2 W3 W5;', facts)
+        copied = ('message copied by the boot image routine 0x03005EE8 called at 0x080D5ABA; allocation bytes '
+                  'copied from bytes nothing wrote: +50 +51')
+        self.assertIn(copied, facts)
+        self.assertIn(f'* buffer motion wrapper premise: {motion.PREMISE}', lines)
+        (image,) = [line for line in lines if line.startswith(iwram.FIELD)]
+        self.assertIn('0x080D5ABA -> 0x03005EE8', image)
+        rom = self.root / 'baserom.bin'
+        self.assertTrue(replay_in_subprocess(self.root, OWNER, report, rom))
+        for label, forged in {'facts': report.replace(copied, copied.replace(' +51', '')),
+                              'image': '\n'.join(line for line in lines if not line.startswith(iwram.FIELD))}.items():
+            with self.subTest(forgery=label):
+                self.assertNotEqual(forged, report)
+                with patch.dict(os.environ, FFTA_ROM=str(rom)):
+                    self.assertFalse(evidence.report_matches(forged, self.root, OWNER))
+
+    def test_a_local_the_task_would_keep_is_refused(self):
+        # Each of the three pointers the task keeps, alone: a local address always, or for some n only.
+        word = 'pointer-bearing local word is an argument word'
+        for label, old, new, refusal in (
+                ('object', '(object,', '((void **)&from,', 'only in R1 and R2'),
+                ('object for some n', '(object,', '(n ? (void **)&from : object,', 'only in R1 and R2'),
+                ('x', ' xs, ys,', ' &to.x, ys,', word), ('x for some n', ' xs, ys,', ' n ? &to.x : xs, ys,', word),
+                ('y', ' xs, ys,', ' xs, &to.x,', word), ('y for some n', ' xs, ys,', ' xs, n ? &to.x : ys,', word)):
+            with self.subTest(kept=label):
+                self.assertEqual(SENDER_C.count(old), 1)
+                self.SOURCE = SENDER_C.replace(old, new)
+                self.build()
+                code, output, report = self.issue()
+                self.assertNotEqual(code, 0)
+                self.assertIsNone(report)
+                self.assertIn(refusal, output)
+
+    def test_a_changed_image_byte_is_refused(self):
+        rom = bytearray((self.root / 'baserom.bin').read_bytes())
+        rom[0x08A38A9C - BASE + 0x1C] ^= 1        # inside the copy routine's source
+        (self.root / 'baserom.bin').write_bytes(bytes(rom))
+        code, output, report = self.issue()
+        self.assertNotEqual(code, 0)
+        self.assertIsNone(report)
+        self.assertIn('image routine at 0x03005EE8 differs from the pinned copy', output)
+
+
+# ---- the decomp functions ---------------------------------------------------------------------
+DECOMP = {0x08100EF0: 2, 0x08103510: 1, 0x080FEBDC: 1, 0x080E6B10: 1}        # address: motion-wrapper sites
 
 
 def decomp_root():
@@ -769,7 +1193,7 @@ def decomp_root():
 
 @unittest.skipUnless(approved_rom() and compiler_present(), 'FFTA_ROM, agbcc and ARM binutils required')
 class DecompFunctionTests(unittest.TestCase):
-    """08100EF0 and 08103510 issued from an FFTA_ROOT checkout that carries their sources."""
+    """The functions the rule was built for, issued from an FFTA_ROOT checkout that carries their sources."""
 
     def run_one(self, address):
         game = decomp_root()
@@ -801,3 +1225,9 @@ class DecompFunctionTests(unittest.TestCase):
 
     def test_08103510(self):
         self.run_one(0x08103510)
+
+    def test_080FEBDC(self):
+        self.run_one(0x080FEBDC)
+
+    def test_080E6B10(self):
+        self.run_one(0x080E6B10)
