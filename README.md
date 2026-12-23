@@ -2519,6 +2519,22 @@ Every summarised call must meet these obligations; each refusal names the wrappe
      pointer-bearing local word`, `... a return-carrying local word`). A local
      source and a local destination are disjoint (`BIOS local source and
      destination overlap`).
+   * **Spilled factors (`spill-slot-bits-v1`).** Where these facts refuse the owner's own
+     CpuSet call, R2 is proved once more with the bits of words agbcc spilled to
+     `[sp, #k]` and reloaded. `0x0808A268` is the case: the count of its fills is the
+     product of two `u8` arguments that are zero-extended, stored to the frame and
+     loaded back before the `muls` (0x0808A39A, 0x0808A3EC), and its second fill reads a
+     halfword at sp+2. A reload has the bits of the last `str rN, [sp, #k]` on every
+     path, and only while nothing else can have written the word. All of this holds:
+     the word is in the stack the function itself allocated; SP has not changed; no
+     store through an address of the frame overlaps it or has an unknown offset; no
+     such address has been stored or was in a register at any other call, a `bx` or a
+     SWI; and every call since is a CpuSet call with no such address in R1 or R2. A
+     register that may hold an address of the frame on one path keeps it at the join.
+     A proof that needed the rule carries `spill_slots` at the site and the rule's text
+     as `spill_rules`; every other proof, and every refusal it does not lift, is
+     unchanged. `BiosFillProof` applies it the same way (`spill_sites`).
+     `SPILL_SLOT_POLICY.enabled = False` turns it off.
    * Each register that carried a local pointer into the call is written before
      any read, call, interrupt or return on every path from the call
      (`match.stack_alias_overwritten_before_use`; `R<n> carried a local pointer
