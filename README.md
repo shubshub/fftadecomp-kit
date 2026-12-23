@@ -2271,6 +2271,37 @@ they are. A report without a summarised call keeps its lines and fingerprint.
 `iwram_image_summary_profile.POLICY` gates the rule; boundaries are in
 `tests/test_iwram_image_summary.py`.
 
+### Motion-task wrappers as summarised calls
+
+`0x080D6238`, `0x080D6284` and `0x080D62CC` build a parameter block in their
+own frame, store its address in a task descriptor and call the scheduler
+`0x08005B6C`. A function that passes one of them the address of a local
+position in r1 or r2 is refused inside it:
+
+```
+buffer callee 0x080D62CC: stack aliases cannot be stored or spilled
+```
+
+The scheduler calls the new task once, with phase 0, before it returns, and the
+task does not keep the block's address. `motion_wrapper_summary_profile`
+(`pinned-motion-wrapper-summary-v1`) proves this from the pinned bytes of the
+wrapper, the scheduler and the task's callback, on every run and every replay.
+The module's text gives the rules for the call site. They refuse a local
+address in r0, r3 or a stack argument, because the task may keep those values.
+
+The callback of `0x080D62CC`, `0x080D5A60`, copies its block with the boot
+image's copy routine, so a report for that wrapper also states the
+`* buffer IWRAM image:` line and its premise. The block has a halfword that the
+wrapper never writes, and the facts line lists where its two bytes go:
+
+```
+message copied by the boot image routine 0x03005EE8 called at 0x080D5ABA; allocation bytes copied from bytes nothing wrote: +50 +51
+```
+
+A copy of a whole unwritten word, of a released word or of a frame address
+refuses. `POLICY` gates the rule; boundaries are in
+`tests/test_motion_wrapper_summary.py`.
+
 ### The s64 spline solver at count 3 as a summarised call
 
 `0x08008480` solves a natural cubic spline on s64 fixed point:

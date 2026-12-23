@@ -1,12 +1,14 @@
-"""The pinned motion-task wrappers func_080D6238 and func_080D6284 as summarised calls (kit #424).
+"""The pinned motion-task wrappers func_080D6238, func_080D6284 and func_080D62CC as summarised calls (kit #424).
 
 Each wrapper puts its arguments into a parameter block in its own frame, points a 28-byte task
 descriptor at that block (`str r0,[r2,#4]` with r0 = sp) and starts a motion task through the
 scheduler entry func_08005B6C.  A caller that keeps a position in a local and passes its address in
 R1 or R2 is refused inside the wrapper today (`stack aliases cannot be stored or spilled`), although
-the scheduled callback reads that position once, synchronously, and keeps nothing of it.
+that position is read once, synchronously, and nothing keeps its address.  The scheduled callback of
+the first two reads it through the block.  func_080D62CC reads both positions itself and puts their
+values into the block, which its callback func_080D5A60 copies whole into the task.
 
-This module summarises a direct `bl` to either wrapper in the plain stack-argument buffer proof of
+This module summarises a direct `bl` to a wrapper in the plain stack-argument buffer proof of
 the default path (the proofs that also summarise the copy helper, copy_helper_summary_profile).  It
 establishes every fact it relies on by executing the pinned bytes on the symbolic Thumb interpreter
 below, on every run and on every replay:
@@ -19,6 +21,14 @@ below, on every run and on every replay:
   callback reached through _call_via_r3, and treats only two calls as opaque: the allocator
   func_08007138 (its result is the fresh allocation) and the zero fill called through _call_via_r2 at
   0x08005984 (it writes only the allocation).  Any other call, encoding or operand refuses;
+* func_080D5A60 copies its 28-byte block with the boot image's copy routine at 0x03005EE8, called once
+  through _call_via_r3 at 0x080D5ABA.  The routine is executed too, from the pinned bytes the boot image
+  rule maps there (iwram_image_profile; the report states that rule's evidence and premise for the
+  call).  Its two alignment tests are the only arithmetic on an address: SP is word-aligned, and both
+  outcomes are followed for the allocation.  It may store block bytes of any mixture of numbers and
+  entry values into the allocation, and bytes of a word that nothing wrote in part (the unnamed
+  halfword at block +18, listed in the facts line); a frame address, part of an allocation or return
+  address, a released word, or a whole word that nothing wrote refuses;
 * it records, for each symbolic entry value, where it is read through (offsets and widths), where it
   is stored in the walked frames, whether it is written through, stored outside the walked frames
   (into the allocation or through an untracked pointer), passed to an opaque call, held in R4-R11 at
@@ -56,6 +66,8 @@ At a call site the summary then applies these rules (all checked against the wal
    as a released word at its entry-SP offset (forwarded_slot_profile): tracked until written, a walked
    read refuses, later calls are trusted under its premise.  The caller's own released words are given
    to the interpreter as frame words, so a body that read one would refuse.
+   Words that hold a walked-frame address, such as the block's, are not handed back: they lie below the
+   caller's SP, and the frame walk refuses to move SP down over them after a call.
 
 Every observation and the derived facts of each wrapper are recorded, written as report lines and
 bound into the buffer fingerprint; replay derives them again from the ROM.
@@ -71,6 +83,8 @@ import json
 
 from capstone.arm_const import ARM_REG_FP, ARM_REG_R8, ARM_REG_SB, ARM_REG_SL
 
+import iwram_image_profile as iwram_image
+import iwram_image_summary_profile as image_routines
 import match
 
 NAME = 'pinned-motion-wrapper-summary-v1'
@@ -79,15 +93,21 @@ CALL_VIA_R2, CALL_VIA_R3 = 0x0814224C, 0x08142250
 ALLOCATOR = 0x08007138
 ZERO_FILL_RETURN = 0x08005988      # the instruction after `bl _call_via_r2` in func_08005954
 # Each wrapper and the callback its literal must name.
-WRAPPERS = {0x080D6238: 0x080D5128, 0x080D6284: 0x080D5594}
+WRAPPERS = {0x080D6238: 0x080D5128, 0x080D6284: 0x080D5594, 0x080D62CC: 0x080D5A60}
 CALLBACKS = frozenset(WRAPPERS.values())
+# The boot image's copy routine, executed from the ROM bytes the boot copy took it from, and the one call of it
+# a callback may make: {callback: the site of its `bl _call_via_r3`}.
+IMAGE_COPY = 0x03005EE8
+IMAGE_COPY_SITES = {0x080D5A60: 0x080D5ABA}
 PINS = {
     0x080D6238: (76, '0a19a6eb71968e280759110c15b810699187f7780484231d71b15c989e642e89'),
     0x080D6284: (72, '11199779f458bca3aa00fa38a9c4882b275dd91d258532714399b8edf8ff8d3a'),
     SCHEDULER: (60, 'c6a20896e48a2d20f9a4e9d59b780095f5e082b65619a2a96cee0ebc26e8c475'),
     SCHEDULER_BODY: (206, '4e3fba4f8cb6ee77b2d0251866e2f85338ab5550832ce8fc0807b3835b0c677e'),
+    0x080D62CC: (104, '9c62178bdd1d83d1f1de9962e25db73eab55111afd18994e6a7250c72accce94'),
     0x080D5128: (1132, '7b01f163d5d81228f09b010ac1a4aecf1146acb67c3b05d70ae45178207079d9'),
     0x080D5594: (1228, '2e97c6a2915a1ad6962295afe086cee8597da15e1c13fe16e91078f5a303ea06'),
+    0x080D5A60: (446, 'c2c1c857ef5e3767dad570ce01ca21cb9ff7825f91a289406d7372bc7ab0cc72'),
     CALL_VIA_R2: (2, 'dd9261f0471768edc33bf979649f6297463be423da17c3f881684f5747e163a1'),
     CALL_VIA_R3: (2, '477db9ac7ca5efc12e37f882656b8fe5a363ffeb99b2e565a953d10c3c91ab21'),
 }
@@ -205,14 +225,18 @@ class Facts:
         self.released = {}         # entry-SP offset of a word: {values it may hold at the return}
         self.frame_stores = {}     # entry name: {(body, entry-SP offset, width)} of frame stores holding it
         self.block = set()         # (descriptor, block) at the wrapper's scheduler call: R2 and its word +4
+        self.image_copies = set()  # sites of the callback's calls of the image copy routine
+        self.padding = set()       # allocation offsets of the bytes that routine copied from bytes nothing wrote
         self.paths = 0
 
 
 class Derivation:
     """Execute the pinned bodies from the wrapper's entry; ``Facts`` or a refusal."""
 
-    def __init__(self, rom, wrapper, released):
+    def __init__(self, rom, wrapper, released, image_copy=None):
         self.rom, self.wrapper = rom, wrapper
+        self.image_copy = image_copy              # the image copy routine's bytes, or None: a call of it refuses
+        self.copy_return = None if image_copy is None else IMAGE_COPY_SITES[WRAPPERS[wrapper]] + 4
         self.released = tuple(sorted(released))   # entry-SP offsets of the caller's released words
         self.facts = Facts()
         self.decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
@@ -224,13 +248,18 @@ class Derivation:
         for start, (size, _) in PINS.items():
             if start <= address < start + size:
                 return start
+        if self.image_copy is not None and IMAGE_COPY <= address < IMAGE_COPY + len(self.image_copy):
+            return IMAGE_COPY
         raise ValueError(f'motion wrapper: 0x{address:08X} is outside the pinned bodies')
 
     def decode(self, address):
         if address not in self.cache:
             start = self.body_of(address)
-            size = PINS[start][0]
-            data = self.rom[address - match.ROM_BASE:start + size - match.ROM_BASE]
+            if start == IMAGE_COPY:
+                size, data = len(self.image_copy), self.image_copy[address - start:]
+            else:
+                size = PINS[start][0]
+                data = self.rom[address - match.ROM_BASE:start + size - match.ROM_BASE]
             found = list(self.decoder.disasm(data[:4], address, count=1))
             require(found and found[0].address == address and address + found[0].size <= start + size,
                     f'motion wrapper: no complete instruction at 0x{address:08X}')
@@ -261,6 +290,10 @@ class Derivation:
                     pending.append(successor)
                     require(len(seen) <= MAX_PATHS * 64, 'motion wrapper: state budget exhausted')
         require(self.facts.paths, 'motion wrapper: no path returns')
+        # A whole unwritten word could be a complete stale address; part of one cannot.
+        padding = self.facts.padding
+        require(not any(padding.issuperset(range(word, word + 4)) for word in {at - at % 4 for at in padding}),
+                'motion wrapper: the message copy keeps a whole word that nothing wrote')
         return self.facts
 
     def step(self, state):
@@ -336,6 +369,21 @@ class Derivation:
                 for index in range(width):
                     stack[offset + index] = (value, index, width)
 
+        def copied_message(offset, width, value):
+            """The image copy routine stores ``width`` message bytes at ``offset`` of the allocation.  Several
+            values in one word, and bytes nothing on the path wrote, are copied as they are: numbers and whole
+            or part entry values are kept there; part of a frame, allocation or return address, or of a released
+            word, refuses."""
+            cells = value[1] if value[0] == 'mix' else (None,) * width
+            require(len(cells) == width, f'motion wrapper: a partial message copy at {where}')
+            for index, cell in enumerate(cells):
+                if cell is None:
+                    facts.padding.add(offset + index)
+                    continue
+                require(cell[0][0] in ('c', 't', 'u', 'part'),
+                        f'motion wrapper: the message copy holds a frame address or a released word at {where}')
+                facts.stored.update(tags(cell[0]))
+
         def outside_store(value):
             require(not opaque_content(value),
                     f'motion wrapper: stores an uninitialised or released frame word outside the frames at {where}')
@@ -369,7 +417,10 @@ class Derivation:
             if kind == 'sp':
                 frame_store(base[1] + disp, width, value)
             elif kind == 'task':
-                outside_store(value)
+                if value[0] in ('mix', 'g') and self.body_of(pc) == IMAGE_COPY:
+                    copied_message(base[1] + disp, width, value)
+                else:
+                    outside_store(value)
                 if value[0] == 'c':
                     value = constant(value[1] & WIDTH_MASK[width])
                 for key in [key for key in task if key < base[1] + disp + width and key + task[key][1] > base[1] + disp]:
@@ -415,6 +466,10 @@ class Derivation:
                 opaque('zero fill' + (f' 0x{target[1]:08X}' if target[0] == 'c' else ''))
                 task.clear()
                 return [(ZERO_FILL_RETURN, regs, calls[:-1])]
+            if target == ('c', IMAGE_COPY | 1) and calls[-1:] == (self.copy_return,):
+                # The callback's copy of its message, through the ROM word the pinned body loads: executed.
+                facts.image_copies.add(self.copy_return - 4)
+                return [(IMAGE_COPY, regs, calls)]
             if target[0] == 'c':
                 destination = target[1] & ~1
                 require(target[1] & 1 and destination in CALLBACKS and pc == CALL_VIA_R3,
@@ -534,6 +589,10 @@ class Derivation:
                           'orrs': lambda: a | values[1][1], 'bics': lambda: a & ~values[1][1],
                           'mvns': lambda: ~a, 'negs': lambda: -a, 'muls': lambda: a * values[1][1]}[mnemonic]()
                 put(destination, constant(result))
+            elif mnemonic == 'ands' and self.body_of(pc) == IMAGE_COPY and values[1] == ('c', 3) and \
+                    values[0][0] in ('sp', 'task'):
+                # The routine's alignment tests: SP is word-aligned; an allocation's low bits are not known.
+                put(destination, constant(values[0][1] & 3) if values[0][0] == 'sp' else UNKNOWN)
             else:
                 arithmetic(*values)
                 put(destination, UNKNOWN)
@@ -699,7 +758,7 @@ def facts_record(wrapper, facts, released_in):
     """The derived facts, as recorded in the evidence (JSON-ready, canonical)."""
     callback, copy, block = sorted(facts.callback)[0]
     (descriptor, wrapper_block), = facts.block
-    return dict(
+    record = dict(
         wrapper=wrapper, callback=callback, copy=copy, descriptor=descriptor, block=describe(wrapper_block),
         frame_stores=sorted([name, sorted([f'0x{body:08X}', offset, width] for body, offset, width in places)]
                             for name, places in facts.frame_stores.items() if name in ('R1', 'R2')),
@@ -715,6 +774,13 @@ def facts_record(wrapper, facts, released_in):
         released=sorted([offset, ' | '.join(sorted(describe(value) for value in values))]
                         for offset, values in facts.released.items()),
         released_in=sorted(released_in), paths=facts.paths)
+    if facts.image_copies:
+        # Only for a wrapper whose callback copies the block through the image routine.
+        pinned = image_routines.ROUTINES[IMAGE_COPY]
+        record['bodies'] = sorted(record['bodies'] + [[f'0x{IMAGE_COPY:08X}', pinned.size, pinned.sha256]])
+        record['image_copies'] = sorted(facts.image_copies)
+        record['padding'] = sorted(facts.padding)
+    return record
 
 
 class MotionSummaries:
@@ -740,12 +806,24 @@ class MotionSummaries:
                     f'the body at 0x{address:08X} differs from the pinned motion-task body')
             require(proof.span(address) == body, f'the mapped span at 0x{address:08X} is not the pinned body')
             proof.dependencies[address] = body
+        return self.image_copy(proof) if WRAPPERS[wrapper] in IMAGE_COPY_SITES else None
+
+    @staticmethod
+    def image_copy(proof):
+        """The image copy routine's pinned bytes, as the boot image rule maps them (iwram_image_profile)."""
+        require(iwram_image.name(proof, IMAGE_COPY | 1) == IMAGE_COPY,
+                'the boot image that holds the message copy routine is not proved here')
+        pinned = image_routines.ROUTINES[IMAGE_COPY]
+        body = iwram_image.image(proof).bytes_from(proof.rom, IMAGE_COPY)[:pinned.size]
+        require(hashlib.sha256(body).hexdigest() == pinned.sha256,
+                f'the image routine at 0x{IMAGE_COPY:08X} differs from the pinned copy')
+        return body
 
     def derive(self, proof, wrapper, released):
         key = (wrapper, released)
+        image_copy = self.bodies(proof, wrapper)
         if key not in self.derived:
-            self.bodies(proof, wrapper)
-            facts = Derivation(self.rom, wrapper, released).run()
+            facts = Derivation(self.rom, wrapper, released, image_copy).run()
             require(facts.callback and {entry[0] for entry in facts.callback} == {WRAPPERS[wrapper]} and
                     len(facts.callback) == 1, 'the callback reached is not the wrapper\'s pinned callback')
             require(len(facts.block) == 1, 'the wrapper calls the scheduler with differing descriptors')
@@ -754,7 +832,6 @@ class MotionSummaries:
             require(block[0] == 'sp' and block[1] < descriptor and copied == block,
                     'the callback\'s message does not address the wrapper\'s parameter block')
             self.derived[key] = (facts, facts_record(wrapper, facts, released))
-        self.bodies(proof, wrapper)
         return self.derived[key]
 
     def call(self, proof, address, arguments, stack, incoming, protected, aliases, *, site, words):
@@ -833,6 +910,9 @@ class MotionSummaries:
                                released_in=sorted([position, value] for position, value in released.items()),
                                returned=sorted([key, value] for key, value in result.items()),
                                facts_sha256=hashlib.sha256(canonical(record).encode()).hexdigest())
+            for copy_site in facts.image_copies:
+                # The report states each call into the boot image, with the image's evidence and premise.
+                iwram_image.resolver(proof, copy_site, None, IMAGE_COPY | 1)
             self.observations[canonical(observation)] = observation
         except ValueError as error:
             raise ValueError(f'buffer callee 0x{address:08X}: {error}') from error
@@ -874,6 +954,11 @@ class MotionSummaries:
                 f"untracked accesses at {' '.join(f'0x{site:08X}' for site in facts['untracked']) or 'none'}; "
                 f"results {' '.join(f'r{number}={value}' for number, value in facts['results'])}; "
                 f"words below SP {' '.join(f'entry-SP{offset:+d}={value}' for offset, value in facts['released']) or 'none'}"
+                + (f'; message copied by the boot image routine 0x{IMAGE_COPY:08X} called at '
+                   + ' '.join(f'0x{site:08X}' for site in facts['image_copies'])
+                   + '; allocation bytes copied from bytes nothing wrote: '
+                   + (' '.join(f'+{offset}' for offset in facts['padding']) or 'none')
+                   if facts.get('image_copies') else '')
                 + (f"; caller released words at {' '.join(f'entry-SP{position:+d}' for position in facts['released_in'])}"
                    if facts['released_in'] else ''))
         for record in evidence['observations']:
