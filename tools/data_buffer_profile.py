@@ -579,6 +579,15 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         manifest["bios_scalar_control_words"] = dict(schema=CONTROL_SCHEMA, words=controls,
                                                      contract=CONTROL_CONTRACT)
         untyped = sorted(set(untyped) - {row[0] for row in controls})
+    # A word that is only the value of the owner's BIOS fills is a number (bios_fill_value_words).
+    import bios_fill_value_words as fill_values
+    values = fill_values.classify(data, address, mapping, instructions, calls, words, untyped, proof,
+                                  branches_expected=frame.BRANCHES if frame is not None else None,
+                                  owner_switch=proof.owner_switch if OWNER_SWITCH_HARDWARE.enabled else None)
+    if values:
+        manifest[fill_values.MANIFEST_KEY] = dict(schema=fill_values.SCHEMA, words=values,
+                                                  contract=fill_values.CONTRACT)
+        untyped = sorted(set(untyped) - {row[0] for row in values})
     outside = sorted(set(literals) - {offset for offset in domain if not rom_mirror.mirror(words[offset][0])})
     if untyped or outside:
         raise ValueError("data-buffer address literals require exact typed object/function coverage: " +

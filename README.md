@@ -4174,7 +4174,7 @@ as the complete-owner selectors do: each reached PC-loaded word whose value is
 in `[0x02000000,0x09000000)` (RAM, I/O to OAM, ROM), a ROM wait-state mirror
 word folded first (see "ROM wait-state mirrors"), must be a typed object or
 function literal, and every typed literal must be such a word, spelled at its
-canonical address, with one exception. An untyped word in `[0x04000000,0x08000000)` that the owner rule
+canonical address, with three exceptions. An untyped word in `[0x04000000,0x08000000)` that the owner rule
 classes as a numeric hardware word (`reached-numeric-hardware-literals-v1`,
 see "Fixed hardware addresses as numbers in BIOS fill owners") is a number;
 it is computed over the exact complete owner graph, which must agree with the
@@ -4204,10 +4204,33 @@ re-derives the record and requires it to be equal. A manifest without such a
 word has no such key, so no other report changes. A word none of whose loads
 is such a control (one only stored as a number, say, or reaching R2 any other
 way) is recorded as a numeric hardware word, a label only, as in BIOS fill
-owners. The rule refuses an
-untyped reached IWRAM, EWRAM or ROM literal-pool word, so such a number cannot
-reach a buffer callee as an untracked pointer. It covers literal-pool words
-only: an address materialised from immediates (`movs` then `lsls`) is not a
+owners. A third exception is the value of the owner's own BIOS fills
+(`bios-fill-value-words-v1`, `bios_fill_value_words.classify`): the SDK's fill
+stores its value in a frame word and hands that word to CpuSet or CpuFastSet,
+and a value such as 0x080D791C's `0x03FF03FF` (two halfwords of a tile fill)
+lies in the IWRAM window. An untyped word is such a number when, over the same
+exact complete owner graph:
+- it is an IWRAM mirror address, in `[0x03008000,0x03FFFF00)`: above the 32 KB
+  of IWRAM and below the window's last 256 bytes, through which code names the
+  interrupt vector. A canonical RAM or ROM address keeps its refusal, whatever
+  is done with it;
+- each of its loads is read by one instruction only, an `sp`-relative word
+  store, and its register is written again before the next call on the straight
+  line from the load, through unconditional branches; that call is the owner's
+  own fill, recorded by the BIOS wrapper summary with bit 24 of R2 set and the
+  stored word as its source;
+- nothing else reads the frame word: no `sp`-relative load and no `pop`, and
+  every frame address the owner forms goes, unread and unchanged, into R0 of
+  such a fill from that word.
+
+So an owner that hands any local to another callee gets no such word. A callee
+is taken, as elsewhere, to read no stack argument its caller did not pass. The
+words go to the manifest's `bios_fill_value_words` record (schema, each word
+with its loads, stores, frame words and calls, contract), which replay
+recomputes; the rule adds no premise, and `POLICY.enabled = False` restores the
+refusal. Any other untyped reached IWRAM, EWRAM or ROM literal-pool word is
+refused, so such a number cannot reach a buffer callee as an untracked
+pointer. The rule covers literal-pool words only: an address materialised from immediates (`movs` then `lsls`) is not a
 pool word and is not covered, as on the data-free buffer schemas, which have no
 coverage rule.
 
