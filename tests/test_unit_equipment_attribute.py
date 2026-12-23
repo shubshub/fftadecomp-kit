@@ -1,5 +1,7 @@
 """Original equipment initialization, two-halfword selection, and the actual battle caller."""
 import copy
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import struct
@@ -26,6 +28,26 @@ class CursorCases(unittest.TestCase):
                 stop = search['match_index']
                 end = search['count'] if stop is None else stop + 1
                 self.assertEqual(search['read_offsets'], offsets[:end])
+
+
+@unittest.skipUnless(os.environ.get('FFTA_ROM'), 'requires the USA ROM')
+class PinnedSpanTests(unittest.TestCase):
+    def test_every_pinned_count_is_the_reachable_instructions_of_its_bytes(self):
+        """0x080C9644 was pinned at half its size in bytes, which counts literals and jump-table entries."""
+        rom = Path(os.environ['FFTA_ROM']).read_bytes()
+        mapping = json.dumps([{'rom': f'0x{start:08X}', 'end': f'0x{end:08X}', 'instrs': count, 'kind': 'return',
+                               'mode': 'thumb'} for start, (end, count, _) in equip.PINS.items()])
+        for start, (end, count, digest) in equip.PINS.items():
+            with self.subTest(function=f'{start:08X}'):
+                body = rom[start-equip.BASE:end-equip.BASE]
+                self.assertEqual(sha256(body).hexdigest(), digest)
+                refinement = owner.refine(body, start, mapping)
+                self.assertEqual(refinement['instrs'], count)
+                # nothing of the body is left unfollowed: only calls to functions outside the pins are unknown,
+                # and _call_via_r2 (0x08142250) is the one jump `bx r2`
+                if start != 0x08142250:
+                    self.assertEqual([reason for reason in refinement['partial_reasons']
+                                      if not reason.startswith('unmapped call target at ')], [])
 
 
 @unittest.skipUnless(os.environ.get('FFTA_EQUIPMENT_ATTRIBUTE_ROOT'), 'requires the reviewed source and USA ROM')
