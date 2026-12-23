@@ -767,6 +767,70 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "bbba3c3a658677985b73b8deb853f7b670099d72ea905bbfffc91de753311716",
+        "acknowledged_cursor": 8009261609,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "bbba3c3a658677985b73b8deb853f7b670099d72ea905bbfffc91de753311716",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08026580\",\"who\":\"match24\",\"note\":\"hand match in progress\"}",
+          "created_at": "2026-12-23T21:20:15Z",
+          "id": 8009259199,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-23T21:20:15Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "a6a3682018dd113c9a04ec003f35c1f720bf67f0f046375af679db6811378d23",
+        "result": {
+          "address": "0x08026580",
+          "claim_id": 8009259199,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8009259199,
+          "status": "accepted",
+          "who": "match24"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "044816e970bcf8427f85139acb936c1053721386acdc47e9b6e58a1ba27aaba7",
+        "acknowledged_cursor": 8009261609,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "044816e970bcf8427f85139acb936c1053721386acdc47e9b6e58a1ba27aaba7",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0803D094\",\"who\":\"match24\",\"note\":\"hand match in progress\"}",
+          "created_at": "2026-12-23T21:20:20Z",
+          "id": 8009261609,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-23T21:20:20Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "a6a3682018dd113c9a04ec003f35c1f720bf67f0f046375af679db6811378d23",
+        "result": {
+          "address": "0x0803D094",
+          "claim_id": 8009261609,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8009261609,
+          "status": "accepted",
+          "who": "match24"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
