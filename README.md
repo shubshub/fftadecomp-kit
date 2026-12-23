@@ -7448,7 +7448,13 @@ unmarked BL into its body, or the target's address in a literal word or
 formed by `add rN, pc, #K`, refuses there. Each such path, and each path into
 a BL several fills share, must come from one fill's block, store with one of
 those fills' stores and fill from one slot, and every fill sharing the BL
-needs a path of its own. The store and the address come in either order, with
+needs a path of its own. Three or more tails may merge in steps: in 0x080D791C
+two arms join at 0x080D79D4 and the third joins them at the BL, 0x080D79D8, so
+one arm's path crosses the line 0x080D79D4-0x080D79D6, which holds another
+arm's insns. A path whose lines before the BL's own hold several fills' insns
+belongs to the fill whose insns alone its first line holds, and only when the
+one store on the path is that fill's own store insn; otherwise it refuses as
+before. The store and the address come in either order, with
 or without the qualifier: a halfword has no `sp`-relative store, so its
 address comes first, while a word may be stored at `sp+K` before `r0` is
 formed. What shows the qualifier is the code it changes. The report record
