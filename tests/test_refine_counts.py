@@ -142,7 +142,9 @@ class RefineCountTests(unittest.TestCase):
 
     def test_a_callee_that_overlaps_another_row_reaches_neither_file(self):
         # The other row holds the callee, or starts inside the callee's own span.
-        for start, end in ((LEAF-4, LEAF+16), (LEAF+8, LEAF+16)):
+        for start, end, why in (
+                (LEAF-4, LEAF+16, f"it lies inside the span of 0x{LEAF-4:08X}, which is too large"),
+                (LEAF+8, LEAF+16, f"its span runs into the row at 0x{LEAF+8:08X}")):
             self.build((CALLER, LEAF))
             rows = json.loads(self.config.read_text())
             rows.append({"rom": f"0x{start:08X}", "end": f"0x{end:08X}", "mode": "thumb", "instrs": 1, "kind": "call"})
@@ -153,8 +155,22 @@ class RefineCountTests(unittest.TestCase):
             with self.subTest(other=hex(start)):
                 _, _, out = self.run_refine()
                 self.assertEqual((self.config.read_bytes(), self.symbols.read_bytes()), before)
-                self.assertIn(f"left alone: 0x{LEAF:08X}", out)
+                self.assertIn(f"left alone: 0x{LEAF:08X} ({why})", out)
                 self.assertIn("0 callee/leaves added", out)
+
+    def test_only_the_armv4t_pair_is_a_call(self):
+        # The ROM is long enough for every target Thumb-2 would give, so that length is not what refuses one.
+        rom, at = bytearray(0xD00000), 0x2000
+        for first, second, target in (
+                (0xF000, 0xF87D, at+4+0xFA), (0xF001, 0xFC02, at+4+0x1804), (0xF7FF, 0xF800, at+4-0x1000),
+                (0xF7FF, 0xFFFE, at), (0xF3FF, 0xFFFF, at+4+0x3FFFFE),
+                # Thumb-2 reads these as BL to 12, 8 and 4 MiB further on.
+                (0xF000, 0xD07D, None), (0xF000, 0xD87D, None), (0xF000, 0xF07D, None),
+                # BLX (ARMv5) and B.W, and a second halfword without its first.
+                (0xF000, 0xE87C, None), (0xF000, 0xB87D, None), (0xF87D, 0xF87D, None)):
+            struct.pack_into("<2H", rom, at, first, second)
+            with self.subTest(first=hex(first), second=hex(second)):
+                self.assertEqual(refine.bl_targets(rom, BASE+at, BASE+at+4), [] if target is None else [BASE+target])
 
     def test_a_row_the_text_file_lacks_is_not_invented(self):
         self.build((CALLER, POOL))
