@@ -549,6 +549,11 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     elif owner_thunks.table_pointer(proof) is not None and not match.remainder_leaf.active():
         # Outside the division leaf retry the call-via provenance stands beside the frame schema only.
         raise ValueError("owner switch thunks outside the division leaf retry require the owner switch frame schema")
+    elif owner_thunks.table_pointer(proof) is not None and \
+            not any(target in match.remainder_leaf.entries() for target in calls.values()):
+        # A division in a walked callee starts the retry too (signed_remainder_leaf_profile.CALLEE_SITES); it
+        # opens the summaries only, not the thunks that stand beside the owner's own division.
+        raise ValueError("owner switch thunks in the division leaf retry require a division of the owner's own")
     match.verify_data_literals(instructions, address, literals)
     thunk.verify_literal_bindings(data, address, instructions, calls, mapping, function_relocations)
     if any(thunk.reserved(target) for target in calls.values()):

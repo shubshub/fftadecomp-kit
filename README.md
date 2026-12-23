@@ -3359,7 +3359,8 @@ existing report or verdict changes. In the retry:
    divisor in 1..0x7FFFFFFF, or a signed16 dividend and a nonzero divisor
    (`modsi3_profile.prove_operands`). A site without a record refuses, so no
    admitted remainder divides by zero or computes `INT_MIN % -1`. A
-   `rand() % byte` whose divisor may be 0 stays refused.
+   `rand() % byte` whose divisor may be 0 stays refused. A site in an inspected
+   callee has a way on without a record: see "Divisions in walked callees".
 4. A table may sit beside the summary only as the owner switch that the
    data-buffer proof binds (above). Every other switch context refuses.
 
@@ -3609,6 +3610,56 @@ refusal unchanged. A report with this record states its sites on the division
 lines (`... __divsi3: divisor nonzero and not -1
 (nonzero-not-minus-one-divisor) ...`), so the `__modsi3`-only lines keep their
 two kinds. `signed_remainder_leaf_profile.SIGN.enabled = False` drops the kind.
+
+#### Divisions in walked callees
+
+A division inside an inspected callee needs no operand record
+(`signed_remainder_leaf_profile.CALLEE_SITES`). The record backs a statement
+about C, that the source's `/` or `%` is defined. A report makes that statement
+about its own function only, never about a callee's source. The stack proof does
+not use the record: the leaf contract covers every operand pair, a zero divisor
+included, and the summary exports no value, range or alias. No premise is added.
+
+After every run described above has refused, main runs once more in an open mode
+when one of these holds:
+
+* the retry refused a callee site for want of a record;
+* the plain walk refused a callee's direct `BL` to a pinned runtime entry, and
+  the object names none of the addressed spellings. Such an owner need not
+  divide itself.
+
+The run conditions are the retry's own (no selector, label or library unit). The
+compiler-thunk route, where it applies, runs and refuses first. So an owner
+admitted before never reaches the open mode. In it, a callee site that has a
+record states it as before. A site without one is stated like this:
+
+```
+* buffer division runtime: call 0x08128778 (0x08128708+0x70) __divsi3 in an inspected callee: operands not constrained; the summary covers every operand pair, divisor 0 included; no claim about that callee's source; dead scratch discarded: none
+```
+
+A report with such a line carries the summary schema
+`thumb-compiler-division-leaf-summary-v2`. A report whose sites all have records
+keeps its schema, lines and fingerprint text. A refused run appends
+`; division in a walked callee: <reason>` to the earlier refusals.
+
+What stays refused:
+
+* the owner's own site without a record;
+* a result used as a buffer index, or a store loop that it bounds;
+* a local pointer in R0, R1 or LR at the call, and one in R2, R3 or R12 that some
+  return hands back. After a zero divisor every runtime hands back R2 and R12,
+  and all but `__modsi3` hand back R3;
+* a reviewed stack-index row that names a division's result (`ret(site)`);
+* beside a site without a record, a reviewed stack-index row that names any
+  call's result, because the callee may hand the division's result on;
+* beside a site without a record, a reviewed store bound, on the plain walk and on
+  the owner's own table. A bound taken from a result would have to hold for a zero
+  divisor. It would also have to hold where the ROM's remainder is wrong:
+  `__umodsi3(0xC0000000, 1)` returns 0x40000000, so a nonzero divisor alone does
+  not put the remainder below it;
+* call thunks beside the owner's own table, when only a callee divides.
+
+`CALLEE_SITES.enabled = False` restores every refusal.
 
 #### Call-via thunks beside the retry's owner switch
 
