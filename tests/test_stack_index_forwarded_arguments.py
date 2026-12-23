@@ -6,6 +6,7 @@ import types
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import match
@@ -125,24 +126,32 @@ class ForwardedStackArgumentTests(unittest.TestCase):
 
 
 class ReleasedWordTests(unittest.TestCase):
-    """`add sp,#n` frees a forwarded slot but the pointer stays in memory below SP."""
+    """`add sp,#n` frees a forwarded slot but the pointer stays in memory below SP.
+
+    The forwarders release and re-cover the word ahead of their call: after it the walk refuses any SUB SP,
+    even over a word that is written before it is read."""
+
+    AFTER_CALL = 'buffer callee 0x08014000: SP moves down after a call'
 
     def test_shape1_forwarder_re_covers_and_reads_the_released_word(self):
-        # ...; add sp,#4; sub sp,#4; ldr r2,[sp]; movs r0,#0; strh r0,[r2,#8]; movs r2,#0; ...
-        code = (0xb500, 0xb081, 0x9100, LEAF, 0xb001, 0xb081, 0x9a00, 0x2000, 0x8110, 0x2200,
+        # ...; add sp,#4; sub sp,#4; ldr r2,[sp]; movs r0,#0; strh r0,[r2,#8]; movs r2,#0; bl LEAF; ...
+        code = (0xb500, 0xb081, 0x9100, 0xb001, 0xb081, 0x9a00, 0x2000, 0x8110, 0x2200, LEAF,
                 0xb001, 0xbc01, 0x4700)
         with self.assertRaisesRegex(ValueError, 'released forwarded pointer word before it is written'):
             admit(**forwarding(forwarder=code))
         # Writing the word first (movs r2,#0; str r2,[sp]) removes the pointer.
-        admit(**forwarding(forwarder=(0xb500, 0xb081, 0x9100, LEAF, 0xb001, 0xb081, 0x2200, 0x9200,
-                                      0x9a00, 0x2200, 0xb001, 0xbc01, 0x4700)))
+        admit(**forwarding(forwarder=(0xb500, 0xb081, 0x9100, 0xb001, 0xb081, 0x2200, 0x9200,
+                                      0x9a00, 0x2200, LEAF, 0xb001, 0xbc01, 0x4700)))
+        with self.assertRaisesRegex(ValueError, self.AFTER_CALL):
+            admit(**forwarding(forwarder=(0xb500, 0xb081, 0x9100, LEAF, 0xb001, 0xb081, 0x2200, 0x9200,
+                                          0x9a00, 0x2200, 0xb001, 0xbc01, 0x4700)))
 
     def test_shape1_push_then_sub_re_covers_the_released_word(self):
-        # push {lr}; sub sp,#8; str r1,[sp]; bl; add sp,#8; push {r0}; sub sp,#4; ldr r2,[sp]; ...
-        code = (0xb500, 0xb082, 0x9100, LEAF, 0xb002, 0xb401, 0xb081, 0x9a00, 0x2000, 0x8110, 0x2200,
-                0xb001, 0xbc02, 0xbc01, 0x4700)
+        # push {lr}; sub sp,#8; str r1,[sp]; add sp,#8; push {r0}; sub sp,#4; ldr r2,[sp]; ...; bl LEAF; ...
+        head, tail = (0xb500, 0xb082, 0x9100, 0xb002, 0xb401, 0xb081), (LEAF, 0xb001, 0xbc02, 0xbc01, 0x4700)
         with self.assertRaisesRegex(ValueError, 'released forwarded pointer word before it is written'):
-            admit(**forwarding(forwarder=code))
+            admit(**forwarding(forwarder=(*head, 0x9a00, 0x2000, 0x8110, 0x2200, *tail)))
+        admit(**forwarding(forwarder=(*head, 0x2200, 0x9200, 0x9a00, 0x2200, *tail)))    # written first
 
     def test_shape2_walked_next_callee_re_covers_and_reads_it(self):
         # Forwarder: str r1,[sp]; add sp,#4; bl OTHER with r1 still the alias, so OTHER is walked
@@ -175,8 +184,21 @@ class ReleasedWordTests(unittest.TestCase):
     def test_shape3a_owner_re_covers_the_released_word(self):
         # Owner after the call: sub sp,#8; ldr r0,[sp]; movs r1,#0; strh r1,[r0,#8]; movs r0,#0; add sp,#8.
         tail = (0xa901, FORWARDER, 0xb082, 0x9800, 0x2100, 0x8101, 0x2000, 0xb002)
-        with self.assertRaisesRegex(ValueError, 'owner moves SP down after a callee released'):
+        with self.assertRaisesRegex(ValueError, 'SP moves down after a call'):
             admit(**forwarding(tail=tail))
+        # The analysis has its own check, after the walk.  Of the SUB SPs only #0 still gets that far; for a real one,
+        # admit the owner with two NOPs after the call and hand the check sub sp,#8; add sp,#8 in their place.
+        refusal = 'owner moves SP down after a callee released'
+        with self.assertRaisesRegex(ValueError, refusal):
+            admit(**forwarding(tail=(0xa901, FORWARDER, 0xb080)))
+        check, seen = sip.forwarding_evidence, []
+        with mock.patch.object(sip, 'forwarding_evidence', lambda *found: seen.append(found) or check(*found)):
+            admit(**forwarding(tail=(0xa901, FORWARDER, 0x46c0, 0x46c0)))
+        analysis, releases = seen[-1]
+        self.assertEqual(analysis.data.count(b'\xc0\x46\xc0\x46'), 1)
+        analysis.data = analysis.data.replace(b'\xc0\x46\xc0\x46', b'\x82\xb0\x02\xb0')
+        with self.assertRaisesRegex(ValueError, refusal):
+            check(analysis, releases)
 
     def test_shape3b_trusted_owner_callee_is_under_the_recorded_premise(self):
         # movs r1,#0; bl OTHER (the leaf hands the alias back in r1, so clear it): OTHER gets no
@@ -197,14 +219,18 @@ class ReleasedWordTests(unittest.TestCase):
     def test_one_path_release_joins_then_refuses_or_clears(self):
         # cmp r0,#0; beq SKIP; (release path) add sp,#4; sub sp,#4; SKIP: ldr r2,[sp]; strh r0,[r2,#8].
         # On the taken path the word is live; on the fall path it is released and re-covered.
-        refuse = (0xb500, 0xb081, 0x9100, LEAF, 0x2800, 0xd001, 0xb001, 0xb081, 0x9a00, 0x2000,
-                  0x8110, 0x2200, 0xb001, 0xbc01, 0x4700)
+        refuse = (0xb500, 0xb081, 0x9100, 0x2800, 0xd001, 0xb001, 0xb081, 0x9a00, 0x2000,
+                  0x8110, 0x2200, LEAF, 0xb001, 0xbc01, 0x4700)
         with self.assertRaisesRegex(ValueError, 'released forwarded pointer word before it is written'):
             admit(**forwarding(forwarder=refuse))
         # The same, but the merged read is preceded by a store that clears the word.
-        clear = (0xb500, 0xb081, 0x9100, LEAF, 0x2800, 0xd001, 0xb001, 0xb081, 0x2200, 0x9200,
-                 0x9a00, 0x2200, 0xb001, 0xbc01, 0x4700)
+        clear = (0xb500, 0xb081, 0x9100, 0x2800, 0xd001, 0xb001, 0xb081, 0x2200, 0x9200,
+                 0x9a00, 0x2200, LEAF, 0xb001, 0xbc01, 0x4700)
         admit(**forwarding(forwarder=clear))
+        after = (0xb500, 0xb081, 0x9100, LEAF, 0x2800, 0xd001, 0xb001, 0xb081, 0x2200, 0x9200,
+                 0x9a00, 0x2200, 0xb001, 0xbc01, 0x4700)
+        with self.assertRaisesRegex(ValueError, self.AFTER_CALL):
+            admit(**forwarding(forwarder=after))
 
     def test_loop_releases_inside_its_body(self):
         # A back-edge over a release-and-recover: cmp r0,#0; beq END; str r1,[sp]; add sp,#4;

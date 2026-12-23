@@ -321,7 +321,11 @@ class AttackTests(unittest.TestCase):
         self.refused("consumed by a call", arguments=())
 
     def test_frame_lifetime(self):
-        self.refused("lifetime", prologue=("call",))
+        self.refused("lifetime", epilogue=("call", POP_R1, BX_R1))
+        # A call ahead of the allocation: the frame walk refuses it first, and the frame proof alone refuses it too.
+        self.refused("SP moves down after a call", prologue=("call",))
+        with self.assertRaisesRegex(ValueError, "lifetime"):
+            straight("call", sub_sp(1), "str0", "call", add_sp(1), 0x4770)
         # push/pop {r4}: the stores then hit the pushed R4 word, which the frame walk refuses first.
         self.refused("move inside|stack-frame store overlaps a saved register or return-address word",
                      arguments=(0xB410, *ARGUMENTS, 0xBC10))

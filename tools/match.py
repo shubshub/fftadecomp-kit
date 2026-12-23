@@ -6410,6 +6410,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     local_branches = {}
     far_jumps = set()
     literal_adjustments = set()
+    frame_allocations = set()
     shifted_stack_constants = set()
     literal_stack_constants = set()
     if cursor is not None and path_states is not None:
@@ -6657,6 +6658,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     raise ValueError("literal stack allocation exceeds the bounded tracked frame")
                 if buffer_proof is not None and buffer_proof.default_forwarding:
                     forwarded_slots_profile.sp_down(aliases)
+                frame_allocations.add(current)
                 stack[:0] = [(False, False, True)] * -adjustment
             elif adjustment > len(stack):
                 raise ValueError("stack-pointer adjustment leaves the tracked frame")
@@ -7240,6 +7242,20 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
            predecessors.get(current - 2) != {current - 4}
            for current in shifted_stack_constants):
         raise ValueError("shifted stack constant is bypassed by a control-flow edge")
+    if frame_allocations:
+        # A callee that saves R4-R11 leaves their values, frame addresses included, in words below the caller's SP.
+        # The walk does not know those words, so SP may not move down over them: SUB SP does not write them.  (A PUSH
+        # writes every word it covers.)
+        after_call, pending_after = set(), [successor for current, instruction in instructions.items()
+                                            if CS_GRP_CALL in instruction.groups and current not in local_branches
+                                            for successor in edges[current]]
+        while pending_after:
+            current = pending_after.pop()
+            if current not in after_call:
+                after_call.add(current)
+                pending_after.extend(edges[current])
+        if frame_allocations & after_call:
+            raise ValueError("SP moves down after a call, over words the callee may have left there")
     if any(predecessors.get(current) != {current - 2} for current in literal_stack_constants):
         raise ValueError("stack alias literal load is bypassed by a control-flow edge")
     if switch is not None:

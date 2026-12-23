@@ -95,8 +95,9 @@ LIST = (f"push {{r4, r5, r6, lr}}\nadds r5, r2, #0\nadds r6, r1, #0\nldr r4, [r0
         f"pop {{r0}}\nbx r0")
 
 
-def adapter(before_reload="", after_reload=""):
-    return (f"push {{r4, lr}}\nadds r4, r1, #0\nbl 0x08000600\n{before_reload}ldr r1, [r4]\n{after_reload}"
+def adapter(before_reload="", after_reload="", before_call=""):
+    # ``before_call``: text that allocates stack goes there, since SP may not move down after a call.
+    return (f"push {{r4, lr}}\nadds r4, r1, #0\n{before_call}bl 0x08000600\n{before_reload}ldr r1, [r4]\n{after_reload}"
             f"ldr r2, [r4, #4]\nbl 0x{R2T:08X}\npop {{r4}}\npop {{r1}}\nbx r1\n.align 2\n"
             f"1: .word 0x08000801\n3: .word 0x02000000")
 
@@ -282,7 +283,12 @@ class ClosureNativeTests(unittest.TestCase):
 
     def test_k5_callee_frame_reuse_refuses(self):
         self.refused("k5_lifetime", r"descriptor word lifetime excludes allocation after deallocation",
-                     adapter_body=adapter(before_reload="sub sp, #8\nadd sp, #8\nsub sp, #8\nadd sp, #8\n"))
+                     adapter_body=adapter(before_call="sub sp, #8\nadd sp, #8\nsub sp, #8\nadd sp, #8\n"))
+        # After the adapter's call the core walk refuses the first allocation already.
+        code, output, _ = self.case("k5_after_call", adapter_body=adapter(
+            before_reload="sub sp, #8\nadd sp, #8\nsub sp, #8\nadd sp, #8\n"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("SP moves down after a call", output)
 
     def test_cf1_callee_stores_of_a_frame_address_refuse(self):
         for name, source, extra in (("cf1c", OWNER, {"callback": SPILL_SELF}),

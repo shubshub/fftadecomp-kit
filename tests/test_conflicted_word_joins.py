@@ -138,7 +138,12 @@ class ConflictedWordTests(Fixtures):
                 self.assertEqual({record[2] for record in proof.conflicted_joins}, {WORD})
 
     def test_a_push_over_the_released_word_writes_it(self):
-        self.walk(two("add sp, #16\npush {r0, r1, r2, r3}\npop {r0, r1, r2, r3}\nbl callee\nsub sp, #16"))
+        registers = "{r0, r1, r2, r3}"
+        after = f"add sp, #16\npush {registers}\npop {registers}\nbl callee\n"
+        self.assertEqual({record[2] for record in self.walk(two(after + f"push {registers}")).conflicted_joins}, {WORD})
+        self.refused(OUTSIDE, two(f"add sp, #16\nbl callee\npush {registers}"))        # nothing wrote the word
+        # The frame may be taken again by a PUSH only: SUB SP after a call refuses, though nothing reads the words here.
+        self.refused("SP moves down after a call, over words the callee may have left there", two(after + "sub sp, #16"))
 
     def test_words_that_agree_and_words_on_one_path_are_merged_as_before(self):
         # Both paths store sp+8: one exact offset, no record and no line.
