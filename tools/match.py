@@ -8821,7 +8821,8 @@ def main():
 
     if len(got) < span:
         sys.exit(f"compiled symbol is shorter than the indexed span: {len(got)} < {span}")
-    span = len(got)
+    # The row is only a lower bound: the whole compiled symbol is compared.
+    row_end, span = addr + span, len(got)
     framed_profile = thumb and uses_stack_frame(verified_instructions)
     # A data-buffer report binds the data symbol map even for an owner switch with no typed object
     # (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED): the map decides which words could be typed.
@@ -9033,6 +9034,9 @@ def main():
     print(f"got     {got_body.hex()}"
           + ("" if len(got_body) == span else f"   ({len(got_body)} bytes compiled)"))
     print(f"bytes   {'identical' if identical else 'DIFFER'}")
+    if identical and row_end < addr + span:
+        print(f"index   the row ends {addr + span - row_end} bytes early, at 0x{row_end:08X}; "
+              f"the compared function ends at 0x{addr + span:08X}")
     print(f"source  {'plausible' if plausible else 'IMPLAUSIBLE'}"
           + ("" if plausible or hand_asm_allowed else " (not on the allow list)"))
     for record in volatile_records:

@@ -184,17 +184,48 @@ class PublicationSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate function-index"):
             self.verify()
 
-    def test_overlap_of_reused_and_fresh_complete_bodies_refuses(self):
+    def overlapping_rows(self):
+        """the second row starts inside the first one's function"""
         self.entries[1].update(rom="0x08000002", end="0x08000006")
         (self.repo / "config/functions.json").write_text(json.dumps(self.entries))
         (self.repo / "symbols/functions.txt").write_text("".join(
             f"{int(entry['rom'],16):08X} {int(entry['end'],16):08X} 4 2 return\n"
             for entry in self.entries))
+
+    def test_a_row_inside_a_verified_body_refuses_before_it_has_a_source(self):
+        self.overlapping_rows()
+        with self.assertRaisesRegex(ValueError, "^native verification failed: 08000002: the index row starts "
+                                                "inside the verified body of 08000000 "):
+            self.verify()
+        self.assertEqual(self.calls, ["08000000"])
+        self.assertFalse(self.session.results)
+
+    def test_overlap_of_reused_and_fresh_complete_bodies_refuses(self):
+        # status.py names every row inside a verified body first, so without its report the session's own check
+        # is what refuses the pair.
+        self.enterContext(patch.object(status, "rows_inside_bodies", return_value=[]))
+        self.overlapping_rows()
         self.accept_progress()
         self.add_source("08000002")
-        with self.assertRaisesRegex(ValueError, "overlapping complete verified"):
+        with self.assertRaisesRegex(ValueError, "^08000002: overlapping complete verified bodies$"):
             self.verify()
         self.assertEqual(self.calls, ["08000000", "08000002"])
+
+    def test_complete_bodies_are_compared_across_results_in_address_order(self):
+        def results(*bodies):
+            return {f"src/{address:08X}.c": (1, size, [], [(address, size, address >= status.CODE_END)])
+                    for address, size in bodies}
+        publication.check_complete_bodies(results((0x08000010, 4), (0x08000000, 16), (0x08000014, 2)))
+        for bodies, address in ((((0x08000010, 4), (0x08000000, 17)), "08000010"),
+                                (((0x08150000, 8), (0x0814FFF0, 0x18)), "08150000"),
+                                (((0x08000000, 4), (0x08000000, 4)), "08000000")):
+            found = results(*bodies)
+            if len(found) != len(bodies):
+                # two sources of one address: the same key cannot hold both
+                found["src/copy.c"] = found[f"src/{bodies[0][0]:08X}.c"]
+            with self.subTest(bodies=bodies), \
+                    self.assertRaisesRegex(ValueError, f"^{address}: overlapping complete verified bodies$"):
+                publication.check_complete_bodies(found)
 
     def test_missing_complete_extent_refuses(self):
         self.compiler.side_effect = lambda command, **kwargs: subprocess.CompletedProcess(command, 0,
