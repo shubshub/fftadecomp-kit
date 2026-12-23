@@ -209,6 +209,14 @@ ownership or authorize a reservation. The parser deployment and authenticated
 lease requirements above still apply; provisional percentages are not
 whole-game coverage.
 
+Below `0x08150000`, status also refuses an index row that starts inside the
+verified body of another function: those bytes are one compiled function, so the
+row names none of its own. Status reports the row and does not count it, whether
+or not a source matches it (the last instructions of a function can be a whole
+function in C, such as `return 1;`). A row inside a function that is not verified
+is not reported, because that function's span is still provisional. Neither is a
+row inside sanctioned hand-written assembly, which can have several entries.
+
 The updated `reservations` workflow must be merged into this repository's
 default branch and enabled before requests can be accepted. It uses
 `issues: write`, `contents: write`, and `pull-requests: read`, checks out the trusted default branch,
@@ -586,6 +594,10 @@ decided differently.
 
 The comparison covers the named ELF function's entire symbol size, including
 literal pools, but excludes assembler alignment padding outside that symbol.
+The index row is only a lower bound for that size. A symbol shorter than the row
+is refused. When a matching symbol is longer than the row, `match.py` compares all
+of it and prints an `index` line that says where the row ends and where the function
+ends; the line is not part of the report.
 The ELF instruction mode and alignment must agree with the ROM address.
 Unresolved relocations are rejected rather than compared as placeholder bytes.
 The verifier supports local leaf control flow, including immediate conditional

@@ -29,6 +29,7 @@ img.shields.io/endpoint?url=... .
 """
 
 import argparse
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import nullcontext
 import json
@@ -192,6 +193,20 @@ def late_mapping(root, address, entries):
                 address < int(other["end"], 16):
             raise ValueError("late function extent overlaps another indexed function")
     return end - address, mode
+
+
+def rows_inside_bodies(fns, bodies):
+    """(row, start, end) for every index row below CODE_END that starts inside a verified body, in row order.
+
+    bodies holds (start, end) of functions whose complete compiled symbol equals the ROM.  Those bytes
+    are one function, so a row that starts after its first byte and before its end names no function of
+    its own: it is a false row, or the body's own row is.  A row that overlaps only rows without a
+    verified body says nothing here: spans of unverified rows are provisional, and hand-written
+    assembly, which is not in bodies, may have several entries.
+    """
+    rows = sorted({int(f["rom"], 16) for f in fns if int(f["rom"], 16) < CODE_END})
+    return sorted({(row, start, end) for start, end in bodies
+                   for row in rows[bisect_right(rows, start):bisect_left(rows, end)]})
 
 
 def refusal_text(reason):
@@ -551,6 +566,14 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
                                 "bytes": sum(span for _, span in hand_asm_bodies)}
 
     matched_main = {address for address, _, late in verified_bodies if not late}
+    # match.py refuses a body shorter than its row, so the row's span bounds a body of unknown size from below.
+    row_spans = {int(f["rom"], 16): int(f["end"], 16) - int(f["rom"], 16) for f in code}
+    main_bodies = [(address, address + (size or row_spans[address])) for address, size, late in verified_bodies
+                   if not late]
+    for row, start, end in rows_inside_bodies(fns, main_bodies):
+        problems.append(f"{row:08X}: the index row starts inside the verified body of {start:08X} "
+                        f"(0x{start:08X}..0x{end:08X})")
+        matched_main.discard(row)
     spans = index_progress(fns, matched_main)
     if progress is not None:
         progress.update(spans)
