@@ -1218,6 +1218,19 @@ they compute. Such a SWI given frame addresses is stated at its site even when n
 there depends on an owner stack address, and the line names the routine. Any other SWI,
 like code reached through a function pointer, may store any address it can reach.
 
+A value depending on an owner stack address in R0-R2 at a SWI refuses. In R3 it refuses too,
+unless the SWI is on the kit's list of BIOS inputs (`BIOS_CALLS` in `volatile_semantics.py`,
+from GBATEK) and that list does not give it R3. agbcc's `pop {r3, ...}; mov r8, r3` leaves such
+a copy in R3, and a wrapper like `svc 0x0A; bx lr` never sets it. The site gets its own line:
+
+```
+* callee-saved premise: SWI 0x0A (ArcTan2, inputs R0, R1) at 0x08141860 in 0x08141860 with R3 depending on owner stack addresses or on a frame address a callee returned; unproved premise: a BIOS call reads no argument register GBATEK does not list as its input
+```
+
+R3 still counts as holding the value after the call, because a routine may leave it as it was
+(CpuFastSet with a count of zero does). ObjAffineSet (0x0F) takes R3 and refuses, and so does
+any SWI that is not on the list. R2 has no such exception: the BIOS dispatcher stores it below SP.
+
 ```
 * callee-saved premise: call at 0x080D4632 in 0x080D45D0 through _call_via_r3 to an unknown address, with R12 holding a frame address a callee returned; unproved premise: code reached through an unresolved function pointer, or outside ROM, uses the values those registers hold on entry only to save and restore them, neither reads nor writes those frame words, returns no address into the caller's frame except within the objects it is given, and does not branch to the address R12 holds
 ```
