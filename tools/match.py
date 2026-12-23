@@ -5543,6 +5543,7 @@ class BufferCallProof:
             import store_bound_premise_profile as store_bound
             lines.extend(store_bound.lines(self.store_bound_retry))
         if remainder_leaf.is_summaries(self.runtime_summaries):
+            self.runtime_summaries.check_rows(self)
             lines.extend(self.runtime_summaries.lines())
         lines.extend(split_join.lines(self.split_joins))
         lines.extend(conflicted.lines(self))
@@ -6577,6 +6578,11 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 raise ValueError("call is not a validated external direct Thumb BL")
             target = operands[0].imm
             summarized = runtime_summaries is not None and runtime_summaries.covers(target)
+            if not summarized and target in remainder_leaf.ENTRY_NAMES and buffer_proof is not None and \
+                    buffer_proof.active:
+                # A walked callee divides: the plain walk refuses below, and main may go on in the leaf
+                # retry's open mode (signed_remainder_leaf_profile.CALLEE_SITES).
+                remainder_leaf.note_refused(address, current)
             if summarized:
                 if bounded_output_proof is not None or division_constants is not None or \
                         ignored_leaf_alias_proof is not None or buffer_proof.runtime_summaries is not runtime_summaries:
@@ -7433,7 +7439,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
     if remainder_leaf.is_summaries(runtime_summaries):
         # Every summarised compiler __modsi3 site this walk reached gets its numeric operand
         # record; the owner's walk ends after every inspected callee's, so it checks them all.
-        runtime_summaries.record(instructions, edges, address, local_branches, calls, data)
+        runtime_summaries.record(instructions, edges, address, local_branches, calls, data,
+                                 callee=bool(buffer_proof.active))
         if not buffer_proof.active:
             runtime_summaries.complete()
     if signed_numeric:
@@ -8252,6 +8259,7 @@ def main():
     # The compiler runtime of the plain runtime branch main took, if any: that branch's stack-alias refusal is
     # marked for the division leaf retry (signed_remainder_leaf_profile.RuntimeWalkRefusal).
     runtime_branch = None
+    remainder_leaf.NOTES.clear()
     try:
         with runner.workspace() as workspace:
             object_data, text_data, original = compile_object(
@@ -8861,18 +8869,25 @@ def main():
             sys.exit(f"compile failed:\n{e}")
         routed = addressed_signed_runtime.COMPILER_THUNKS_POLICY
         leaf = remainder_leaf.POLICY
+        # Read from this run's own walk, before the compiler-thunk route walks the owner again.
+        opens = leaf.applies_open(args, gate, original)
         if routed.applies(args, gate, original):
-            if not leaf.applies(args, gate, original, e):
+            if not leaf.applies(args, gate, original, e) and not opens:
                 return selector_issue(routed.issue(e), unit)
             # The signed remainder leaf retry runs only after the compiler-thunk route refused.
             try:
                 return selector_issue(routed.issue(e), unit)
             except SystemExit as stop:
-                if not leaf.routed_refusal(stop, e):
+                if leaf.applies(args, gate, original, e) and leaf.routed_refusal(stop, e):
+                    return leaf.retry(main, stop.code)
+                # The open mode, too, runs only after that route refused.
+                if not opens or not leaf.routed_refusal(stop, e):
                     raise
-                return leaf.retry(main, stop.code)
+                return leaf.retry_open(main, stop.code)
         if leaf.applies(args, gate, original, e):
             return leaf.retry(main, f"compile failed:\n{e}")
+        if opens:
+            return leaf.retry_open(main, f"compile failed:\n{e}")
         sys.exit(f"compile failed:\n{e}")
 
     if len(got) < span:

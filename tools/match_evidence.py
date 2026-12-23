@@ -1677,7 +1677,7 @@ def _report_matches(report, root, address):
         # policy active; every other report replays with it off.
         if not remainder_leaf.replayable(report):
             return False
-        with remainder_leaf.activated():
+        with remainder_leaf.activated(remainder_leaf.open_report(report)):
             return _report_matches(report, root, address)
     import library_units
     if not library_units.report_admitted(report, root, address):

@@ -101,6 +101,21 @@ immediate target is the runtime's exact entry, never at a call reached
 through a thunk.  Those reports replay under the two function-literal buffer
 schemas.  The function-thunk link profile stays excluded.
 ``LITERALS.enabled = False`` restores the exclusion of function literals.
+
+A division inside a walked callee (``CALLEE_SITES``) needs no operand record.  The leaf contract
+covers every operand pair, divisor zero included, the summary exports nothing about the result, and
+the report claims nothing about a callee's source.  When the retry above refuses because a callee
+site has no record, or when an owner refuses and only a walked callee divides (match.py notes the
+site as the plain walk refuses it), main runs once more in the open mode: a callee site without a
+record is stated as ``operands-not-constrained``.  An owner site still needs its record, and a
+structural refusal of the operand passes still refuses.  The open mode runs only after today's
+runs refused, so no admitted report changes.  A report with such a site states schema
+``thumb-compiler-division-leaf-summary-v2`` and replays only in the open mode.  A reviewed stack-index
+row may not name a division's result.  Beside a site without a record it may name no call's result (the
+callee may hand the division's result on), and no reviewed store bound may stand: such a bound would have to hold for divisor 0 too, and the ROM's remainders are not always
+below the divisor (__umodsi3(0xC0000000, 1) is 0x40000000).  An owner that has no
+division of its own gets the summaries and nothing else of the retry: call thunks beside its own
+table stay refused.  ``CALLEE_SITES.enabled = False`` restores every refusal.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -152,8 +167,44 @@ CONTRACT = ("compiler __modsi3 at the SHA-pinned entry 0x08142950 with the share
             "return overwrites it; every site has a numeric operand record (positive signed32 constant "
             "divisor, or signed16 dividend and nonzero divisor); no remainder value, range or termination theorem")
 
+UNCONSTRAINED = "operands-not-constrained"
+OPEN_SUMMARY_SCHEMA = "thumb-compiler-division-leaf-summary-v2"
+OPEN_RETRY = "; division in a walked callee: "
+OPEN_CONTRACT = DIVISION_CONTRACT.replace(
+    "every site has a numeric operand record (", "every site of the owner has a numeric operand record; a site in "
+    "an inspected callee has one or is marked operands-not-constrained, which claims nothing about its operands or "
+    "about that callee's source (record kinds: ")
+
 _ACTIVE = ContextVar("signed_remainder_leaf_active", default=False)
+_OPEN = ContextVar("signed_remainder_leaf_open", default=False)
 _CLASS = []
+# What the current run noted for the open mode; cleared when a run starts.  Notes start a run, they prove nothing:
+# ("refused", callee, site): the plain walk refused a callee's direct BL to a runtime entry;
+# ("missing", callee, None): a callee site had no operand record inside the retry.
+NOTES = set()
+
+
+class CalleeSitePolicy:
+    """Divisions in walked callees without an operand record (the open mode); ``enabled = False``
+    keeps the demand at every site."""
+
+    enabled = True
+
+
+CALLEE_SITES = CalleeSitePolicy()
+
+
+def open_mode():
+    return active() and CALLEE_SITES.enabled and _OPEN.get()
+
+
+def note_refused(callee, site):
+    if CALLEE_SITES.enabled and not _ACTIVE.get():
+        NOTES.add(("refused", callee, site))
+
+
+def noted(kind):
+    return CALLEE_SITES.enabled and any(note[0] == kind for note in NOTES)
 
 
 class DivisionPolicy:
@@ -283,6 +334,31 @@ class Policy:
 
     enabled = True
 
+    def applies_open(self, args, gate, original):
+        """The open mode for an owner whose plain run refused at a walked callee's division."""
+        import library_units
+        if not self.enabled or not noted("refused") or _ACTIVE.get() or gate is not None or \
+                not isinstance(original, dict) or type(original.get("symbols")) is not list or \
+                args.mode != "thumb" or args.control_flow_profile != "ordinary" or args.label or \
+                library_units._selectors(args):
+            return False
+        undefined = {item.get("name") for item in original["symbols"] if not item.get("section")}
+        return not undefined & ADDRESSED_NAMES
+
+    def retry_open(self, main, refusal):
+        """Run main once more in the open mode; a refusal keeps the earlier ones first."""
+        tokens = _ACTIVE.set(True), _OPEN.set(True)
+        try:
+            return main()
+        except SystemExit as stop:
+            if stop.code in (None, 0):
+                raise
+            raise SystemExit(f"{refusal}{OPEN_RETRY}" +
+                             str(stop.code).removeprefix("compile failed:\n")) from None
+        finally:
+            for variable, token in zip((_ACTIVE, _OPEN), tokens):
+                variable.reset(token)
+
     def applies(self, args, gate, original, error):
         import library_units
         # The refusal may come before compile_object returned a parsed ELF image.
@@ -318,7 +394,8 @@ class Policy:
             stop.code.startswith(f"compile failed:\n{error}{ROUTED}")
 
     def retry(self, main, refusal):
-        """Run main once more with the policy active; a refusal keeps the plain one first."""
+        """Run main once more with the policy active; a refusal keeps the plain one first.  When that
+        run refused a callee site for its operand record, the open mode follows."""
         # The remainder exclusion keeps its own suffix; the three division exclusions name theirs.
         suffix = RETRY if str(refusal).startswith(f"compile failed:\n{EXCLUSION}") else DIVISION_RETRY
         token = _ACTIVE.set(True)
@@ -328,9 +405,12 @@ class Policy:
             if stop.code in (None, 0):
                 raise
             reason = str(stop.code).removeprefix("compile failed:\n")
-            raise SystemExit(f"{refusal}{suffix}{reason}") from None
+            refused = f"{refusal}{suffix}{reason}"
+            if not noted("missing"):
+                raise SystemExit(refused) from None
         finally:
             _ACTIVE.reset(token)
+        return self.retry_open(main, refused)
 
 
 POLICY = Policy()
@@ -341,12 +421,22 @@ def active():
 
 
 @contextmanager
-def activated():
-    token = _ACTIVE.set(True)
+def activated(open_sites=False):
+    """The retry for a report's replay, in the mode that issued it (``open_report``).  The two modes can walk
+    differently: a callee site without a record refuses in the strict run, and the dead-register rule may
+    then admit the call uninspected, where the open run inspects the callee and marks the site."""
+    token, opened = _ACTIVE.set(True), _OPEN.set(open_sites is True)
     try:
         yield
     finally:
+        _OPEN.reset(opened)
         _ACTIVE.reset(token)
+
+
+def open_report(report):
+    """Whether the report has a site without a record, which only the open mode issues.  An open run whose
+    sites all have one walked as the strict run does."""
+    return any(line.startswith(f"{DIVISION_LINE}`{OPEN_SUMMARY_SCHEMA}` ") for line in report.splitlines())
 
 
 def selected(report):
@@ -393,11 +483,38 @@ def summaries_class():
             def covers(self, address):
                 return type(address) is int and address in self.bound
 
-            def record(self, instructions, edges, address, branches, calls, data):
-                """The numeric operand record of every summarised site this walk reached."""
-                import owner_runtime_profile as owner
+            def record(self, instructions, edges, address, branches, calls, data, *, callee=False):
+                """The numeric operand record of every summarised site this walk reached; in the open mode a
+                site of a walked callee (``callee``) without one is marked instead."""
+                from modsi3_profile import MissingOperandRecord
                 reached = {site: target for site, target in calls.items()
                            if target in self.bound and site in instructions}
+                try:
+                    rows = self.numeric(instructions, edges, address, branches, calls, reached, data)
+                except MissingOperandRecord:
+                    if not callee:
+                        raise
+                    if not open_mode():
+                        if CALLEE_SITES.enabled:
+                            NOTES.add(("missing", address, None))
+                        raise
+                    # A structural refusal of the operand passes is no missing record.
+                    constant_states(instructions, edges, address, branches, calls, data)
+                    sign_guarded_sites(instructions, edges, address, set(reached))
+                    rows = []
+                    for site, target in sorted(reached.items()):
+                        try:
+                            rows += self.numeric(instructions, edges, address, branches, calls, {site: target}, data)
+                        except MissingOperandRecord:
+                            rows.append([site - address, UNCONSTRAINED])
+                for offset, kind, *value in rows:
+                    entry = [address, offset, kind, *value]
+                    if self.records.setdefault(address + offset, entry) != entry:
+                        raise ValueError("signed remainder leaf operand records differ between walks of one site")
+
+            def numeric(self, instructions, edges, address, branches, calls, reached, data):
+                """The numeric rows of ``reached``; MissingOperandRecord when a site has none."""
+                import owner_runtime_profile as owner
                 rows = []
                 remainders = {site for site, target in reached.items() if target == ADDRESS}
                 if remainders:
@@ -412,16 +529,32 @@ def summaries_class():
                 others = {site: target for site, target in reached.items() if target != ADDRESS}
                 if others:
                     rows += division_records(instructions, edges, address, branches, calls, others, data)
-                for offset, kind, *value in rows:
-                    entry = [address, offset, kind, *value]
-                    if self.records.setdefault(address + offset, entry) != entry:
-                        raise ValueError("signed remainder leaf operand records differ between walks of one site")
+                return rows
 
             def call(self, proof, address, arguments, stack, incoming, protected, *, site=None, **context):
                 """Only at a BL to the exact entry: never at a call reached through a thunk."""
                 if type(site) is int and not direct_call(self.rom, site, address):
                     raise ValueError("runtime summary requires a direct BL to the exact runtime entry")
                 return super().call(proof, address, arguments, stack, incoming, protected, site=site, **context)
+
+            def check_rows(self, proof):
+                """No reviewed row of ``proof`` rests on a division: a stack-index row that names the result
+                of a summarised call (``ret(site)``); and beside a site without a record, a store bound, or a row
+                that names any call's result, since the callee may hand the division's result on."""
+                rows = json.dumps(proof.stack_index_retry) + "".join(sorted(proof.callee_index_retries))
+                results = {int(site, 16) for site in re.findall(r"ret\(0x([0-9A-F]{8})\)", rows)}
+                named = sorted(results & set(self.sites))
+                if named:
+                    raise ValueError("a reviewed stack-index row rests on the result of the division at " +
+                                     ", ".join(f"0x{site:08X}" for site in named))
+                if not any(record[2] == UNCONSTRAINED for record in self.records.values()):
+                    return
+                if results:
+                    raise ValueError("a reviewed stack-index row names the result of the call at " +
+                                     ", ".join(f"0x{site:08X}" for site in sorted(results)) +
+                                     " beside a division without an operand record")
+                if proof.store_bounds is not None:
+                    raise ValueError("a reviewed store bound does not stand beside a division without an operand record")
 
             def remainder_only(self):
                 return set(self.sites.values()) <= {ADDRESS} and \
@@ -437,6 +570,9 @@ def summaries_class():
                 self.complete()
                 if not self.sites:
                     raise ValueError("signed remainder leaf evidence requires a summarised call")
+                opened = any(record[2] == UNCONSTRAINED for record in self.records.values())
+                if opened and not open_mode():
+                    raise ValueError("a division without an operand record requires the open mode")
                 reached = set(self.sites.values()) | {ZERO_HOOK}
                 common = dict(components=[self.components[key] for key in sorted(self.components) if key in reached],
                               observations=[self.observations[key] for key in sorted(self.observations)],
@@ -449,7 +585,8 @@ def summaries_class():
                 for site in sorted(self.sites):
                     function, offset, kind, *value = self.records[site]
                     sites.append([function, offset, ENTRY_NAMES[self.sites[site]], kind, *value])
-                return dict(schema=DIVISION_SUMMARY_SCHEMA, contract=DIVISION_CONTRACT, sites=sites, **common)
+                return dict(schema=OPEN_SUMMARY_SCHEMA if opened else DIVISION_SUMMARY_SCHEMA,
+                            contract=OPEN_CONTRACT if opened else DIVISION_CONTRACT, sites=sites, **common)
 
             def digest_text(self):
                 return json.dumps(self.evidence(), sort_keys=True, separators=(",", ":"))
@@ -482,12 +619,18 @@ def summaries_class():
                     entry = next(row for row in evidence["components"] if row["address"] == ENTRIES[name])
                     parts.append(f"{name} 0x{ENTRIES[name]:08X} ({entry['instructions']} instructions, "
                                  f"{entry['body_sha256'][:16]})")
-                lines = [f"{DIVISION_LINE}`{DIVISION_SUMMARY_SCHEMA}` {', '.join(parts)} and __div0 as "
+                lines = [f"{DIVISION_LINE}`{evidence['schema']}` {', '.join(parts)} and __div0 as "
                          "native-proved leaves: R0 unknown scalar, R1-R3/R12/LR/flags clobbered, R4-R11/SP "
                          "restored, no memory operand; no local pointer in R0/R1/LR; no quotient or "
                          "remainder value or range"]
                 for function, offset, name, kind, *value in evidence["sites"]:
                     site = function + offset
+                    if kind == UNCONSTRAINED:
+                        lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name} in an "
+                                     "inspected callee: operands not constrained; the summary covers every operand "
+                                     "pair, divisor 0 included; no claim about that callee's source; dead scratch "
+                                     f"discarded: {' '.join(sorted(discards.get(site, ()))) or 'none'}")
+                        continue
                     lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name}: "
                                  f"{operand_text(kind, value)} ({kind}); dead scratch discarded: "
                                  f"{' '.join(sorted(discards.get(site, ()))) or 'none'}")
@@ -580,7 +723,8 @@ def division_records(instructions, edges, address, branches, calls, sites, data)
         elif type(value) is int and 1 <= value <= 0xFFFFFFFF:
             records[site] = [site - address, NONZERO_DIVISOR, value]
         else:
-            raise ValueError(f"unsigned division leaf requires a CFG-proven nonzero constant in r1 at {site:08X}")
+            raise modsi3.MissingOperandRecord(
+                f"unsigned division leaf requires a CFG-proven nonzero constant in r1 at {site:08X}")
     if fallback:
         try:
             modsi3.prove_operands(instructions, edges, address, fallback)
@@ -750,7 +894,9 @@ def require_summarised(proof, calls):
     """The retry's admitted proof summarised every linked runtime site of the owner."""
     owned = {site for site, target in calls.items() if target in entries()}
     summary = getattr(proof, "runtime_summaries", None)
-    if not owned or not is_summaries(summary) or not owned <= set(summary.sites):
+    if not is_summaries(summary) or not owned <= set(summary.sites) or \
+            not owned and not (open_mode() and summary.sites):
         raise ValueError("signed remainder leaf summary requires the plain or function-literal stack-argument "
                          "buffer proof at every compiler runtime call")
     summary.complete()
+    summary.check_rows(proof)

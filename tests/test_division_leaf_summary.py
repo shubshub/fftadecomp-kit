@@ -344,7 +344,8 @@ class DivisionLeafTests(unittest.TestCase):
                                       "profiles)",
                                 "unsigned division leaf requires a CFG-proven nonzero constant in r1")
 
-    def test_a_callee_site_needs_its_own_numeric_record(self):
+    def test_which_callee_sites_get_no_numeric_record(self):
+        # The demand itself, with the callee-site rule off (test_division_callee_sites has the rule).
         for name, callee, message in (
                 ("callee_zero", QUOTIENT_CALLEE % 0, "signed remainder requires proven signed16 r0 and nonzero r1"),
                 # -1 and INT_MIN as constants: neither is a positive signed32 divisor.
@@ -359,8 +360,12 @@ class DivisionLeafTests(unittest.TestCase):
                  "unsigned division leaf requires a CFG-proven nonzero constant")):
             with self.subTest(callee=name):
                 root = self.fixture(name, SIGNED % dict(division="value % 10"), (("func_08000400", callee),))
-                self.assertRetryRefused(
-                    root, "signed quotient excludes other runtime, literal, switch and thunk profiles", message)
+                with patch.object(leaf.CALLEE_SITES, "enabled", False):
+                    code, output = base.cli(root)
+                self.assertIn("signed quotient excludes other runtime, literal, switch and thunk profiles" +
+                              leaf.DIVISION_RETRY, str(code), output)
+                self.assertIn(message, code)
+                self.assertNotIn(leaf.OPEN_RETRY, code)
 
     def test_an_interior_runtime_target_is_not_summarised(self):
         root = self.fixture("interior", SIGNED % dict(division="value % 10"), (("func_08000400", INTERIOR_CALLEE),))

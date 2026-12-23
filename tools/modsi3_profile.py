@@ -22,6 +22,11 @@ class AddressedRemainderRequired(ValueError):
     pass
 
 
+class MissingOperandRecord(ValueError):
+    """A division site whose operands no record kind covers.  Every other refusal of the operand
+    passes is structural and stays an ordinary ValueError."""
+
+
 def reserved(address):
     return any(start <= rom_mirror.canonical(address) & ~1 < end for start, end, _ in IDENTITIES)
 
@@ -209,7 +214,7 @@ def prove_operands(instructions, edges, address, sites, *, logical_shift_signed1
                 pending.append(successor)
     for site in sites:
         if not {(ARM_REG_R0, "s16"), (ARM_REG_R1, "nz")} <= states.get(site, frozenset()):
-            raise ValueError("signed remainder requires proven signed16 r0 and nonzero r1")
+            raise MissingOperandRecord("signed remainder requires proven signed16 r0 and nonzero r1")
     if logical_shift_signed16:
         return [[current - address, instruction.reg_name(instruction.operands[0].reg),
                  instruction.reg_name(instruction.operands[1].reg), instruction.operands[2].imm]

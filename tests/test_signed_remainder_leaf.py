@@ -279,6 +279,14 @@ class SignedRemainderLeafTests(unittest.TestCase):
         self.assertIn(leaf.EXCLUSION + leaf.RETRY, output)
         self.assertRegex(output, message)
 
+    def assertCalleeDemand(self, root, message):
+        """Without the callee-site rule the retry refuses for ``message``; test_division_callee_sites has the rule."""
+        with patch.object(leaf.CALLEE_SITES, "enabled", False):
+            code, output = cli(root)
+        self.assertIn(leaf.EXCLUSION + leaf.RETRY, str(code), output)
+        self.assertRegex(code, message)
+        self.assertNotIn(leaf.OPEN_RETRY, code)
+
     # The admitted shape.
 
     def test_the_cluster_shape_is_admitted_with_every_site_recorded(self):
@@ -385,29 +393,29 @@ class SignedRemainderLeafTests(unittest.TestCase):
         root = self.fixture("zero", SWITCH % dict(remainder="(s16)value % data_02000000[2]"))
         self.assertRetryRefused(root, "signed remainder requires proven signed16 r0 and nonzero r1")
 
-    def test_a_callee_site_needs_its_own_numeric_record(self):
+    def test_a_callee_site_gets_no_record_for_a_zero_divisor(self):
         root = self.fixture("callee_zero", SWITCH % dict(remainder="value % 41"),
                             (("func_08000400", REMAINDER_CALLEE % 0),))
-        self.assertRetryRefused(root, "signed remainder requires proven signed16 r0 and nonzero r1")
+        self.assertCalleeDemand(root, "signed remainder requires proven signed16 r0 and nonzero r1")
 
-    def test_a_divisor_of_minus_one_refuses(self):
+    def test_a_callee_site_gets_no_record_for_a_divisor_of_minus_one(self):
         root = self.fixture("minus_one", SWITCH % dict(remainder="value % 41"),
                             (("func_08000400", MINUS_ONE_CALLEE),))
-        self.assertRetryRefused(root, "signed remainder requires proven signed16 r0 and nonzero r1")
+        self.assertCalleeDemand(root, "signed remainder requires proven signed16 r0 and nonzero r1")
 
-    def test_another_runtime_in_an_inspected_callee_needs_its_own_numeric_record(self):
-        # With DIVISION the callee's __udivsi3 is summarised too, and its unknown divisor refuses;
+    def test_another_runtime_in_an_inspected_callee_is_summarised_only_with_division(self):
+        # With DIVISION the callee's __udivsi3 is summarised too, and its unknown divisor has no record;
         # without it the callee's runtime is not summarised at all, as before.
         root = self.fixture("callee_udiv", SWITCH % dict(remainder="value % 41"), (("func_08000400", UDIV_CALLEE),))
-        self.assertRetryRefused(root, "unsigned division leaf requires a CFG-proven nonzero constant in r1")
+        self.assertCalleeDemand(root, "unsigned division leaf requires a CFG-proven nonzero constant in r1")
         with patch.object(leaf.DIVISION, "enabled", False):
             code, output = cli(root)
         self.assertIn(leaf.EXCLUSION + leaf.RETRY, code)
         self.assertIn("division runtime requires its versioned nonzero-divisor proof", code)
 
     def test_a_discarded_inspection_takes_its_site_with_it(self):
-        # The callee's inspection reaches the remainder and is refused, and the dead-register rule admits the
-        # call uninspected: the site is not part of the proof.
+        # Without the callee-site rule the callee's inspection reaches the remainder and is refused, and the
+        # dead-register rule admits the call uninspected: the site is not part of the proof.
         two = (SWITCH % dict(remainder="value % 41")).replace(
             "extern void func_08000400(u16 value, u16 *out);",
             "extern void func_08000400(u16 value, u16 *out);\nextern void func_08000500(u16 value, u16 *out);").replace(
