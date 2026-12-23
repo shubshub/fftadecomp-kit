@@ -51,7 +51,8 @@ PREFIX = "* buffer callee "
 # The report fields (text before the first colon) of the lines, one per kind of the owner retry's lines.
 FIELDS = ("* buffer callee stack index", "* buffer callee stack index access",
           "* buffer callee stack index initialisation", "* buffer callee stack index pass partition",
-          "* buffer callee stack index premise",
+          "* buffer callee stack index named values", "* buffer callee stack index premise",
+          "* buffer callee stack index premise rests on",
           "* buffer callee stack index frame words")
 SCALAR = "a callee premise row uses a register that carries a caller frame address as a value"
 
@@ -111,7 +112,7 @@ def retry(proof, address, data, walk, error, caller_pointers):
     (instructions, record).  The caller records ``record`` (``record_key``) once the inspection is admitted."""
     import match
     default_index = _default_index()
-    policy = default_index.IndexPolicy(address, data, getattr(proof, "stack_index_premises", None))
+    policy = default_index.IndexPolicy(address, data, getattr(proof, "stack_index_premises", None), proof)
     # As the owner retry: the #350 callee walk checks calls made while R4-R11 hold a ranged address,
     # and frame words walk callees with the plain mapped span.
     policy.callee_watch = proof

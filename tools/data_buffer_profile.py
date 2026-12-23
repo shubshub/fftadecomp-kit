@@ -751,11 +751,15 @@ FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* 
           "* buffer function-literal exit scratch", "* buffer frame exit scratch", "* buffer frame result r1",
           # default_stack_index_profile.lines
           "* buffer stack index", "* buffer stack index access", "* buffer stack index initialisation",
-          "* buffer stack index pass partition", "* buffer stack index premise", "* buffer stack index frame words",
+          "* buffer stack index pass partition", "* buffer stack index named values",
+          "* buffer stack index premise", "* buffer stack index premise rests on",
+          "* buffer stack index frame words",
           # callee_stack_index_profile.FIELDS (callee_stack_index_profile.lines)
           "* buffer callee stack index", "* buffer callee stack index access",
           "* buffer callee stack index initialisation", "* buffer callee stack index pass partition",
-          "* buffer callee stack index premise", "* buffer callee stack index frame words",
+          "* buffer callee stack index named values",
+          "* buffer callee stack index premise", "* buffer callee stack index premise rests on",
+          "* buffer callee stack index frame words",
           # conflicted_word_profile.lines
           "* buffer conflicted word join", "* buffer released word join",
           # r12_exit_scratch_profile.lines

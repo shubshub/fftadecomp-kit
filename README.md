@@ -5501,6 +5501,54 @@ is neither a match nor a refusal, and no report is written. `status.py` and
 `rebuild.py` run such a source once more, and exit with the same status if it is
 stopped again.
 
+#### Premise rows that name a value by the instruction that reads it
+
+A row states an index over *defined sources*. Some indices that can be reviewed
+have none: a byte a callee wrote into this frame, a byte loaded through a pointer
+that a loop moves or a spill reloads, a loop counter added to a derived index.
+They refuse with "index has no defined source". When everything above has
+refused, `tools/stack_index_named_values_profile.py`
+(`default-stack-index-named-values-v1`) runs the analysis (plain, then frame
+words, one state per instruction) with three kinds of name allowed in a row:
+
+| name | what it is |
+|---|---|
+| `R6@0x080DB2D2` in `u8[(R6@0x080DB2D2 + 3)]@0x080DB2D2` | an address operand of a load that has no derivation: the value the register holds when that load executes |
+| `u8[entry_SP-0x24]@0x080EC9C2` | a byte or halfword that load reads at a fixed offset of the function's own allocated locals; a whole word may be a spilled address and has no name |
+| `R4@0x080D95DC` in `... + R4@0x080D95DC` | an operand of that addition without a derivation, when value ranges prove it is at most 0xFFFF and the other operand has a derivation that reads something |
+
+* **What a name means.** The value its instruction read last. That is what
+  `ret(X)` and `u8[...]@X` already mean, and it stays true for the same reason: a
+  join keeps an expression only when both paths hold the same one, so no name of X
+  is left when X runs again.
+* **What it does not say.** Where the value came from, or that anything wrote a
+  named local. A row that holds a name is always marked `may be owner-written`,
+  and the review has to find the writers.
+* **`rests_on`.** An entry whose rows hold a name must list what its review relies
+  on (writers, callers, tables): whole functions of the index, or data ranges, each
+  with its SHA-256. The kit refuses the entry when an item is no such function or its
+  bytes differ, and the report prints each. That catches a wrong address or extent,
+  not a wrong conclusion. Other entries may have the list too; one without it reads as
+  before. `python tools/reviewed_rows.py ROOT function ADDRESS WHAT` prints one item;
+  `tools/reviewed_rows.py` holds the entry shape for every rule that uses such rows.
+* **Loads only.** A store whose index holds a name refuses, and so do a counter
+  alone and a sum of two values without a derivation.
+* **Not beside a division.** When the proof summarises a division, a row that
+  holds a name refuses: a remainder that was spilled and reloaded would look like
+  any other named value.
+* **Refusals.** An attempt that refuses, or whose evidence a later check refuses,
+  leaves the first refusal as it was. Only a request to review rows replaces it.
+  Nothing the analysis admitted before reaches this attempt, so no such report
+  changes.
+
+It covers the owner retry and the callee retry below, not the opt-in selectors.
+The report lists the names, with the range proved for a named addend:
+
+```
+* buffer stack index named values: `default-stack-index-named-values-v1`: R4@0x080D95DC (proved 0..2); each is the value the instruction at that address read the last time it ran before the access, and where it comes from is not derived; after the analysis without named values refused (stack index: index range leaves the allocated local frame ([-60, 1988) outside [-96, 0)); index has no defined source (no premise can be stated))
+```
+`stack_index_named_values_profile.POLICY.enabled = False` takes the rule off.
+
 #### On the default path: a call-free body refused over its own frame address in IP
 
 agbcc can hoist a local array's base into IP (R12) before a loop and never
