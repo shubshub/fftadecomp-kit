@@ -83,10 +83,13 @@ holds:
    with a jump to no branch target or a BL into its body that is no marked far jump, or holding the target's address
    in a word that is no instruction or forming it with `add rN, pc, #K`, refuses.  A path that joins, or one into a
    BL several fills share, comes from one fill's block (its insns before the BL's own line belong to that block and
-   to no other fill's) and stores with an insn that is one of those fills' stores; each fill sharing the BL has a
-   path, and all its paths fill from one slot.  The order of the store and of the forming of the address is free: a
-   halfword has no sp-relative store, so its address is formed first, while a word may be stored at sp+K before r0 is
-   formed.  Either way the qualifier's evidence is 4, the code it changes.
+   to no other fill's) and stores with an insn that is one of those fills' stores.  Cross-jumping may merge three
+   or more tails in steps, so that a path crosses a line merged earlier, which holds another fill's insns
+   (0x080D79D4 in 0x080D791C): such a path is the fill's whose insns alone its first line holds, when the path's one
+   store is that fill's own store insn.  Each fill sharing the BL has a path, and all its paths fill from one slot.
+   The order of the store and of the forming of the address is free: a halfword has no sp-relative store, so its
+   address is formed first, while a word may be stored at sp+K before r0 is formed.  Either way the qualifier's
+   evidence is 4, the code it changes.
 
 The record prints each fill's ROM site, slot, the register that carries its address with the calls it crosses and
 the premises the callee-saved check states (rule 6), the premise of an r3 left holding the slot (rule 6), control
@@ -1128,9 +1131,9 @@ def rom_fill(rom, address, compiled, fill, found=None, carrier=None):
     # little, each predecessor's straight line before it in turn
     first = start(index)
     own = index - first
-    pending, paths = [(first, list(range(first, index)), ())], []
+    pending, paths = [(first, list(range(first, index)), (), own)], []
     while pending:
-        first, path, joins = pending.pop()
+        first, path, joins, head = pending.pop()  # head: how many of the path's instructions its first line has
         held, formed, accesses, known = read(path)
         slot = held.get("r0")
         mine = [a for a in accesses if slot is not None and overlaps(a[0], a[1], slot, width)]
@@ -1152,7 +1155,7 @@ def rom_fill(rom, address, compiled, fill, found=None, carrier=None):
                 line = list(range(start(previous), previous + 1))
                 if len(line) + len(path) > MAX_WINDOW:
                     raise ProofError(f"a path into the BL at {bl:08X} is longer than {MAX_WINDOW} instructions")
-                pending.append((line[0], line + path, joins + ((where(first), where(previous)),)))
+                pending.append((line[0], line + path, joins + ((where(first), where(previous)),), len(line)))
             if len(pending) + len(paths) > MAX_PATHS:
                 raise ProofError(f"more than {MAX_PATHS} paths reach the BL at {bl:08X}")
             continue
@@ -1166,8 +1169,16 @@ def rom_fill(rom, address, compiled, fill, found=None, carrier=None):
         # code before the BL's own line belongs to, and its store is a fill's
         owner = fill
         if joins or len(sharing) > 1:
-            owners = {blocks[uid] for k in path[:len(path) - own] for uid in uids.get(instructions[k], ())
-                      if uid in blocks}
+            def owners_of(part):
+                return {blocks[uid] for k in part for uid in uids.get(instructions[k], ()) if uid in blocks}
+            owners = owners_of(path[:len(path) - own])
+            if len(owners) > 1:
+                # tails merged in steps: a line between holds another fill's insns, so the first line decides, with
+                # the store
+                origin = owners_of(path[:head])
+                if len(origin) == 1 and \
+                        sharing[min(origin)].get("store_uid") in uids.get(instructions[mine[0][3]], ()):
+                    owners = origin
             if len(owners) != 1:
                 raise ProofError(f"the path into the BL at {bl:08X} from {where(path[0]):08X} comes from "
                                  f"{'no' if not owners else 'more than one'} fill's block")

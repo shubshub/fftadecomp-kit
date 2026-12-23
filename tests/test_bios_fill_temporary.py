@@ -2,6 +2,7 @@
 from collections import Counter
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import sys
@@ -417,6 +418,28 @@ MERGED_UIDS = {28: [(1, "add\tr0, sp, #56")], 50: [(2, "b\t.L4")], 107: [(4, "mo
                62: [(5, "adds\tr0, #58")], 64: [(6, "movs\tr1, #0")], 65: [(7, "strh\tr1, [r0]")],
                72: [(8, "adds\tr1, r7, #0")], 76: [(10, "bl\tfunc_0814186C")]}
 
+# 0x080D79B0-0x080D79DB: three CpuFastFill arms whose tails cross-jumping merged in two steps.  The third arm's tail is
+# kept whole; the first arm enters it at the load of r1 (item 13), the second only at the BL (item 15).  So the first
+# arm's path crosses items 13 and 14, which are the third arm's insns.
+STEPS = [("bl", 0x08001000), 0x9302, 0xA802, ("b", 13),                     # str r3, [sp, #8]; add r0, sp, #8
+         0x2007, 0x9000, ADDS_R1_R7, LDR_R2, MOV_R0_SP, ("b", 15),          # movs r0, #7; str r0, [sp]
+         0x2001, 0x9001, 0xA801, ADDS_R1_R7, LDR_R2, ("bl", 0x08141868)]    # movs r0, #1; str r0, [sp, #4]
+STEP_UIDS = {102: [(1, "str\tr3, [sp, #8]")], 103: [(2, "add\tr0, sp, #8")], 90: [(3, "b\t.L1")],
+             201: [(4, "movs\tr0, #7")], 202: [(5, "str\tr0, [sp]")], 204: [(6, "adds\tr1, r7, #0")],
+             205: [(7, "ldr\tr2, .L9")], 203: [(8, "mov\tr0, sp")], 91: [(9, "b\t.L2")],
+             301: [(10, "movs\tr0, #1")], 302: [(11, "str\tr0, [sp, #4]")], 303: [(12, "add\tr0, sp, #4")],
+             304: [(13, "adds\tr1, r7, #0")], 305: [(14, "ldr\tr2, .L9")], 306: [(15, "bl\tfunc_08141868")]}
+
+
+def step_fills(**changes):
+    """STEPS' three fills, the first with `changes`"""
+    fast = dict(width=4, control=0x01001000)
+    fills = [one_fill(106, 102, range(100, 107), **{**fast, "value": None, **changes}),
+             one_fill(206, 202, range(200, 207), value=7, **fast), one_fill(306, 302, range(300, 307), value=1, **fast)]
+    for one in fills:
+        one["callee"] = "func_08141868"
+    return fills
+
 
 @unittest.skipUnless(capstone, "capstone required")
 class RomTests(unittest.TestCase):
@@ -652,6 +675,56 @@ class RomTests(unittest.TestCase):
                     for one in both:
                         fill.rom_fill(rom, ADDRESS, compiled, one, both)
 
+    def test_tails_merged_in_steps_are_each_their_first_lines_fill(self):
+        rom, compiled = shared(STEPS, {13, 15}, STEP_UIDS, control=0x01001000)
+        fills = step_fills()
+        at = [ADDRESS + offset for offset in compiled["layout"][0]]
+        self.assertEqual([fill.rom_fill(rom, ADDRESS, compiled, one, fills) for one in fills],
+                         [(at[15], 8, at[2], ((at[15], at[14]), (at[13], at[3]))),
+                          (at[15], 0, at[8], ((at[15], at[9]),)),
+                          (at[15], 4, at[12], ((at[15], at[14]), (at[13], at[12])))])
+        # each path is read as its own fill's: the first arm's control word is its own, not the third arm's, whose
+        # load it runs
+        fills = step_fills(control=0x01002000)
+        with self.assertRaisesRegex(proof.ProofError, "r2 holds 0x01001000 at the BL at 08000420, not the fill's "
+                                                      "control word 0x01002000"):
+            fill.rom_fill(rom, ADDRESS, compiled, fills[0], fills)
+
+    def test_a_path_through_a_merged_line_needs_its_own_store(self):
+        several = "from 08000404 comes from more than one fill's block"
+        # the store merged as well (movs r2, #0; str r2, [r0], then the third arm's load of r1 at a second target):
+        # the first arm runs the third arm's store, which is no evidence of its own
+        merged = [("bl", 0x08001000), 0xA802, ("b", 5), ("bl", 0x08001000), 0xA801, 0x2200, 0x6002, ADDS_R1_R7, LDR_R2,
+                  ("bl", 0x08141868)]
+        merged_uids = {103: [(1, "add\tr0, sp, #8")], 303: [(4, "add\tr0, sp, #4")], 301: [(5, "movs\tr2, #0")],
+                       302: [(6, "str\tr2, [r0]")], 304: [(7, "adds\tr1, r7, #0")], 305: [(8, "ldr\tr2, .L9")],
+                       306: [(9, "bl\tfunc_08141868")]}
+        first, second, third = step_fills()
+        unknown = {k: v for k, v in STEP_UIDS.items() if k not in (102, 103)}
+        for label, items, labels, sites, fills in (
+                ("a store another fill's block holds", merged, {5, 7}, merged_uids, [first, third]),
+                ("a first line of two fills", STEPS, {13, 15},
+                 {**STEP_UIDS, 300: [(1, "str\tr3, [sp, #8]")]}, [first, second, third]),
+                # the merged line holds insns of the second and third fills, the first line none of either
+                ("a first line of no fill", STEPS, {13, 15}, {**unknown, 200: [(13, "adds\tr1, r7, #0")]},
+                 [second, third])):
+            with self.subTest(label=label):
+                rom, compiled = shared(items, labels, sites, control=0x01001000)
+                with self.assertRaisesRegex(proof.ProofError, several):
+                    for one in fills:
+                        fill.rom_fill(rom, ADDRESS, compiled, one, fills)
+
+    def test_a_first_line_with_no_insn_of_the_fill_keeps_its_attribution(self):
+        # the slot's address formed by an insn a later pass made (400), then the fill's store and its loads in two
+        # lines that branch targets split: every line but the first is the one fill's
+        items = [("bl", 0x08001000), 0xA801, 0x2200, 0x6002, ADDS_R1_R7, LDR_R2, ("bl", 0x08141868)]
+        sites = {400: [(1, "add\tr0, sp, #4")], 301: [(2, "movs\tr2, #0")], 302: [(3, "str\tr2, [r0]")],
+                 304: [(4, "adds\tr1, r7, #0")], 305: [(5, "ldr\tr2, .L9")], 306: [(6, "bl\tfunc_08141868")]}
+        rom, compiled = shared(items, {2, 4}, sites, control=0x01001000)
+        one = step_fills()[2]
+        one["value"] = 0
+        self.assertEqual(fill.rom_fill(rom, ADDRESS, compiled, one, [one])[1], 4)
+
     def test_far_jumps_are_read_off_the_listing(self):
         # agbcc marks its long branch `@far jump`, or `@ far jump`; a BL to a function is a call, marked or not
         listing = ("  18 0008 01F034F8 \t\tbl\t.L3\t@far jump\n"
@@ -820,6 +893,29 @@ class CompiledTests(unittest.TestCase):
                       "control 0x01000160", text)
         self.assertIn("08000426 fills from sp+0x2 (address formed at 0800041C, joining at 0800041E from 0800041C, "
                       "control 0x01000160", text)
+
+    def test_three_arms_merged_in_steps_are_admitted(self):
+        # 0x080D791C's fill by kind: agbcc merges two arms' tails from the load of r1, and the third's from the BL
+        arms = FAST.split("extern void func_08001000")[0] + (
+            "typedef struct { u8 kind, flags; } Entry;\n"
+            "typedef struct { const Entry *entry; u32 source; u32 *output; } Effect;\n"
+            "extern u8 func_08001000(Effect *effect);\n"
+            "int func_08000400(void *task, Effect *effect)\n{\n    effect->source = 0;\n"
+            "    if (effect->entry->flags & 1) {\n        switch (effect->entry->kind) {\n"
+            "        case 4:\n            CpuFastFill(0x03FF03FF, effect->output, 0x4000);\n            break;\n"
+            "        case 5:\n            CpuFastFill(0xFFFFFFFF, effect->output, 0x4000);\n            break;\n"
+            "        default:\n            CpuFastFill(0, effect->output, 0x4000);\n            break;\n        }\n"
+            "    }\n    return func_08001000(effect);\n}\n")
+        result = self.run_fill(arms, FASTSET)
+        self.assertEqual([state for _, (state, _) in result], ["admitted", "admitted"], result)
+        text = result[0][1][1]
+        self.assertIn("(macro CpuFastFill, used 3 times)", text)
+        sites = re.findall(r"([0-9A-F]{8}) fills from sp\+(0x[0-9a-f]+) \(address formed at [0-9A-F]{8}, "
+                           r"([^)]*)control", text)
+        self.assertEqual(len({bl for bl, _, _ in sites}), 1)
+        self.assertEqual(sorted(slot for _, slot, _ in sites), ["0x0", "0x4", "0x8"])
+        # two arms join twice, one once: the merge was in steps
+        self.assertEqual(sorted(joins.count("joining at") for _, _, joins in sites), [1, 2, 2])
 
     def test_a_qualifier_that_changes_nothing_refuses(self):
         # the second arm's temporary compiles alike without its qualifier: the ROM does not show it
