@@ -20,11 +20,11 @@ CALLS = {20: FLAG, 40: WRAPPER, 70: ITEM, 78: DEFAULT, 96: SLOT, 152: ITEM}
 GROUPS = {1: (8, 0x0852A4D0), 2: (9, 0x0852A650), 4: (8, 0x0852A860),
           23: (10, 0x0852C480), 37: (7, 0x0852D740)}
 
-# Complete extents and historical index annotations from both game maps.
+# Complete extents, and the count of reachable instructions that both index files hold.
 PINS = {
     0x080C7EA4: (0x080C817C, 224, '29dd15c43bb1bffac2764ef500fea0cc258ebea77360b3d04e0ee382b738ffcb'),
     0x080C95A8: (0x080C95C0, 8, '1972a08b68f4413fbec69e9c0ceef5227ed3608bb39299597a4de0c061164b84'),
-    0x080C9644: (0x080C9B8C, 676, '7b09c15e21881b39738c6613c9bf6d6226c2721f78f4af04c870bd6d2aa22861'),
+    0x080C9644: (0x080C9B8C, 573, '7b09c15e21881b39738c6613c9bf6d6226c2721f78f4af04c870bd6d2aa22861'),
     0x080CA268: (0x080CA2E8, 53, 'b8e2ae4afe8a92bee5f1313a47f803ef872f8412beb4a53cef45553f1d7162fc'),
     0x080CA7A4: (0x080CA8FE, 126, 'ff46b43099ea0296e3f9646af8166d45efb5375d73b657984d4b2370b01221f1'),
     0x080CD95C: (0x080CD974, 12, '3d6f342fb7428653eeb5544eefb40079fad73943ed9f12b6e8d29230367ee494'),
