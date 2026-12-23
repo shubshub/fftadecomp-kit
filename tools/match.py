@@ -4153,7 +4153,7 @@ def reserved_reach(offset, width, what):
 Ledgers = collections.namedtuple("Ledgers", (
     "loop_replays", "dependencies", "callee_clobbers", "callee_trusted", "far_jumps", "bios", "copies", "switches",
     "dead", "split_joins", "call_via_records", "call_via_effective", "forward_slot_records", "forward_trusted_calls",
-    "forward_releases", "forward_callee_releases", "store_bounds", "motion", "released_rows", "released_kills",
+    "forward_releases", "forward_callee_releases", "store_bounds", "motion", "spline", "released_rows", "released_kills",
     "released_unmarked", "released_calls", "iwram_image_calls", "fresh_block_uses", "image_summaries",
     "closure_captures", "forward_reserved_records", "conflicted_joins", "released_joins", "callee_index_retries",
     "call_via_premise_uses"))
@@ -4178,7 +4178,7 @@ LEDGER_KINDS = dict(
     far_jumps="evidence", bios="premise", copies="evidence", switches="evidence", dead="evidence",
     split_joins="evidence", call_via_records="premise", call_via_effective="evidence", forward_slot_records="evidence",
     forward_trusted_calls="premise", forward_releases="premise", forward_callee_releases="premise",
-    store_bounds="premise", motion="premise", released_rows="kept", released_kills="kept",
+    store_bounds="premise", motion="premise", spline="premise", released_rows="kept", released_kills="kept",
     released_unmarked="kept", released_calls="kept", iwram_image_calls="premise", fresh_block_uses="premise",
     image_summaries="premise", closure_captures="evidence", forward_reserved_records="evidence",
     conflicted_joins="evidence", released_joins="evidence", callee_index_retries="premise",
@@ -4247,6 +4247,8 @@ class BufferCallProof:
     copy_summaries = None
     # Default-path MotionSummaries (motion_wrapper_summary_profile), set with the copy summaries only.
     motion_summaries = None
+    # Default-path SplineSummaries (spline_summary_profile), set with the copy summaries only.
+    spline_summaries = None
     # Default-path ImageSummaries (iwram_image_summary_profile), set with the copy summaries only.
     image_summaries = None
     # Default-path SwitchCallees (switch_callee_profile), set per plain instance only.
@@ -4298,6 +4300,8 @@ class BufferCallProof:
             self.copy_summaries = CopySummaries(rom, mapping, copy_helper_index)
             from motion_wrapper_summary_profile import MotionSummaries
             self.motion_summaries = MotionSummaries(rom, mapping)
+            from spline_summary_profile import SplineSummaries
+            self.spline_summaries = SplineSummaries(rom, mapping, copy_helper_index)
             from iwram_image_summary_profile import ImageSummaries
             self.image_summaries = ImageSummaries(rom)
         if switch_callee_index is not None:
@@ -4554,6 +4558,11 @@ class BufferCallProof:
             self.refuse_reserved_summary("a motion wrapper")
             return self.motion_summaries.call(self, address, arguments, stack, incoming, frozenset(slots),
                                               aliases, site=site, words=words)
+        if self.spline_summaries is not None and resolved is None and \
+                self.spline_summaries.covers(address, arguments, incoming):
+            self.refuse_reserved_summary("a spline solver")
+            return self.spline_summaries.call(self, arguments, stack, incoming, frozenset(slots), aliases,
+                                              constants or {}, site)
         if self.image_summaries is not None and self.image_summaries.covers(self, address, arguments):
             # A call the image rule resolved into the boot image's clear or copy (iwram_image_summary_profile).
             self.refuse_reserved_summary("an image routine")
@@ -4674,6 +4683,7 @@ class BufferCallProof:
             forward_callee_releases=forward[3], forward_reserved_records=forward[4],
             store_bounds=self.store_bounds.snapshot() if self.store_bounds is not None else None,
             motion=self.motion_summaries.snapshot() if self.motion_summaries is not None else None,
+            spline=self.spline_summaries.snapshot() if self.spline_summaries is not None else None,
             released_rows=set(self.released_scratch), released_kills=set(self.released_kills),
             released_unmarked=set(self.released_unmarked), released_calls=dict(self.released_calls),
             iwram_image_calls=set(self.iwram_image_calls), fresh_block_uses=set(self.fresh_block_uses),
@@ -4712,6 +4722,8 @@ class BufferCallProof:
             self.store_bounds.restore(saved.store_bounds)
         if saved.motion is not None:
             self.motion_summaries.restore(saved.motion)
+        if saved.spline is not None:
+            self.spline_summaries.restore(saved.spline)
         self.iwram_image_calls = set(saved.iwram_image_calls)
         self.fresh_block_uses = set(saved.fresh_block_uses)
         self.call_via_premise_uses = set(saved.call_via_premise_uses)
@@ -4967,10 +4979,16 @@ class BufferCallProof:
                     released_callee = released_scratch.call_key(self, callee, constants, current)
                     capture = closure.capture_open(self, current)
                     try:
-                        result = self.check_arguments(callee, passed, stack, nested, protected,
-                            constants=self.argument_constants(constants), site=current,
-                            **self.word_context(words, frame_base-4*depth if frame_base is not None else None, root_frame,
-                                tuple(sorted(set(watched) | {register for register in aliases if register not in CALLER_CLOBBERED}))))
+                        if self.spline_summaries is not None and \
+                                self.spline_summaries.covers(operands[0].imm, passed, nested):
+                            self.refuse_reserved_summary("a spline solver")
+                            result = self.spline_summaries.call(self, passed, stack, nested, protected, aliases,
+                                                                constants, current)
+                        else:
+                            result = self.check_arguments(callee, passed, stack, nested, protected,
+                                constants=self.argument_constants(constants), site=current,
+                                **self.word_context(words, frame_base-4*depth if frame_base is not None else None, root_frame,
+                                    tuple(sorted(set(watched) | {register for register in aliases if register not in CALLER_CLOBBERED}))))
                     finally:
                         slot_targets = closure.capture_close(self, capture)
                     # R4-R11 aliases are not passed to the walk; the callee must not use them (#350).
@@ -5477,6 +5495,8 @@ class BufferCallProof:
             lines.extend(self.copy_summaries.lines())
         if self.motion_summaries is not None:
             lines.extend(self.motion_summaries.lines())
+        if self.spline_summaries is not None:
+            lines.extend(self.spline_summaries.lines())
         if self.image_summaries is not None:
             lines.extend(self.image_summaries.lines())
         if self.switch_callees is not None:
@@ -5600,6 +5620,10 @@ class BufferCallProof:
         if self.motion_summaries is not None and self.motion_summaries.observations:
             # Only a summarised motion-wrapper call adds this; every other fingerprint is unchanged.
             digest.update(json.dumps(self.motion_summaries.evidence(), sort_keys=True,
+                                     separators=(",", ":")).encode())
+        if self.spline_summaries is not None and self.spline_summaries.observations:
+            # Only a summarised spline solver call adds this; every other fingerprint is unchanged.
+            digest.update(json.dumps(self.spline_summaries.evidence(), sort_keys=True,
                                      separators=(",", ":")).encode())
         if self.image_summaries is not None and self.image_summaries.observations:
             # Only a summarised image routine call adds this; every other fingerprint is unchanged.

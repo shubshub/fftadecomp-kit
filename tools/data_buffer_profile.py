@@ -688,7 +688,7 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
 # Every unindented `* ` field a data-buffer report may carry; only the replay,
 # copy-summary, switch-callee, dead-register, signed-remainder, BIOS premise, BIOS non-argument register,
 # BIOS call kill, BIOS nested call, DMA fill premise, DMA fill destination premise, stack-index, call-via target and
-# image routine summary lines may repeat.
+# image routine summary and spline solver site lines may repeat.
 # Anything else, or any indented field, refuses.
 FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* buffer calls",
           "* buffer proof SHA-256", "* buffer loop replay", "* buffer copy summary", "* buffer switch callee",
@@ -706,6 +706,8 @@ FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* 
           # motion_wrapper_summary_profile.MotionSummaries.lines
           "* buffer motion wrapper", "* buffer motion wrapper facts", "* buffer motion wrapper site",
           "* buffer motion wrapper premise",
+          # spline_summary_profile.SplineSummaries.lines
+          "* buffer spline solver summary", "* buffer spline solver site", "* buffer spline solver premise",
           "* data symbols SHA-256", "* data buffer calls", "* data owner switch frame", "* data buffer manifest",
           "* read-only initialiser",
           "* data buffer proof SHA-256", "* compiler", "* verified extent", "* relocations",
