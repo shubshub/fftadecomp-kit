@@ -3961,15 +3961,16 @@ def join_walk_state(previous, outgoing, stack, constants, words, merged_aliases,
     pointer-bearing slots: the exact merge (a disagreeing word refuses) unless the walk
     keeps conflicted words (conflicted_word_profile).
     """
+    joined_words = tuple((slot, joined) for slot, value in previous[5]
+                         if (joined := join_word(value, words.get(slot))) is not None)
+    certain_address.check_words({slot for slot, _ in previous[4] + outgoing[4]}, dict(joined_words), previous[5], outgoing[5])
     return (previous[0] & outgoing[0],
             tuple((saved[0] and incoming[0], saved[1] and incoming[1], saved[2] and incoming[2])
                   for saved, incoming in zip(previous[1], stack)),
             merged_aliases,
             tuple((register, joined) for register, value in previous[3]
                   if (joined := call_via.join(value, constants.get(register))) is not None),
-            (slots_merge or merge_possible_aliases)(previous[4], outgoing[4]),
-            tuple((slot, joined) for slot, value in previous[5]
-                  if (joined := join_word(value, words.get(slot))) is not None))
+            (slots_merge or merge_possible_aliases)(previous[4], outgoing[4]), joined_words)
 
 
 def stack_alias_overwritten_before_use(data, address, successor, register, decoder, *, exit_sites=frozenset(),
@@ -4969,6 +4970,10 @@ class BufferCallProof:
                     if self.callee_frames:
                         stack[:0] = [(False, True, False)] * len(registers)
                 elif instruction.mnemonic == "pop":
+                    if words and frame_base is not None:
+                        certain_address.check_words((), (), [
+                            (slot, fact) for slot, fact in words.items()
+                            if 0 <= slot - (frame_base - 4 * depth) < 4 * len(registers)])
                     # A POP reads the words it covers: a released word among them would hand the owner's
                     # frame address to a register untracked (a re-covered word is otherwise read only by
                     # an immediate SP load, which forwarded_slot_step refuses).
@@ -5209,9 +5214,11 @@ class BufferCallProof:
                         self.observe_alias_return(path_context, current, incoming_state, result_state)
                     else:
                         returned = merge_possible_aliases(returned, aliases.items())
-                        returned_words = words if returned_words is None else {
+                        first, returned_words = returned_words, words if returned_words is None else {
                             slot: joined for slot, value in returned_words.items()
                             if (joined := join_word(value, words.get(slot))) is not None}
+                        if first is not None:
+                            certain_address.check_words(protected, returned_words, first.items(), words.items())
                     if bound_call is not None:
                         bound_call.returned((current, incoming_state))
                     successors = ()
@@ -5306,6 +5313,7 @@ class BufferCallProof:
                                         if (joined := call_via.join(value, constants.get(register))) is not None),
                                   tuple((slot, joined) for slot, value in previous[3]
                                         if (joined := join_word(value, words.get(slot))) is not None))
+                        certain_address.check_words(protected, dict(merged[3]), previous[3], outgoing[3])
                         if self.callee_frames:
                             merged += (previous[4],)
                         if merged != previous:
@@ -6711,6 +6719,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 if any(-4 * len(stack) + 4 * slot in pointer_slots
                        for slot in range(len(registers))):
                     raise ValueError("pointer-bearing local words cannot be popped")
+                certain_address.check_words((), (), [(slot, fact) for slot, fact in words.items()
+                                                     if 0 <= slot + 4 * len(stack) < 4 * len(registers)])
                 for register, saved_slot in zip(registers, stack):
                     aliases.pop(register, None)
                     constants.pop(register, None)

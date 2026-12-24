@@ -137,6 +137,24 @@ class NativeTests(unittest.TestCase):
         index=self.result[4]+f'{D:08X} {D+len(body):08X} {len(body)} {len(body)//2} return\n'.encode()
         return profile.DescriptorOutputAliasProof(bytes(rom),json.dumps(rows).encode(),index,b'{}')
 
+    def test_a_called_functions_returns_and_pops_keep_the_record_of_an_address(self):
+        # r0 = a word of the caller, r1 = the address of another one.
+        aliases={match.ARM_REG_R0:-8,match.ARM_REG_R1:-4}
+        values=dict(arguments=aliases,stack=[(False,False,True)]*2,incoming={},protected=frozenset(),words={},
+            constants={certain.KEY+register:offset for register,offset in aliases.items()},frame_base=-8,root_frame=A,site=A+8)
+        for name,body,refused in (
+                # cmp r2, #0; beq 1f; str r1, [r0]; bx lr; 1: (str r1, [r0];) bx lr
+                ('both returns after the store','002a01d00160704701607047',False),
+                ('one return without it','002a01d0016070477047',True),
+                # sub sp, #4; str r1 or r2, [sp]; pop {r3}; movs r3, #0; bx lr, r2 being 0
+                ('pop of a number','002281b0009208bc00237047',False),
+                ('pop of the address','81b0009108bc00237047',True)):
+            proof=self.malformed(bytes.fromhex(body))
+            with self.subTest(name):
+                if refused:
+                    with self.assertRaisesRegex(ValueError,certain.certain_address.FORGOTTEN):proof.check_arguments(D,**values)
+                else:proof.check_arguments(D,**values)
+
     def test_no_record_shows_a_note(self):
         # The walk keeps the notes of certain_address in its constants map; no evidence may show one.
         buffers=self.result[1]['proof']['buffers']

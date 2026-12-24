@@ -15,12 +15,14 @@ import certain_address
 import closure_slot_profile as closure_slots
 import conditional_local_buffer_profile as conditional
 import match
+import owner_admission_profile as owner_admission
 import protected_descriptor_word_profile as descriptor
 # Modules only: importing their TestCase classes would run them here again.
 import test_closure_slots as closures
 import test_copy_helper_summary as copies
 import test_data_buffer_calls as data_calls
 import test_default_stack_index as stack_index
+import test_static_callback_buffer as callbacks
 from test_call_via_targets import index_thunks
 
 BASE = match.ROM_BASE
@@ -158,6 +160,27 @@ class WalkTests(unittest.TestCase):
         for name, (program, reason) in PLACES.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, reason):
                 self.walk(program(False))
+
+    def test_a_pop_may_not_read_an_address_from_a_word(self):
+        # The owner's word at sp holds an address that only the exact words record; pop {r3} would make it a number.
+        rom, mapping, data = self.linked("push {r4, lr}\nsub sp, #8\nmovs r0, #0\nstr r0, [sp]\nstr r0, [sp, #4]\npop {r3}\n"
+                                         "movs r3, #0\nadd sp, #4\npop {r4}\npop {r1}\nbx r1")
+        for held in (None, ("constant", 0), ("pointer", -12)):
+            proof = match.BufferCallProof(rom, mapping, stack_arguments=True, call_via_targets=True)
+            closure_slots.activate(proof, BASE, data, closure_slots.TRIGGER)
+            real = proof.word_memory
+
+            def stored(instruction, aliases, constants, stack, words, *rest, **options):
+                result = real(instruction, aliases, constants, stack, words, *rest, **options)
+                if instruction.mnemonic == "str" and held is not None:
+                    words[-16] = held
+                return result
+            with self.subTest(held=held), patch.object(proof, "word_memory", stored):
+                walk = lambda: match.verify_leaf_instructions(data, BASE, True, buffer_proof=proof)
+                if held == ("pointer", -12):
+                    self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN, walk)
+                else:
+                    walk()
 
     def test_where_an_address_stays_certain(self):
         for name, address in {"both arms form it": BOTH_ARMS, "kept in r4 over a call": KEPT_OVER_A_CALL}.items():
@@ -297,6 +320,81 @@ u32 func_08000200(u32 flag)
                                       f"0x{closures.R2T:08X}: {NOT_RETURN}", output)
 
 
+@unittest.skipUnless(data_calls.tools_present(), "fixed compiler and ARM tools required")
+class CalledFunctionTests(unittest.TestCase):
+    """A called function puts the address of its caller's array into a word of its caller (protected-descriptor-word-v1).  Each
+    program is correct as written; with a larger index each of the refused ones overwrites its saved registers on one path."""
+    OWNER = """typedef unsigned int u32;
+struct Descriptor { unsigned char *bytes; void (*callback)(unsigned char *); };
+extern void func_08013000(u32 **slot, u32 *bytes, u32 flag);
+extern void func_08011000(struct Descriptor *, u32, u32, u32);
+extern void func_08012000(unsigned char *);
+u32 func_08010000(u32 flag)
+{
+    unsigned char byte[4];
+    struct Descriptor descriptor;
+    u32 *slot;
+    u32 **other;
+    u32 bytes[2];
+
+    bytes[0] = 0;
+    bytes[1] = 0;
+    slot = 0;
+    other = (u32 **)0x02000000;
+OWN    byte[0] = 0;
+    descriptor.bytes = byte;
+    descriptor.callback = func_08012000;
+    func_08011000(&descriptor, 0, 0, 0);
+    return 0;
+}
+"""
+    WORKER = """struct Descriptor { unsigned char *bytes; void (*callback)(unsigned char *); };
+void func_08011000(struct Descriptor *descriptor)
+{
+    descriptor->callback(descriptor->bytes);
+}
+"""
+    CALLED = "typedef unsigned int u32;\nvoid func_08013000(u32 **slot, u32 *bytes, u32 flag)\n{\n    u32 **other;\n%s}\n"
+    CALL, USE = "    func_08013000(&slot, bytes, flag);\n", "    if (slot)\n        slot[1] = 1;\n"
+    STORES = "    *slot = bytes;\n"
+    # name -> (the owner's statements, the called function's)
+    ADMITTED = {
+        "stored on every path, used by the owner": (CALL + USE, STORES),
+        "stored on every path, used by the called function": (CALL, STORES + "    (*slot)[1] = 1;\n"),
+        "overwritten for certain": (CALL + "    slot = 0;\n" + USE, STORES),
+    }
+    REFUSED = {
+        "stored on one path, used by the owner": (CALL + USE, "    if (flag)\n        *slot = bytes;\n"),
+        "stored on one path, used by the called function": (
+            CALL, "    *slot = (u32 *)0x02000100;\n    if (flag)\n        *slot = bytes;\n    (*slot)[1] = 1;\n"),
+        "cleared in the called function through an address one path has": (
+            CALL + USE, STORES + "    other = (u32 **)0x02000200;\n    if (flag)\n        other = slot;\n    *other = 0;\n"),
+        "called on one path": ("    if (flag)\n    " + CALL + USE, STORES),
+        "cleared by the owner through an address one path has": (
+            CALL + "    if (flag)\n        other = &slot;\n    *other = 0;\n" + USE, STORES),
+    }
+
+    def build(self, own, called):
+        scratch = Path(os.environ.get("FFTA_TEST_SCRATCH", ROOT / "build"))
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="certain_called_", dir=scratch) as name:
+            root = Path(name)
+            with patch.object(callbacks, "BAD", self.CALLED % called):
+                callbacks.fixture(root, source=self.OWNER.replace("OWN", own, 1), worker=self.WORKER)
+            with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
+                owner_admission.build(root, callbacks.A, selector=descriptor.SELECTOR)
+
+    def test_a_word_every_path_gives_the_address(self):
+        for name, program in self.ADMITTED.items():
+            with self.subTest(name):
+                self.build(*program)
+
+    def test_a_word_that_may_hold_the_address_is_never_a_number(self):
+        for name, program in self.REFUSED.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN):
+                self.build(*program)
+
+
 class WordTests(unittest.TestCase):
     """The exact-word step of the closure and descriptor walks."""
 
@@ -316,6 +414,48 @@ class WordTests(unittest.TestCase):
             with self.subTest(sure=sure):                                                       # str r0, [r2]
                 _, words, _ = self.memory(0x6010, sure=sure, words={-8: ("constant", 3)}, constants={R0: 9})
                 self.assertEqual(words, left)
+
+    def test_a_store_that_may_miss_an_address(self):
+        # str r0, [r2] of a number over a word a called function gave an address: gone, or refused.
+        self.assertEqual(self.memory(0x6010, sure=True, words={-8: ("pointer", -4)}, constants={R0: 9})[1], {-8: ("constant", 9)})
+        with self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN):
+            self.memory(0x6010, sure=False, words={-8: ("pointer", -4)}, constants={R0: 9})
+        # A word the walk also has among its pointer-bearing ones stays refused for every later load.
+        self.assertEqual(self.memory(0x6010, sure=False, words={-8: ("pointer", -4)}, protected=frozenset({-8}))[1], {})
+
+    def test_a_word_outlives_the_local_it_points_to(self):
+        proof = descriptor.ProtectedDescriptorWordProof.__new__(descriptor.ProtectedDescriptorWordProof)
+        words = {-8: ("pointer", -4), -12: ("pointer", -4), -4: ("constant", 1)}
+        proof.prune_words(words, [(False, False, True)] * 2)                                    # -12 lies below the frame
+        self.assertEqual(words, {-8: ("pointer", -4), -4: ("constant", 1)})
+        with self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN):
+            proof.prune_words({-4: ("pointer", -12)}, [(False, False, True)] * 2)
+
+    def test_check_words(self):
+        address, number = (-8, ("pointer", -4)), (-12, ("constant", 3))
+        certain_address.check_words((), {-8}, (address, number), (address,))
+        certain_address.check_words({-8}, (), (address, number))
+        certain_address.check_words((), (), (number,))
+        for states in (((address,), ()), ((), (address,)), ((number, address),)):
+            with self.subTest(states), self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN):
+                certain_address.check_words({-12}, {-4}, *states)
+
+    def test_the_owners_join(self):
+        address, number = (-8, ("pointer", -4)), (-8, ("constant", 3))
+        frame = ((False, False, True),) * 2
+
+        def join(first, second, slots=((), ())):
+            old, new = ((frozenset(), frame, (), (), held, words) for held, words in zip(slots, (first, second)))
+            return match.join_walk_state(old, new, frame, {}, dict(second), ())[5]
+        self.assertEqual(join((address,), (address,)), (address,))
+        self.assertEqual(join((number,), ()), ())
+        for first, second in (((address,), ()), ((), (address,)), ((address,), (number,)), ((number,), (address,))):
+            with self.subTest(first=first, second=second):
+                with self.assertRaisesRegex(ValueError, certain_address.FORGOTTEN):
+                    join(first, second)
+                # The owner's own store is among the pointer-bearing words, on either path: a load of it refuses.
+                for slots in ((((-8, -4),), ()), ((), ((-8, -4),))):
+                    self.assertEqual(join(first, second, slots), ())
 
     def test_a_store_of_an_address(self):
         _, words, _ = self.memory(0x6010, sure=True, words={}, aliases={R0: -4}, constants={KEY + R0: -4})

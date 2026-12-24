@@ -1731,6 +1731,13 @@ on every path. Without that note:
 * storing the return address refuses beside a variable stack index, which excludes
   a word that may hold it.
 
+In the descriptor walks a called function may put a frame address into a word of its
+caller, and only the exact word records it. The walk refuses where that record would
+be lost while the address may still be there: at a store that may miss the word, at a
+join where one path has another value, at a POP that reads it, and when the local it
+points to is released first. Also refused is a correct function that overwrites such
+a word on one path only.
+
 Before this rule a store through such an address counted on both paths. A function
 that cleared a local pointer on one path only, and then stored through it, could
 overwrite its own return address and still match.

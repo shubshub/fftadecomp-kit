@@ -120,7 +120,7 @@ class NativeTests(unittest.TestCase):
 
     def test_previous_selector_still_refuses_unequal_join(self):
         r=self.result
-        with self.assertRaisesRegex(ValueError,'inconsistent possible pointer offsets|lacks an exact live stack base'):
+        with self.assertRaisesRegex(ValueError,'inconsistent possible pointer offsets|lacks an exact live stack base|no other record is left'):
             owner.verify(r[0],A,r[6],r[3],r[4],r[5],bindings=self.bindings,selector=owner.single_store.SELECTOR)
 
     def test_one_bad_arm_and_one_past_cursor_refuse(self):

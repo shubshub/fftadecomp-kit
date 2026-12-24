@@ -20,6 +20,12 @@ something else there.  Only a walk with exact frame words (closure_slot_profile,
 reload a certain one: such a word takes an address only from a register, and through a base, that every path has
 (``check_stored``), and a join keeps it only when both sides agree.
 
+**Words that a called function writes.**  Only in the descriptor walks may a called function put a frame address into a
+word of its caller.  The exact word is then the only record of it: the walks' pointer-bearing words are the caller's own
+stores.  Such a word may lose its value only by a store that certainly hits it.  Where a store may miss it, where only one of
+two joined paths has it, or where a POP would read it, the address would come back as a plain number, so the walk
+refuses (``check_words``).
+
 A walk without stack arguments refuses a join where two paths differ in an address that is still used, and a walk with
 exact path states has no joins, so every address is certain there and no notes are made (``joined``).
 """
@@ -30,6 +36,9 @@ KEY = 1 << 26                       # no register, no constant key of another ru
 SPAN = 1 << 10
 CLOBBERED = frozenset((ARM_REG_R0, ARM_REG_R1, ARM_REG_R2, ARM_REG_R3, ARM_REG_R12, ARM_REG_LR))
 STORED = "buffer pointers cannot be stored or spilled where only some paths have the address"
+
+
+FORGOTTEN = "a frame word may hold a frame address of which no other record is left"
 
 
 def joined(proof):
@@ -57,6 +66,14 @@ def check_stored(proof, constants, aliases, register, base):
     """Refuse to give a frame word the address in ``register``, stored through ``base``, unless every path has both."""
     if not certain(proof, constants, aliases, register) or not certain(proof, constants, aliases, base):
         raise ValueError(STORED)
+
+
+def check_words(recorded, kept, *states):
+    """Refuse when a word that holds a frame address in one of ``states`` ((slot, (kind, value)) pairs) is neither among the
+    exact words ``kept`` nor among ``recorded``, the pointer-bearing words whose loads and overlaps the walk refuses."""
+    for slot, (kind, _) in (word for state in states for word in state):
+        if kind == "pointer" and slot not in kept and slot not in recorded:
+            raise ValueError(FORGOTTEN)
 
 
 def plain(constants):

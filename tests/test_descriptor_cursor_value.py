@@ -112,8 +112,10 @@ class NativeTests(unittest.TestCase):
             self.assertEqual({dict(item.words)[-12] for item in result.alternatives},{('pointer',pointer)})
             self.assertEqual({item[match.ARM_REG_R2] for item in result.alternatives},{pointer})
             self.assertTrue(any(not row['pointee_is_local'] for row in proof.cursor_observations()['transfers']))
+        # The word is still there, but the local it points to is released: a later load would give a plain number.
         proof=self.proof();facts={-4:('pointer',-12)}
-        proof.prune_words(facts,[(False,False,True)]*2);self.assertEqual(facts,{})
+        with self.assertRaisesRegex(ValueError,'no other record is left'):
+            proof.prune_words(facts,[(False,False,True)]*2)
         facts={-4:('pointer',0)};proof.prune_words(facts,[]);self.assertEqual(facts,{})
 
     def test_actual_saved_and_outside_dereferences_refuse(self):
