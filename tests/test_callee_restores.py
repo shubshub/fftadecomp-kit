@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import callee_restores
 import match
@@ -43,7 +44,7 @@ class CalleeRestores(unittest.TestCase):
     def changed(self, numbers, f, **others):
         with self.subTest(f=f):
             answer = self.ask(f, **others)
-            self.assertEqual((answer.changed, answer.reason), (frozenset(numbers), None))
+            self.assertEqual(answer, (frozenset(numbers), None))
 
     def unproved(self, reason, f, **others):
         with self.subTest(f=f):
@@ -59,6 +60,38 @@ class CalleeRestores(unittest.TestCase):
     def test_a_register_saved_and_restored(self):
         self.changed((), "push {r4, r5, lr}\nmovs r4, #1\nmovs r5, #2\npop {r4, r5}\npop {r1}\nbx r1")
         self.changed((), "push {r4, lr}\nmovs r4, #1\npop {r4, pc}")
+
+    def test_a_high_register_saved_through_low_ones(self):
+        # agbcc's prologue and epilogue for r8 and r9.
+        body = ("push {{r4, r5, r6, r7, lr}}\nmov r7, r9\nmov r6, r8\npush {{r6, r7}}\nmovs r6, #0\nmov r8, r0\n"
+                "mov r9, r0\npop {{r3, r4}}\nmov r8, {}\nmov r9, {}\npop {{r4, r5, r6, r7}}\npop {{r1}}\nbx r1")
+        self.changed((), body.format("r3", "r4"))
+        self.changed((8, 9), body.format("r4", "r3"))
+        self.changed((9,), body.format("r3", "r3"))
+        self.changed((8,), body.format("r5", "r4"))
+
+    def test_a_value_moved_and_stored_by_other_means(self):
+        self.changed((), "adds r1, r4, #0\nmovs r4, #1\nmovs r1, r1\nadds r4, r1, #0\nbx lr")
+        self.changed((4,), "adds r1, r4, #1\nmovs r4, #1\nadds r4, r1, #0\nbx lr")
+        self.changed((4,), "adds r1, r4, #0\nadds r1, r1, r0\nadds r4, r1, #0\nbx lr")
+        self.changed((), "sub sp, #8\nstr r4, [sp, #4]\nmovs r4, #1\nldr r4, [sp, #4]\nadd sp, #8\nbx lr")
+        self.changed((4,), "sub sp, #8\nstr r4, [sp, #4]\nmovs r4, #1\nldr r4, [sp]\nadd sp, #8\nbx lr")
+        # A word that SP has passed is no longer the function's.
+        self.changed((4,), "push {r4}\nadd sp, #4\nsub sp, #4\nmovs r4, #1\npop {r4}\nbx lr")
+        # A register the call may change does not carry the value over it.
+        self.changed((4,), "push {lr}\nadds r2, r4, #0\nmovs r4, #1\nbl g\nadds r4, r2, #0\npop {r1}\nbx r1", g="bx lr")
+        self.changed((), "push {r5, lr}\nadds r5, r4, #0\nmovs r4, #1\nbl g\nadds r4, r5, #0\npop {r5}\npop {r1}\nbx r1",
+                     g="bx lr")
+
+    def test_a_return_is_the_entry_lr_at_the_entry_sp(self):
+        self.unproved("not its return", "push {r4, lr}\npop {r4}\nbx lr")
+        self.unproved("not its return", "push {r0, lr}\npop {r1}\nbx r1")
+        self.unproved("not its return", "push {r0}\npop {pc}")
+        self.unproved("not its return", "push {lr}\nbl g\nadd sp, #4\nbx lr", g="bx lr")
+        self.unproved("releases past its entry SP", "add sp, #4\nbx lr")
+        self.unproved("pops past its entry SP", "pop {r1}\nbx r1")
+        self.unproved("different stack depths", "cmp r0, #0\nbeq 1f\npush {r4}\n1:\nbx lr")
+        self.unproved("leaves its mapped span", "movs r4, #1")
 
     def test_a_push_and_a_pop_of_other_words(self):
         self.changed((4,), "push {r4, r5, lr}\nmovs r4, #1\npop {r3, r5}\npop {r1}\nbx r1")
@@ -76,6 +109,23 @@ class CalleeRestores(unittest.TestCase):
         self.changed((4,), "push {r4, lr}\nbl g\npop {r4}\npop {r1}\nbx r1", g=writes)
         self.changed((), "push {r4, lr}\nsub sp, #4\nbl g\nadd sp, #4\npop {r4}\npop {r1}\nbx r1", g=writes)
 
+        # Two calls down: g keeps its return address in r5, and h writes the word at g's entry SP.
+        over = dict(g="mov r5, lr\nbl h\nbx r5", h=writes)
+        self.changed((4,), "push {r4, r5, lr}\nbl g\npop {r4, r5}\npop {r1}\nbx r1", **over)
+        self.changed((), "push {r4, r5, lr}\nsub sp, #4\nbl g\nadd sp, #4\npop {r4, r5}\npop {r1}\nbx r1", **over)
+        # Where h can reach g's own saved LR, nothing is proved.
+        self.unproved("not its return", "push {lr}\nbl g\npop {r1}\nbx r1", g="push {lr}\nbl h\npop {r1}\nbx r1", h=writes)
+
+    def test_a_saved_word_overwritten_on_one_path(self):
+        for body in ("beq 1f\nstr r0, [sp]\n1:", "beq 1f\nb 2f\n1:\nstr r0, [sp]\n2:"):
+            self.changed((4,), f"push {{r4, lr}}\ncmp r0, #0\n{body}\nmovs r4, #1\npop {{r4}}\npop {{r1}}\nbx r1")
+
+    def test_loops_and_literals_are_followed(self):
+        self.changed((), "1:\nsubs r0, #1\nbeq 2f\nb 1b\n2:\nbx lr")
+        self.changed((4,), "1:\nsubs r0, #1\nbeq 2f\nmovs r4, #1\nb 1b\n2:\nbx lr")
+        self.changed((), "ldr r0, 1f\nadr r1, 1f\nbx lr\n.balign 4\n1:\n.word 0x03000000")
+        self.changed((4,), "ldr r4, 1f\nbx lr\n.balign 4\n1:\n.word 0x03000000")
+
     def test_a_path_that_does_not_restore(self):
         self.changed((4,), "push {r4, lr}\ncmp r0, #0\nbeq 1f\npop {r4}\npop {r1}\nbx r1\n1:\npop {r3}\npop {r1}\n"
                            "movs r4, #0\nbx r1")
@@ -91,13 +141,33 @@ class CalleeRestores(unittest.TestCase):
         self.changed((), "push {r4, lr}\nbl g\npop {r4}\npop {r1}\nbx r1", g="movs r4, #20\nbx lr")
 
     def test_what_the_walk_cannot_follow_proves_nothing(self):
-        self.unproved("indirect branch", "bx r3")
+        self.unproved("not its return", "bx r3")
+        self.unproved("uses SP or PC", "mov pc, r3")
         self.unproved("uses SP or PC", "sub sp, #4\nmov r0, sp\nadd sp, #4\nbx lr")
         self.unproved("recursive", "push {lr}\nbl g\npop {r1}\nbx r1", g="push {lr}\nbl f\npop {r1}\nbx r1")
         # A call into the middle of g, which has no row of its own.
         self.unproved("no mapped span", "push {lr}\nbl inside\npop {r1}\nbx r1", g="nop\ninside:\nnop\nbx lr")
-        self.unproved("SWI 11", "svc #0x0b\nbx lr")
+        self.unproved("not ARMv4T", ".short 0xB2E4\nbx lr")              # uxtb r4, r4
+        self.unproved("not ARMv4T", ".short 0xF8C2, 0x0008\nbx lr")      # str.w r0, [r2, #8]
+        self.unproved("no mapped span", "push {lr}\nbl 1f\npop {pc}\n1:\nnop\nbx lr")
+        self.unproved("SWI 6", "svc #6\nbx lr")
         self.unproved("SWI 11", "push {lr}\nbl g\npop {r1}\nbx r1", g="svc #0x0b\nbx lr")
+
+    def test_an_address_outside_the_rom_is_asked_about_anew(self):
+        rom, image, asked, resolved = Rom(f="bx lr"), 0x03000100, [], [False]
+
+        def span(proof, address):
+            asked.append(address)
+            return bytes.fromhex("01267047") if address == image and resolved[0] else None      # movs r6, #1; bx lr
+
+        with patch.object(match.iwram_image, "span", span):
+            for now in (False, True, False, True):
+                resolved[0] = now
+                self.assertEqual(callee_restores.survival(rom, image).changed, frozenset({6}) if now else ALL)
+            # A ROM function's bytes never change: it is read once.
+            for _ in range(3):
+                self.assertEqual(callee_restores.survival(rom, rom.at["f"]).changed, frozenset())
+        self.assertEqual(asked.count(rom.at["f"]), 1)
 
     def test_a_question_is_no_dependency_of_the_report(self):
         # The named-data proofs count each function they are asked for and stop at a budget.
@@ -112,6 +182,9 @@ class CalleeRestores(unittest.TestCase):
         rom = Rom(**{f"f{n}": f"movs r{4 + n % 4}, #1\nbx lr" for n in range(80)})
         for n in range(80):
             self.assertEqual(callee_restores.survival(rom, rom.at[f"f{n}"]).changed, frozenset({4 + n % 4}))
+        for budget in ("MAX_CALLEES", "MAX_STEPS"):
+            with self.subTest(budget), patch.object(callee_restores, budget, 1):
+                self.unproved("too", "push {lr}\nbl g\npop {r1}\nbx r1", g="bx lr")
 
 
 if __name__ == "__main__":

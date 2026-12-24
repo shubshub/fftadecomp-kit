@@ -87,6 +87,8 @@ SUCCESSOR_SITES = {
     "fresh_block_profile.py:_graph": REFUSES,
     # the pinned boot path to the IWRAM copier refuses at any call, a far jump included
     "iwram_image_profile.py:_dominated": REFUSES,
+    # a `bl` into the span is asked about as a callee of its own, which has no mapped span
+    "callee_restores.py:follow": REFUSES,
     "compiler_orphan_constants_prerequisite.py:reachable_literals": REFUSES,
     "dead_register.py:step": REFUSES,
     "dead_register.py:through_calls": REFUSES,
