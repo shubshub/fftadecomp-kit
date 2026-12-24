@@ -7,8 +7,12 @@ import local_long_branch_profile as local
 import match
 def graph(data, address, refinement, *, one_object_word_switch=False,
           two_constant_word_switch=False, one_numeric_word_switch=False,
-          multiple_switch_profile=None):
-    """Replay exact decoded boundaries and native switch/local-BL descriptors."""
+          multiple_switch_profile=None, no_return=None):
+    """Replay exact decoded boundaries and native switch/local-BL descriptors.
+
+    no_return(instructions, edges, returns, calls), the default owner switch's alone, judges a graph in which
+    some instruction has no path to a return (owner_switch_endless_loop); it raises what it does not admit.
+    Every other caller refuses such a graph."""
     if type(one_object_word_switch) is not bool:
         raise ValueError('one-object-word graph opt-in must be Boolean')
     if type(two_constant_word_switch) is not bool:
@@ -134,7 +138,9 @@ def graph(data, address, refinement, *, one_object_word_switch=False,
             covered.add(predecessor)
             pending.append(predecessor)
     if covered != set(instructions):
-        raise ValueError('reachable control-flow region has no path to a verified return')
+        if no_return is None:
+            raise ValueError('reachable control-flow region has no path to a verified return')
+        no_return(instructions, edges, frozenset(returns), calls)
     return instructions, edges, branches, calls, table_words
 
 

@@ -3970,6 +3970,60 @@ far jumps, and the far-jump rule's own `* far jumps:` line states the edges.
 `owner_switch_buffer_profile.FAR_JUMPS.enabled = False` (or the far-jump
 rule's own policy) restores the refusal.
 
+#### A call loop without an exit beside the owner switch
+
+A case may wait forever on purpose. Case 68 of `0x0803197C` asks for a soft
+reset and then waits for the vertical blank until the reset comes:
+
+```
+08034C24  bl    0x08031714
+08034C28  ldr   r0, =0x03000ED0
+08034C2A  movs  r1, #0xa3
+08034C2C  strb  r1, [r0]
+08034C2E  movs  r1, #0x5d
+08034C30  strb  r1, [r0, #1]
+08034C32  bl    0x08003398      ; for (;;) func_08003398();
+08034C36  b     0x08034C32
+```
+
+`0x080231C0` does the same as a whole function and is matched under
+`mixed-return-inert-spin-v1`, which excludes tables and buffer proofs. The owner
+switch refused such an owner with `reachable control-flow region has no path to
+a verified return`.
+
+No proof of the walk needs that path. The walk's facts go forward from the
+entry, so the state at each instruction of the loop holds for every pass, and
+every access, call argument, literal and stack rule is checked there as anywhere
+else. What a return must show is checked at every return that is reached. The
+refusal guards against something else: data taken for code, or a region nobody
+meant to be endless. So `owner_switch_endless_loop`
+(`guarded-switch-endless-call-loop-v1`) admits one shape. All instructions of
+the owner that reach no return, taken together:
+
+* are one run without a gap that starts at a case of the owner's one table: the
+  dispatch alone enters it, and only at its first instruction. A case is a word
+  the link relocates, so a label the compiler made, never data;
+* fall through from each to the next, except the last, a narrow unconditional
+  `b` back into the run, to its first instruction or a later one: one cycle
+  without an exit (`inert_spin_profile.call_loop`, unchanged);
+* call only indexed Thumb functions outside the owner, by a direct BL, and at
+  least once in the cycle; a call-via thunk or a compiler runtime refuses;
+* write no SP, push and pop nothing, and store nothing in the cycle;
+
+and the owner has at least one verified return. Every other region keeps the
+refusal and its text, as do a walked callee, an owner without a table, one with
+several and every selector. The region is judged on the owner graph, on the walk's own graph and
+on the graph of the numeric hardware words, and all must give the same record.
+The record is bound into the buffer fingerprint, and the owner switch line
+states it:
+
+```
+; endless call loop (guarded-switch-endless-call-loop-v1): the instructions 0x08034C24-0x08034C36 reach no return; a case of the table enters them at the first only, they fall through to 0x08034C36, which branches back to 0x08034C32, with calls at 0x08034C24, 0x08034C32; checked like every other instruction; since none of them returns, what a return must show is not claimed for them
+```
+
+The rule adds no premise. It does not claim that the loop's calls return.
+`owner_switch_endless_loop.POLICY.enabled = False` restores the refusal.
+
 ### Jump tables behind their dispatch's literal pool
 
 agbcc ends a jump-table dispatch with `mov pc, rN`, an unconditional transfer,
