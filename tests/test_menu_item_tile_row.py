@@ -1,5 +1,6 @@
 """Native item row, all archive streams, actual menu callers and fail-closed replay."""
 from copy import deepcopy
+from hashlib import sha256
 import os
 from pathlib import Path
 import struct
@@ -14,6 +15,50 @@ import owner_admission_profile as owner
 
 def changed(data, offset, value):
     return data[:offset] + value + data[offset+len(value):]
+
+
+def reached(rom, start, end):
+    """The instructions reached from start.  Follows branches and jump tables; a BL to another function returns."""
+    half = lambda at: struct.unpack_from('<H', rom, at - row.menu.BASE)[0]
+    word = lambda at: struct.unpack_from('<I', rom, at - row.menu.BASE)[0]
+    seen, todo = set(), [(start, None)]
+    while todo:
+        at, table = todo.pop()                          # table: the last own address loaded from a literal
+        if at in seen:
+            continue
+        assert start <= at < end, f'{at:08X} is outside the function'
+        seen.add(at)
+        code = half(at)
+        if code >> 11 == 0x1E:                          # BL, two halfwords
+            todo.append((at + 4, table))
+        elif code >> 12 == 0xD:                         # conditional branch
+            todo += [(at + 2, table), (at + 4 + 2 * ((code & 255) - ((code & 128) << 1)), table)]
+        elif code >> 11 == 0x1C:                        # branch
+            todo.append((at + 4 + 2 * ((code & 0x7FF) - ((code & 0x400) << 1)), table))
+        elif code & 0xFF87 == 0x4687:                   # mov pc, rN: a table of own addresses follows the literal
+            entry = table
+            while entry not in seen and start <= word(entry) < end:
+                todo.append((word(entry), None))
+                entry += 4
+        elif code & 0xFF87 != 0x4700 and code >> 8 != 0xBD:
+            if code >> 11 == 9:                         # ldr from a literal
+                value = word(((at + 4) & ~3) + 4 * (code & 255))
+                table = value if start <= value < end else table
+            todo.append((at + 2, table))
+    return len(seen)
+
+
+@unittest.skipUnless(os.environ.get('FFTA_ROM'), 'requires the USA ROM')
+class PinnedCountTests(unittest.TestCase):
+    def test_every_pinned_count_is_the_instructions_reached(self):
+        """0x08015110 was pinned at half its size in bytes, which counts literals and jump-table entries."""
+        rom = Path(os.environ['FFTA_ROM']).read_bytes()
+        for start, (size, count, digest) in row.PARTS.items():
+            with self.subTest(function=f'{start:08X}'):
+                offset = start - row.menu.BASE
+                self.assertEqual(sha256(rom[offset:offset+size]).hexdigest(), digest)
+                if rom[offset:offset+2] != b'\x78\x47':  # an ARM stub starts with bx pc
+                    self.assertEqual(reached(rom, start, start + size), count)
 
 
 @unittest.skipUnless(os.getenv('FFTA_ITEM_TILE_ROW_ROOT'), 'requires the USA ROM, genuine row and agbcc')
