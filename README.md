@@ -3050,6 +3050,24 @@ restores the refusal.
 The function-literal path, the switch-data selectors, and the preloaded and
 fixed five-word layouts keep their walk and message.
 
+#### An owner switch with a variable index into a local array
+
+A function with its own jump table used to keep the refusal of a variable index
+(`unsupported stack-alias use or escape` and the two others that start the default
+stack-index retry): that retry didn't follow a table. `data_buffer_profile.prove`
+now runs it after the owner switch walk refuses that way, on the plain proof and on
+the function-literal proof. The analysis takes the dispatches, their successors and
+the far jumps from the owner switch's authenticated record, and it refuses unless
+the walked instructions are that owner's complete graph. So what is known at a load
+after the table holds for every arm: one arm that leaves an element unwritten, or
+an index too large, refuses. Reviewed premise rows, frame words and loop passes
+work as they do without a table, and the report has the same lines.
+
+The reviewed store bounds keep their own passes, which have no stack-index retry.
+As without a table, an owner whose calls receive no local is admitted on the proved
+index alone. `owner_switch_buffer_profile.OWNER_SWITCH_INDEX.enabled = False`
+restores the refusal.
+
 #### An owner switch without typed objects
 
 An owner whose words are all numbers took neither route. The owner-switch
@@ -3525,12 +3543,21 @@ as for every other trigger. A refused retry reads `<plain refusal>; division
 leaf summary: <reason>`. Each of the following keeps the plain refusal:
 
 * the same text from any other walk, for example a self-recursive owner's;
-* another refusal from these branches;
+* another refusal from these branches, except the three below;
 * an addressed spelling;
 * a selector or labelled run.
 
 `signed_remainder_leaf_profile.RUNTIME_WALK.enabled = False` restores the plain
 refusal everywhere.
+
+The same holds for the branches' three refusals of a variable index into a local
+array (`unsupported stack-alias use or escape`, `unsupported stack-address
+materialization`, `stack-alias index is not a known constant`). On the other
+default paths they start the default stack-index retry, which needs the buffer
+proof that these branches lack. They now start the division leaf retry, whose walk
+has that proof and runs the stack-index retry as usual.
+`signed_remainder_leaf_profile.INDEX_WALK.enabled = False` restores the plain
+refusal of all three.
 
 An owner with function literals takes main's function-literal path: the
 frameless function-address proof first, then the function-literal buffer

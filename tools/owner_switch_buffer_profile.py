@@ -71,6 +71,11 @@ authenticated far default arms and table, whose returns end the walk; the
 stack-index leaf keeps its own binding.  The hook is exit_scratch_aliases,
 which match.py calls at every stack-argument return.
 
+A walk refused over a variable index into a local array is run once more with the
+default stack-index retry (OWNER_SWITCH_INDEX; default_stack_index_profile), as an
+owner without a table is.  Its analysis follows the authenticated dispatches and
+far jumps, and the exit scratch binding is the same.
+
 The walk runs without incoming narrow reads.  The table pointer counts as the
 switch's word, not an untyped literal, when the dispatch's load is its only PC
 load; as in the switch profiles (#139), what the cases do with the table base or
@@ -132,6 +137,15 @@ class OwnerSwitchUntyped:
 
 
 OWNER_SWITCH_UNTYPED = OwnerSwitchUntyped()
+
+
+class OwnerSwitchIndex:
+    """The default stack-index retry of an owner switch walk (data_buffer_profile.prove).  False keeps the walk's
+    refusal of a variable index into a local array."""
+    enabled = True
+
+
+OWNER_SWITCH_INDEX = OwnerSwitchIndex()
 # The plain switch-data manifests (typed objects, or none under OWNER_SWITCH_UNTYPED); every other switch
 # policy keeps its own walk and refusal.
 PLAIN_FIELDS = frozenset(('calls', 'switch', 'data', 'data_policy'))
@@ -392,6 +406,10 @@ class OwnerSwitch:
             return [table['switch'] for table in self.record['tables']]
         return [self.record['switch']]
 
+    def transfers(self):
+        """{dispatch: successors} of every authenticated table."""
+        return {table['transfer']: tuple(table['successors']) for table in self.record.get('tables', [self.record])}
+
     def lines(self):
         import interposed_pool_switch as pool
         record = self.evidence()
@@ -543,7 +561,12 @@ def walk(proof, data, address, calls, linked, frame_thunks=False, function_liter
     owner = OwnerSwitch(proof, data, address, calls, linked, function_literals)
     proof.owner_switch = owner
     exit_scratch = False
-    if proof.index_policy is not None:
+    import default_stack_index_profile as default_index
+    indexed = type(proof.index_policy) is default_index.IndexPolicy
+    if indexed:
+        # The default stack-index retry: its analysis follows this owner's tables.
+        proof.index_policy.tables = owner
+    if proof.index_policy is not None and not indexed:
         proof.index_policy.owner_switch = owner
         from named_data_buffer_profile import RootReturnScratchMixin
         RootReturnScratchMixin.bind_return_root(proof, address, data, indexed_leaf=owner)
