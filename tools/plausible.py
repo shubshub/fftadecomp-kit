@@ -1917,9 +1917,9 @@ def allowlisted_volatile_uses(root, address, entries=None):
     if address == 0x0800DE70:
         import scanline_pair
         records.append(scanline_pair.record(root))
-    if address == 0x0800C720:
+    if address in (0x0800C720, 0x0800C804):
         import scanline_wave
-        records.append(scanline_wave.record(root))
+        records.append(scanline_wave.record(root, address))
     import bios_fill_temporary
     fill = bios_fill_temporary.record(root, address)
     if fill is not None:
@@ -2572,10 +2572,11 @@ def exemptions(text, code, data_symbols=None, relpath=None, volatile_allow=None,
             hardware_qualifiers.update(scanline_pair.qualifier_offsets(text, tree, project, closure))
         except (OSError, ValueError, ImportError, SystemExit):
             pass
-    if relpath == 'src/0800C720.c' and tree is not None and project is not None:
+    if relpath in ('src/0800C720.c', 'src/0800C804.c') and tree is not None and project is not None:
         import scanline_wave
         try:
-            hardware_qualifiers.update(scanline_wave.qualifier_offsets(text, tree, project, closure))
+            hardware_qualifiers.update(scanline_wave.qualifier_offsets(
+                text, tree, project, closure, int(Path(relpath).stem, 16)))
         except (OSError, ValueError, ImportError, SystemExit):
             pass
     if relpath == "src/08003410.c" and tree is not None and project is not None:
