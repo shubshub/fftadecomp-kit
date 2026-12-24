@@ -66,7 +66,6 @@ R12 = match.ARM_REG_R12
 PRESERVED = tuple(range(R0+4, R0+12))
 CLOBBERED = (R0, R0+1, R0+2, R0+3, R12, ARM_REG_LR)
 EXT = ('ext',)
-DEAD = ('dead',)  # a pushed register that held no defined value; popping it leaves it undefined
 CONDITIONS = {
     'beq': lambda n, z, c, v: z, 'bne': lambda n, z, c, v: not z,
     'bhs': lambda n, z, c, v: c, 'blo': lambda n, z, c, v: not c,
@@ -207,9 +206,9 @@ def execute(data, address, instructions, edges, calls, *, unsigned_quotient=Fals
             require(number in regs, 'known-query caller reads PC or an untracked register as a value')
             return regs[number]
 
-        def held(number, default=EXT):
-            # Inspection only: an undefined register is not a private address.
-            return regs.get(number, default)
+        def held(number):
+            # Inspection only.  An undefined register counts as opaque here; no instruction may use its value.
+            return regs.get(number, EXT)
 
         def scalar(*values):
             for v in values:
@@ -291,7 +290,9 @@ def execute(data, address, instructions, edges, calls, *, unsigned_quotient=Fals
             for k, r in enumerate(rr):
                 at = new+4*k
                 require(at not in cells, 'push overlaps live private storage')
-                cells[at] = held(r, DEAD); protected.add(at)
+                # A call may have left a stack address in it (the query does in R2): a pop could return it.
+                require(r in regs, 'push stores a register that holds no defined value')
+                cells[at] = regs[r]; protected.add(at)
             sp = new
         elif op == 'pop':
             require(rr and ARM_REG_SP not in rr, 'unsupported pop')
@@ -299,11 +300,7 @@ def execute(data, address, instructions, edges, calls, *, unsigned_quotient=Fals
                 at = sp+4*k
                 require(at in protected, 'pop must consume a protected saved word')
                 protected.remove(at)
-                restored = cells.pop(at)
-                if restored == DEAD:
-                    regs.pop(r, None)
-                else:
-                    regs[r] = restored
+                regs[r] = cells.pop(at)
             sp += 4*len(rr)
             if ARM_REG_PC in rr:
                 require(regs.pop(ARM_REG_PC, None) == ('lr',), 'pop to PC lacks entry return provenance')
@@ -422,7 +419,7 @@ def execute(data, address, instructions, edges, calls, *, unsigned_quotient=Fals
             require(sp == 0 and not protected and not cells and
                     all(regs.get(r) == ('entry', r-R0) for r in PRESERVED),
                     'return does not restore the complete entry frame')
-            require(not any(is_sp(held(r)) for r in (R0, R0+1, R0+2, R0+3, R12)),
+            require(not any(is_sp(held(r)) for r in (R0, R0+1, R0+2, R0+3, R12, ARM_REG_LR)),
                     'private stack address escapes through a return register')
             returns.add(site)
             continue
