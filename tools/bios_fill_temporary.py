@@ -32,7 +32,13 @@ holds:
    once per expansion.
 3. ROM.  The addressed function compiled as written (R) equals the ROM at every byte the linker does not fill
    in, and the ROM's func_0814186C is `swi 0x0B; bx lr` and its func_08141868 `swi 0x0C; bx lr` wherever a fill
-   calls them.  No other function of the unit holds a volatile reference.
+   calls them.  Another function of the unit that holds a volatile reference (agbcc dumps an inline helper's own
+   body, code or not) refuses, unless the object of every compile, as written and without a group's tokens, holds no
+   code but the addressed function (other_code): its one section with code is .text, the function starts at offset 0
+   and only alignment zeros follow it, and no symbol, defined or undefined, has the other function's name.  A token
+   then reaches code only through the addressed function, where 4 to 6 account for every inlined copy: its store is a
+   proved fill, and the fills are as many as the markers, so a helper inlined twice refuses.  The record names the
+   function (0x080E1EE0 clears in a static inline helper).
 4. Necessity.  For each group the unit compiled with the group's tokens removed (the variant) has other code,
    and its BIOS calls pair with R's by call order (bios_calls, paired_removal): the variant makes the same calls
    of func_0814186C and func_08141868 in the same order (the expand RTL's, which no pass has reordered yet), each
@@ -120,6 +126,7 @@ FIXED_SOURCE, WORD_UNITS, COUNT = 1 << 24, 1 << 26, 0x1FFFFF
 WIDTHS = {"u16": 2, "u32": 4}
 MODES = {"HI": 2, "SI": 4}
 MAX_GROUPS = 8
+SHT_SYMTAB, SHF_EXECINSTR = 2, 4
 ACCESS_WIDTHS = {"str": 4, "ldr": 4, "strh": 2, "ldrh": 2, "ldrsh": 2, "strb": 1, "ldrb": 1, "ldrsb": 1}
 MAX_WINDOW = 64
 MAX_PATHS = 8
@@ -1217,6 +1224,28 @@ def rom_fill(rom, address, compiled, fill, found=None, carrier=None):
 
 # ------------------------------------------------------------------ the proof
 
+def other_code(data, name, others):
+    """why an assembled object may hold code besides the function `name`, or a reference to one of `others`; None
+    if it shows neither"""
+    text, start, size, _ = proof.elf_function(data, name)
+    header = struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
+    sections = [struct.unpack_from("<10I", data, header[5] + i * header[10]) for i in range(header[11])]
+    if [s[5] for s in sections if s[2] & SHF_EXECINSTR and s[5]] != [len(text)]:
+        return "another section of the object holds code"
+    tail = text[start + size:]
+    if start or len(tail) >= 4 or any(tail):
+        return f"the object's .text is not {name} alone"
+    for section in sections:
+        if section[1] == SHT_SYMTAB:
+            strings = sections[section[6]][4]
+            for at in range(section[4], section[4] + section[5], 16):
+                symbol = strings + struct.unpack_from("<I", data, at)[0]
+                label = data[symbol:data.index(b"\0", symbol)].decode("ascii")
+                if label in others:
+                    return f"the object has a symbol {label}"
+    return None
+
+
 def wrappers(rom, callees):
     """ProofError unless the ROM holds each BIOS call the fills name as that call"""
     for callee in sorted(callees):
@@ -1262,9 +1291,17 @@ def prove(tree, project, relpath, raw, admitted, rom=None, dependencies=None):
         if nested:
             raise ProofError(f"the unit names the static chain register r9 ({', '.join(nested)}): a nested function "
                              "reads the containing frame where the proof cannot see it")
-        for other, function in rtl.items():
-            if other != name and any("v" in rtl_flags(mem) for _, mem, _ in function.mems()):
-                raise ProofError(f"another function of the unit, {other}, holds a volatile reference")
+        others = [other for other, function in rtl.items()
+                  if other != name and any("v" in rtl_flags(mem) for _, mem, _ in function.mems())]
+
+        def only_function(label):
+            """rule 3 for one compile: ProofError unless `others` have no code of their own in its objects"""
+            for image in ("p.o", "f.o") if others else ():
+                why = other_code((Path(work) / label / image).read_bytes(), name, others)
+                if why:
+                    raise ProofError(f"another function of the unit, {others[0]}, holds a volatile reference, and {why}")
+
+        only_function("real")
         found = sorted(fills(rtl[name], taken), key=lambda fill: fill["store"])
         wrappers(rom, {fill["callee"] for fill in found})
         carry = carrier(project, rom, address, dependencies)
@@ -1281,6 +1318,7 @@ def prove(tree, project, relpath, raw, admitted, rom=None, dependencies=None):
         for g in groups:
             indices = {offsets.index(o) for o in g["offsets"]}
             stripped = unit.compile(f"s{len(variants)}", unit.variant_without(indices), name)
+            only_function(f"s{len(variants)}")
             if digest(stripped) == digest(real):
                 raise ProofError(f"removing the qualifiers of the fill at line {g['line']} does not change the code")
             plain = stripped["dumps"]["rtl"][name]
@@ -1313,7 +1351,10 @@ def prove(tree, project, relpath, raw, admitted, rom=None, dependencies=None):
                 f"({where}): {listed}; {calls}; code SHA-256 as written `{digest(real)}`, without these qualifiers "
                 f"`{variant}`" +
                 (f"; frame references at offsets the proof cannot place, on no path to or from a fill: expand "
-                 f"insn UIDs {apart_uids}" if apart_uids else ""))
+                 f"insn UIDs {apart_uids}" if apart_uids else "") +
+                (f"; {', '.join(others)} also hold{'s' if len(others) == 1 else ''} a volatile reference in the "
+                 f"compiler's dump, but the object has no code and no symbol for {'it' if len(others) == 1 else 'them'}"
+                 f": its code is {name} alone, as written and without these qualifiers" if others else ""))
         verdicts += [(o, ("admitted", text)) for o in g["offsets"]]
     return verdicts
 

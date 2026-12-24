@@ -7659,7 +7659,14 @@ as written and with each fill's tokens removed, with the volatile proof's
 exact census (a macro's tokens reach the unit once per use). The function
 must equal the ROM, the ROM's `func_0814186C` must be `swi 0x0B; bx lr` and
 its `func_08141868` `swi 0x0C; bx lr` wherever a fill calls them, and
-removing a fill's tokens must change the code. The fills are then accounted
+removing a fill's tokens must change the code. The fill may sit in an inline
+helper (`0x080E1EE0`). agbcc dumps the helper's own body as another function
+that holds a volatile reference, and such a function refuses unless the
+object of every compile holds no code but the addressed function: `.text` is
+that function from offset 0, with only alignment zeros after it, no other
+section holds code, and no symbol has the helper's name. A helper that has
+code of its own, or that a second function with code inlines, refuses. The
+record names the helper. The fills are then accounted
 one by one: the BIOS calls of the build without the tokens pair with the
 function's by call order, and any difference in their number, callee, control
 word, destination or kind of source refuses (a fill's own temporary may there
