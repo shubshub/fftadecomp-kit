@@ -178,14 +178,44 @@ def verified_extents(repo):
     return out
 
 
+def stand_in(funcs, a, end):
+    """the nearest indexed Thumb function outside [a, end) that overlaps no other row, or None"""
+    rows = sorted((int(f["rom"], 16), int(f["end"], 16), f.get("mode")) for f in funcs)
+    clear = [start for k, (start, stop, mode) in enumerate(rows)
+             if mode == "thumb" and (stop <= a or start >= end) and
+             (k == 0 or max(e for _, e, _ in rows[max(0, k - 8):k]) <= start) and
+             (k + 1 == len(rows) or rows[k + 1][0] >= stop)]
+    return min(clear, key=lambda start: abs(start - a), default=None)
+
+
 def instruction_count(rom, funcs, entry):
-    """(instructions reached in the entry's span, None), or (None, why the counter cannot tell)."""
+    """(instructions reached in the entry's span, None), or (None, why the counter cannot tell).
+
+    The counter reads a BL into the function's own span as agbcc's far jump, and refuses one to its
+    entry.  That one is the function calling itself: it returns, and the code after it is reached.  Such
+    a call is counted in a copy of the bytes where it goes to another indexed function instead, which is
+    an ordinary call of the same size.  Only calls the counter itself reached are replaced, and only in
+    this count; the counter and the proofs that use it are unchanged.
+    """
     import owner_admission_profile as owner
 
     if entry.get("mode") != "thumb":
         return None, "the instruction counter reads Thumb code only"
     a, end = int(entry["rom"], 16), int(entry["end"], 16)
-    seen = owner.refine(rom[a - ROM_BASE:end - ROM_BASE], a, json.dumps(funcs))
+    body, mapping = bytearray(rom[a - ROM_BASE:end - ROM_BASE]), json.dumps(funcs)
+    replaced = set()
+    while True:
+        seen = owner.refine(bytes(body), a, mapping)
+        reached = {int(at, 16) for at in re.findall(r" at 0x([0-9A-F]{8})(?=;|$)", "; ".join(seen["partial_reasons"]))}
+        itself = [at for at in sorted(reached - replaced) if at % 2 == 0 and a <= at <= end - 4 and
+                  bl_targets(rom, at, at + 4) == [a]]
+        target = stand_in(funcs, a, end) if itself else None
+        if target is None or any(not -0x400000 <= target - at - 4 < 0x400000 for at in itself):
+            break
+        for at in itself:
+            offset = (target - at - 4) >> 1
+            struct.pack_into("<2H", body, at - a, 0xF000 | offset >> 11 & 0x7FF, 0xF800 | offset & 0x7FF)
+        replaced.update(itself)
     if not seen["cfg_closed"]:
         return None, "no instruction count: " + "; ".join(seen["partial_reasons"])
     return seen["instrs"], None
