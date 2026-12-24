@@ -1,10 +1,12 @@
 """The SDK's BIOS fill temporary (tools/bios_fill_temporary.py, kit issue 164)."""
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -803,7 +805,9 @@ COMPILER = Path(os.path.expandvars(proof.CC)).is_file() and shutil.which("cpp") 
 class CompiledTests(unittest.TestCase):
     """the rule through agbcc, on a ROM built around each compiled function"""
 
-    def run_fill(self, body, head=CPUSET):
+    def run_fill(self, body, head=CPUSET, indexed=False, whole=False):
+        """prove() on the body; indexed gives the project a function index, which a carried address needs.  whole runs
+        plausible.py on the unit instead, as a program: (exit status, output)"""
         source = TYPES + head + body
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -822,6 +826,18 @@ class CompiledTests(unittest.TestCase):
                     site = ADDRESS + at - start
                     target = {"func_0814186C": 0x0814186C, "func_08141868": 0x08141868}.get(name, 0x08001000)
                     rom[site - fill.BASE:site - fill.BASE + 4] = encode_bl(site, target)
+            if indexed:
+                (root / "config").mkdir()
+                (root / "config" / "functions.json").write_text(json.dumps([
+                    {"rom": f"0x{at:08X}", "end": f"0x{end:08X}", "mode": "thumb"} for at, end in (
+                        (ADDRESS, ADDRESS + size), (0x08141868, 0x0814186C), (0x0814186C, 0x08141870))]))
+            if whole:
+                (root / "baserom.bin").write_bytes(rom)
+                (root / "config" / "data_symbols.json").write_text("{}")    # what makes a directory a project
+                done = subprocess.run([sys.executable, str(Path(fill.__file__).with_name("plausible.py")), "--strict",
+                                       "--addr", "0x08000400", "src/08000400.c"], cwd=root, capture_output=True,
+                                      text=True, env=dict(os.environ, FFTA_ROM=str(root / "baserom.bin")))
+                return done.returncode, done.stdout + done.stderr
             return fill.prove(root, root, "src/08000400.c", source, set(), rom=bytes(rom))
 
     def states(self, body, head=CPUSET):
@@ -961,6 +977,123 @@ class CompiledTests(unittest.TestCase):
                     "void func_08000400(u16"))):
             with self.subTest(label=label):
                 self.assertIsNone(self.run_fill(body))
+
+    # A fill in an inline helper, as 0x080E1EE0 has it: agbcc dumps the helper's body as a function of its own, code
+    # or not.  The plain fill before it and the caller's own local make the qualifier change the code: the helper's
+    # locals then lie above frame offset 0, reached through one base register.
+    BLOCK = ("    {\n        volatile u32 tmp = 0;\n"
+             "        func_08141868((const void *)&tmp, dest, 0x01000010);\n    }\n")
+    FIRST = ("    {\n        u16 half = 0;\n        func_0814186C(&half, dest, 0x01000040);\n    }\n")
+    HELPER = "static inline void clear(u32 *dest)\n{\n" + FIRST + BLOCK + "}\n"
+    CALLER = ("extern void func_08001000(u32 *out);\nvoid func_08000400(u32 *dest)\n{\n    u32 out[4];\n\n"
+              "    func_08001000(out);\n    clear(dest);\n}\n")
+    ANOTHER = "another function of the unit, clear, holds a volatile reference"
+
+    def test_a_fill_in_a_helper_without_code_is_admitted(self):
+        plain = self.HELPER + self.CALLER
+        for case, body in (
+                ("static inline", plain),
+                ("extern inline", plain.replace("static inline", "extern inline")),
+                ("the words from a macro", "#define HELPER static inline\n" + plain.replace("static inline", "HELPER")),
+                ("the fill from a macro", "#define CLEAR(dest) " + " ".join(self.BLOCK.split()) + "\n" +
+                 plain.replace(self.BLOCK, "    CLEAR(dest);\n")),
+                ("a helper in a helper", self.HELPER + "static inline void outer(u32 *dest)\n{\n    clear(dest);\n}\n" +
+                 self.CALLER.replace("clear", "outer"))):
+            with self.subTest(case=case):
+                result = self.run_fill(body, CPUSET + FASTSET, indexed=True)
+                self.assertEqual({state for _, (state, _) in result}, {"admitted"}, result)
+                self.assertIn("control 0x01000010, 4-byte units", result[0][1][1])
+                named = "(clear, outer|outer, clear) also hold" if "outer" in body else "clear also holds"
+                self.assertRegex(result[0][1][1], f"; {named} a volatile reference in the compiler's dump, but the object "
+                                                  "has no code and no symbol for ")
+                self.assertIn(": its code is func_08000400 alone, as written and without these qualifiers", result[0][1][1])
+        # without such a function the record says nothing new
+        self.assertNotIn("in the compiler's dump", self.run_fill(MACRO)[0][1][1])
+
+    def test_a_fill_in_a_helper_with_code_is_refused(self):
+        plain = self.HELPER + self.CALLER
+        alone, symbol = "the object's .text is not func_08000400 alone", "the object has a symbol clear"
+        pointer = "clear(dest);\n    {\n        void (*call)(u32 *) = clear;\n        call(dest);\n    }"
+        for case, reason, body in (
+                ("its address is taken", alone, self.HELPER + "void (*const kept)(u32 *) = clear;\n" + self.CALLER),
+                ("it is not static", alone, plain.replace("static inline", "inline")),
+                ("another function with code inlines it", alone,
+                 self.HELPER + "void second(u32 *dest)\n{\n    clear(dest);\n}\n" + self.CALLER),
+                # an extern inline helper never gets code here: a call that is not inlined leaves only its name
+                ("extern inline, also called through a pointer", symbol,
+                 plain.replace("static inline", "extern inline").replace("clear(dest);", pointer))):
+            with self.subTest(case=case), self.assertRaisesRegex(proof.ProofError, f"{self.ANOTHER}, and {reason}"):
+                self.run_fill(body, CPUSET + FASTSET, indexed=True)
+
+    def test_the_whole_check_still_refuses_what_this_rule_leaves_open(self):
+        plain = self.HELPER + self.CALLER
+        label = ('static inline void clear(u32 *dest) __asm__("other");\nvoid (*const kept)(u32 *) = clear;\n' + plain)
+        register = plain.replace(self.BLOCK, self.BLOCK + "    *(volatile u16 *)0x04000050 = 0;\n")
+        for case, body, found in (("the helper alone", plain, set()), ("an asm label", label, {"inline-asm"}),
+                                  ("a volatile register beside the fill", register, {"volatile"})):
+            code, out = self.run_fill(body, CPUSET + FASTSET, indexed=True, whole=True)
+            with self.subTest(case=case):
+                self.assertEqual((code != 0, set(re.findall(r"ERROR: (\S+)", out))), (bool(found), found), out)
+
+    def test_the_compiles_without_the_qualifiers_are_checked_too(self):
+        real, seen = fill.other_code, []
+
+        def once_removed(data, name, others):
+            seen.append(others)
+            return real(data, name, others) or ("the helper has code" if len(seen) > 2 else None)
+        with unittest.mock.patch.object(fill, "other_code", once_removed), \
+                self.assertRaisesRegex(proof.ProofError, f"{self.ANOTHER}, and the helper has code"):
+            self.run_fill(self.HELPER + self.CALLER, CPUSET + FASTSET, indexed=True)
+        self.assertEqual(seen, [["clear"]] * 3)
+
+    def test_what_counts_as_other_code(self):
+        head = "\t.text\n"
+        name = "\t.thumb\n\t.globl f\n\t.type f,%function\n\t.thumb_func\nf:\n\tmov r0, #1\n\tbx lr\n\tbx lr\n\t.size f,.-f\n"
+        for reason, source in (
+                (None, head + name), (None, head + name + "\t.hword 0\n"),
+                (None, head + name + "\t.section .rodata\n\t.word 7\n"),
+                (None, head + name + "\t.section .rodata\n\t.word other\n"),
+                ("the object has a symbol clear", head + name + "\t.section .rodata\n\t.word clear\n"),
+                ("the object has a symbol clear", head + name + "\t.data\nclear:\n\t.word 7\n"),
+                ("the object's .text is not f alone", head + name + "\tbx lr\n"),
+                ("the object's .text is not f alone", head + name + "\t.hword 0, 0\n"),
+                ("the object's .text is not f alone", head + "\t.hword 0, 0\n" + name),
+                ("another section of the object holds code",
+                 head + name + '\t.section .more,"ax",%progbits\n\t.hword 0x4770\n')):
+            with self.subTest(source=source[-60:]), tempfile.TemporaryDirectory() as work:
+                Path(work, "a.s").write_text(source)
+                proof.run(f"{proof.AS} -mthumb-interwork a.s -o a.o", Path(work))
+                self.assertEqual(fill.other_code(Path(work, "a.o").read_bytes(), "f", ["clear"]), reason)
+
+    def test_each_inlined_copy_needs_its_own_evidence(self):
+        twice = self.HELPER + self.CALLER.replace("clear(dest);", "clear(dest);\n    clear(dest + 0x100);")
+        with self.assertRaisesRegex(proof.ProofError, "volatile store of 2 fills, not of the 1 they reach"):
+            self.run_fill(twice, CPUSET + FASTSET, indexed=True)
+        # one copy whose control word the caller decides is no fill at all
+        varying = (self.HELPER.replace("u32 *dest)", "u32 *dest, u32 control)").replace("0x01000010", "control") +
+                   self.CALLER.replace("(u32 *dest)\n", "(u32 *dest, u32 n)\n").replace(
+                       "clear(dest);", "clear(dest, 0x01000010);\n    clear(dest, n);"))
+        with self.assertRaises(proof.ProofError):
+            self.run_fill(varying, CPUSET + FASTSET, indexed=True)
+        unused = self.HELPER.replace("clear", "unused") + self.HELPER.replace("volatile ", "") + self.CALLER
+        with self.assertRaises(proof.ProofError):
+            self.run_fill(unused, CPUSET + FASTSET, indexed=True)
+
+    def test_a_helper_s_other_volatile_objects_get_no_verdict(self):
+        store = "    *(volatile u16 *)0x04000050 = 0;\n"
+        body = self.HELPER.replace(self.BLOCK, self.BLOCK + store) + self.CALLER
+        result = self.run_fill(body, CPUSET + FASTSET, indexed=True)
+        self.assertEqual([state for _, (state, _) in result], ["admitted"])
+        source = TYPES + CPUSET + FASTSET + body
+        self.assertEqual(source[result[0][0]:].split("=")[0].strip(), "volatile u32 tmp")
+        # a temporary whose address leaves the block is no fill, nor is one a macro's argument names
+        kept = self.HELPER.replace("dest, 0x01000010);\n", "dest, 0x01000010);\n        *(u32 **)dest = (u32 *)&tmp;\n")
+        self.assertNotEqual(kept, self.HELPER)
+        self.assertIsNone(self.run_fill(kept + self.CALLER, CPUSET + FASTSET, indexed=True))
+        named = ("#define CLEAR(value, dest) " + " ".join(self.BLOCK.split()).replace("tmp = 0", "tmp = (value)") + "\n" +
+                 self.HELPER.replace(self.BLOCK, "    CLEAR(tmp, dest);\n") + self.CALLER)
+        with self.assertRaises(proof.ProofError):
+            self.run_fill(named, CPUSET + FASTSET, indexed=True)
 
     def test_a_unit_holding_a_nested_function_is_refused(self):
         # a nested function reads the containing frame through the static chain, where the frame analysis
