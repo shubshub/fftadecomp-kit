@@ -386,66 +386,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "9563038aa30aab5124450f68f75245bf0d13f87d7bdef901844a4dc8c0ab180a",
-        "acknowledged_cursor": 8021147980,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "9563038aa30aab5124450f68f75245bf0d13f87d7bdef901844a4dc8c0ab180a",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080DB00C\",\"who\":\"ship-1\",\"note\":\"PR follows (U1-U8)\"}",
-          "created_at": "2026-12-24T04:56:00Z",
-          "id": 8021147980,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-24T04:56:00Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "c6c0ee98addce73586a7b8fdeadc9eab9d02423fb3081b9f6e5630810fb09d30",
-        "result": {
-          "address": "0x080DB00C",
-          "claim_id": 8021147980,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8021147980,
-          "status": "accepted",
-          "who": "ship-1"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "af0ae68904b974fae59fcc5f773f3bce541803f76a07583271eb38ec78f709e9",
-        "acknowledged_cursor": 8021713420,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "af0ae68904b974fae59fcc5f773f3bce541803f76a07583271eb38ec78f709e9",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080DB00C\",\"who\":\"ship-1\",\"claim_id\":8021147980,\"reason\":\"matched; merged in shubshub/fftadecomp#453\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-24T05:18:05Z",
-          "id": 8021713420,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-24T05:18:05Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "94fda6e2e0eb99b7b331e872719f7254c5439be277934261ee352ef3dd965968",
-        "result": {
-          "address": "0x080DB00C",
-          "claim_id": 8021147980,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8021713420,
-          "status": "accepted",
-          "who": "ship-1"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "7aea63f2f1b427a11b6874112e49e08e1841a62f05874de639d8194641e6fe8b",
         "acknowledged_cursor": 8029907091,
         "body_provenance": "acceptance-time",
