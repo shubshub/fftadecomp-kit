@@ -160,6 +160,28 @@ class BiosCpuSetFillTests(unittest.TestCase):
                              (ARM_REG_R2, (0, 0)))
             self.assertEqual(bios.transfer(item, {}, b'', 0x1000), (ARM_REG_R2, (0, 0)))
 
+    def test_the_update_limit_fits_the_roms_largest_functions(self):
+        # Straight code takes one update for each instruction after the first.  Both proofs share the limit.
+        import struct
+        from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
+        decoder = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
+        decoder.detail = True
+        base = 0x08000400
+        for proof, extra in ((bios.prove_bits, ()), (bios.prove_spill_bits, (frozenset(),))):
+            for count, fits in ((8630, True), (16385, True), (16386, False)):
+                code = struct.pack("<H", 0x2001) * (count - 1) + struct.pack("<H", 0x4770)      # movs r0, #1 ...; bx lr
+                instructions = {item.address: item for item in decoder.disasm(code, base)}
+                self.assertEqual(len(instructions), count)
+                end = base + 2 * (count - 1)
+                edges = {site: () if site == end else (site + 2,) for site in instructions}
+                with self.subTest(proof=proof.__name__, instructions=count):
+                    if fits:
+                        states = proof(instructions, edges, base, code, *extra)
+                        self.assertEqual(states[end][match.ARM_REG_R0], (1, 0xFFFFFFFE))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "BIOS fill bit proof-state budget exhausted"):
+                            proof(instructions, edges, base, code, *extra)
+
     def test_local_destination_other_aliases_and_source_extent_are_rejected(self):
         for f in (self.fixture(destination=0x4669),
                   self.fixture(source=0x2000,destination=0x4669),
