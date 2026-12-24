@@ -93,6 +93,13 @@ class InventoryItemListTests(unittest.TestCase):
                 changed = bytearray(self.rom)
                 changed[site-0x08000000] ^= 1
                 items.providers(bytes(changed),self.mapping,self.index)
+        # Half the span, literal halfwords included, is not a provider's instruction count.
+        for row, half in ((b'080CA900 080CA9E6   230 106 ',b'080CA900 080CA9E6   230 115 '),
+                          (b'080CA9E8 080CAA74   140  62 ',b'080CA9E8 080CAA74   140  70 ')):
+            with self.subTest(row=row[:8]):
+                self.assertEqual(self.index.count(row),1)
+                with self.assertRaisesRegex(ValueError,'changed inventory provider instruction accounting'):
+                    items.providers(self.rom,self.mapping,self.index.replace(row,half))
         # Exercise the actual census, independently of the outer ROM fingerprint.
         changed = bytearray(self.rom)
         changed[items.DEFINITIONS-0x08000000+32+8] = 0
