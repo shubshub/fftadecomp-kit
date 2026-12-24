@@ -3761,34 +3761,39 @@ def stack_alias_assignment(instruction, aliases, depth, constants):
 def thumb_incoming_narrow_read(instruction, data, address, depth):
     """(register, entry-SP offset, width) of an exact incoming narrow read pair, else None.
 
-    The pair is a 16-bit `add Rd, sp, #imm` addressing entry SP or above, immediately
-    followed by `ldrb` or `ldrh Rd, [Rd, #imm]` on the same low register. Neither load
-    has an SP-relative encoding, so the compiler forms the address first. The load
-    overwrites Rd, so no stack address outlives the pair, and the bytes it reads lie in
-    one aligned incoming word that a direct `ldr Rt, [sp, #imm]` at this depth reaches.
+    The pair is a 16-bit `add Rd, sp, #imm` addressing entry SP or above, or `mov Rd, sp`,
+    immediately followed by `ldrb` or `ldrh Rd, [Rd, #imm]` on the same low register that
+    reads at or above entry SP. Neither load has an SP-relative encoding, so the compiler
+    forms the address first; agbcc copies SP when the load's own offset reaches the word.
+    The load overwrites Rd, so no stack address outlives the pair, and the bytes it reads lie
+    in one aligned incoming word that a direct `ldr Rt, [sp, #imm]` at this depth reaches.
+    A `mov Rd, sp` whose load reads below entry SP is no such pair: it stays a stack alias.
     """
     raw = bytes(instruction.bytes)
     operands = instruction.operands
-    if instruction.size != 2 or len(raw) != 2 or instruction.mnemonic != "add" or \
-            instruction.cc not in (ARM_CC_AL, ARM_CC_INVALID) or len(operands) != 3:
+    if instruction.size != 2 or len(raw) != 2 or instruction.cc not in (ARM_CC_AL, ARM_CC_INVALID) or \
+            len(operands) not in (2, 3) or any(operand.type != ARM_OP_REG for operand in operands[:2]) or \
+            operands[1].reg != ARM_REG_SP:
         return None
     encoded = int.from_bytes(raw, "little")
-    register = (encoded >> 8) & 7
-    if encoded & 0xF800 != 0xA800 or operands[0].type != ARM_OP_REG or \
-            operands[0].reg != ARM_REG_R0 + register or operands[1].type != ARM_OP_REG or \
-            operands[1].reg != ARM_REG_SP or operands[2].type != ARM_OP_IMM or \
-            operands[2].imm != 4 * (encoded & 0xFF):
+    if instruction.mnemonic == "add" and encoded & 0xF800 == 0xA800 and len(operands) == 3 and \
+            operands[2].type == ARM_OP_IMM and operands[2].imm == 4 * (encoded & 0xFF):
+        register, offset = (encoded >> 8) & 7, 4 * (encoded & 0xFF) - 4 * depth
+        if offset < 0:
+            return None
+    elif instruction.mnemonic == "mov" and encoded & 0xFFF8 == 0x4668 and len(operands) == 2:
+        register, offset = encoded & 7, -4 * depth
+    else:
         return None
-    offset = 4 * (encoded & 0xFF) - 4 * depth
     following = instruction.address + 2 - address
-    if offset < 0 or not 0 <= following <= len(data) - 2:
+    if operands[0].reg != ARM_REG_R0 + register or not 0 <= following <= len(data) - 2:
         return None
     load = struct.unpack_from("<H", data, following)[0]
     width = {0x7800: 1, 0x8800: 2}.get(load & 0xF800)
     if width is None or load & 7 != register or (load >> 3) & 7 != register:
         return None
     offset += width * ((load >> 6) & 0x1F)
-    if 4 * depth + offset - offset % 4 > 1020:
+    if offset < 0 or 4 * depth + offset - offset % 4 > 1020:
         return None
     return ARM_REG_R0 + register, offset, width
 

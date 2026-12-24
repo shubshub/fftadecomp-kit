@@ -77,6 +77,55 @@ class IncomingNarrowReadTests(unittest.TestCase):
             with self.subTest(middle=middle), self.assertRaisesRegex(ValueError, "leaves the tracked frame"):
                 self.verify(middle, incoming_narrow_reads=True)
 
+    # The frame is 12 bytes deep: [Rd, #12] of a copied SP is the first incoming byte.
+    def test_a_copy_of_sp_reads_an_incoming_argument_too(self):
+        r = match.ARM_REG_R0
+        for middle, expected in (("mov r0, sp\nldrb r0, [r0, #12]", (r, 0, 1)),
+                                 ("mov r1, sp\nldrb r1, [r1, #31]", (r + 1, 19, 1)),
+                                 ("mov r3, sp\nldrh r3, [r3, #12]", (r + 3, 0, 2)),
+                                 ("mov r2, sp\nldrh r2, [r2, #62]", (r + 2, 50, 2)),
+                                 ("mov r4, sp\nldrh r4, [r4, #18]\nmovs r0, r4", (r + 4, 6, 2)),
+                                 ("bl callee\nmov r3, sp\nldrh r3, [r3, #24]\nadds r0, r3, #0", (r + 3, 12, 2))):
+            with self.subTest(middle=middle):
+                self.assertEqual(self.reads(middle), [expected])
+                with self.assertRaisesRegex(ValueError, "outside the tracked frame"):
+                    self.verify(middle)                             # without the policy, as before
+
+    def test_a_copy_of_sp_that_reads_the_own_frame_stays_an_alias(self):
+        for middle in ("movs r1, #0\nstr r1, [sp]\nmov r0, sp\nldrh r0, [r0]", "movs r1, #0\nstr r1, [sp]\nmov r0, sp\nldrb r0, [r0, #3]"):
+            with self.subTest(middle=middle):
+                self.assertEqual(self.reads(middle), [])
+                self.verify(middle)
+        # [r0, #10] is the upper half of the saved return address, two bytes below the first argument.
+        self.assertEqual(self.reads("mov r0, sp\nldrh r0, [r0, #10]"), [])
+
+    def test_every_other_use_of_a_copied_sp_above_the_frame_refuses(self):
+        for middle in ("mov r0, sp\nldrh r1, [r0, #12]",               # the address outlives the load
+                       "mov r0, sp\nldrh r1, [r0, #12]\nldrh r0, [r0, #12]",
+                       "mov r0, sp\nstrh r1, [r0, #12]",
+                       "mov r0, sp\nstrb r0, [r0, #12]",
+                       "mov r0, sp\nldr r0, [r0, #12]",
+                       "movs r1, #12\nmov r0, sp\nldrsh r0, [r0, r1]",
+                       "mov r0, sp\nmovs r1, #0\nldrh r0, [r0, #12]",      # not adjacent
+                       "mov r0, sp\nb next\nnext:\nldrh r0, [r0, #12]",
+                       "mov r0, sp\nadds r0, #2\nldrh r0, [r0, #12]",
+                       "mov r8, sp\nmov r0, r8\nldrh r0, [r0, #12]"):
+            with self.subTest(middle=middle), self.assertRaisesRegex(ValueError, "outside the tracked frame"):
+                self.verify(middle, incoming_narrow_reads=True)
+
+    def test_the_load_reached_from_elsewhere_with_an_address_refuses(self):
+        # One path enters the load with r0 = sp + 4: only the copy just before it makes the pair.
+        for middle in ("cmp r1, #0\nbeq pair\nadd r0, sp, #0\nb load\npair:\nmov r0, sp\nload:\nldrh r0, [r0, #12]",
+                       "add r0, sp, #0\ncmp r1, #0\nbeq load\nmov r0, sp\nload:\nldrh r0, [r0, #12]"):
+            with self.subTest(middle=middle), self.assertRaises(ValueError):
+                self.verify(middle, incoming_narrow_reads=True)
+
+    def test_a_walked_callee_does_not_take_the_read(self):
+        # Pointer forwarding rests on it: half of a forwarded frame address must not become a number.
+        with self.assertRaisesRegex(ValueError, "outside the tracked frame"):
+            data = self.body(self.frame("mov r0, sp\nldrh r0, [r0, #12]"))
+            match.verify_leaf_instructions(data, BASE, True, buffer_proof=match.BufferCallProof(b"", None))
+
     def test_read_must_stay_within_direct_word_reach(self):
         # 129 words below entry SP: a direct LDR reaches at most entry SP+504.
         self.assertEqual(self.reads("add r0, sp, #1020\nldrb r0, [r0, #3]", allocation=508),
@@ -151,6 +200,8 @@ class IncomingNarrowReadTests(unittest.TestCase):
                 {"rom": "0x08000100", "end": "0x08000102", "mode": "thumb"}]).encode()
         data = self.body(self.frame("bl callee\nadd r3, sp, #20\nldrb r3, [r3]\nadds r0, r3, #0"))
         self.assertTrue(evidence.report_matches(self.report(data, mapping(data)), self.root, BASE))
+        copied = self.body(self.frame("bl callee\nmov r3, sp\nldrh r3, [r3, #20]\nadds r0, r3, #0"))
+        self.assertTrue(evidence.report_matches(self.report(copied, mapping(copied)), self.root, BASE))
         # The same report with the load into another register forms a lasting address.
         other = self.body(self.frame("bl callee\nadd r3, sp, #20\nldrb r2, [r3]\nadds r0, r2, #0"))
         self.assertFalse(evidence.report_matches(self.report(other, mapping(other)), self.root, BASE))
