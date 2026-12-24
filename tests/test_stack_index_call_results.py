@@ -94,6 +94,31 @@ class AttemptTests(Case):
         self.assertEqual([row[1:] for row in found['accesses']], [['store', 1, -24, -17, 0]])
         self.assertEqual(len(self.result_lines(proof)), 1)
 
+    def test_a_refusal_no_row_can_settle_is_retried(self):
+        """r2 = r5 == 0 ? 3 : random() >> 12: the paths join two expressions, so no row can name the index."""
+        code = owner(*parts.ZERO, copy(5, 4), copy(0, 4), RANDOM, shifted(12), cmpi(5, 0), b('ne', 'on'), movs(2, 3), label('on'),
+                     *READ_R2)
+        with self.off():
+            plain = self.refusal(code)
+        self.assertIn('no premise can be stated', str(plain))
+        found, _ = walk(code)
+        self.assertEqual(found['preconditions'], [])
+        self.assertTrue(str(plain).endswith(': ' + found['call_results']['after']))
+
+    def test_only_a_call_the_rows_name_starts_the_second_run(self):
+        """A row that names one call, whose result has no range, beside another call whose result has one."""
+        row = {'expression': '(u32)ret(0x08000010)'}
+        runs, retry = [], call_results.Retry(None)
+
+        def derived(results):
+            runs.append(results)
+            return {'preconditions': [row]}
+        with patch.object(call_results.Results, 'leaf', lambda results, target: sip.const(1) if target == RANDOM else None):
+            retry.run(derived, {0x08000010: RAW, 0x08000020: RANDOM})
+            self.assertEqual(runs, [None])
+            retry.run(derived, {0x08000010: RANDOM, 0x08000020: RAW})
+        self.assertEqual(len(runs), 3)
+
     def test_a_range_that_is_not_enough_leaves_everything_as_it_was(self):
         # 0..15 and an 8-byte array; a result no range is known for; buf[4..7] never written
         half = (movs(1, 0), str_sp(1, 0))
@@ -183,6 +208,9 @@ class LeafTests(unittest.TestCase):
             'SP copied': [mov_sp(1), movs(0, 1), BX_LR], 'LR written': [0x468E, movs(0, 1), BX_LR],
             'LR read': [0x4671, movs(0, 1), BX_LR], 'another return': [movs(0, 1), 0x4708],
             'mov pc, lr': [movs(0, 1), 0x46F7], 'runs off its end': [movs(0, 1)],
+            # One return by bx lr and one by bx r1, or by a call: the second is not to be left out of the range.
+            'another return on one path': [cmpi(1, 0), 0xD001, movs(0, 3), BX_LR, movs(0, 40), 0x4708],
+            'a call that leaves the body': [0xF001, 0xF800, movs(0, 1), BX_LR],
         }
         for name, code in refused.items():
             with self.subTest(name):
@@ -275,7 +303,9 @@ class RemainderTests(unittest.TestCase):
                 (UMODSI3, span(0, 9), span(0, 5)), (MODSI3, span(0, 9), span(0, 5)),                     # maybe 0
                 (MODSI3, sip.TOP, sip.const(10)), (MODSI3, span(0, 0x80000000), sip.const(10)),          # maybe negative
                 (MODSI3, span(0, 9), span(4, 0x80000000)),
-                (UMODSI3, pointer, sip.const(5)), (UMODSI3, span(0, 9), pointer)):
+                (UMODSI3, pointer, sip.const(5)), (UMODSI3, span(0, 9), pointer),
+                # The tag alone says address: a range of them whose numbers would do.
+                (UMODSI3, sip.norm('A', 0, 8, 2, True), sip.const(5)), (UMODSI3, span(0, 9), sip.norm('A', 4, 8, 2, True))):
             with self.subTest(target=hex(target), dividend=dividend, divisor=divisor):
                 value, results = self.call(target, dividend, divisor)
                 self.assertIsNone(value)
