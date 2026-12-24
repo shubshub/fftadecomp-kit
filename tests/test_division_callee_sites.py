@@ -83,6 +83,14 @@ class CalleeDivisionTests(unittest.TestCase):
     def fixture(cls, name, source, callees, runtime=None, **options):
         return base.build(cls.base / name, source, list(callees), runtime=runtime or cls.runtime, **options)
 
+    def written(self, root):
+        """The report that match.main writes in this process, under the patches of the moment."""
+        with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")), patch.object(match, "ROOT", match.ROOT), \
+                patch.object(base.sys, "argv", ["match.py", "--root", str(root), "0x08000200"]), \
+                base.redirect_stdout(base.io.StringIO()):
+            self.assertFalse(match.main())
+        return (root / "docs/match/08000200.md").read_text()
+
     def replays(self, report, root):
         with patch.dict(os.environ, FFTA_ROM=str(root / "baserom.bin")):
             return evidence.report_matches(report, root, A)
@@ -234,6 +242,12 @@ u32 func_08000200(u32 x, u32 n)
                     self.assertNotEqual(code, 0, output)
                     self.assertIsNone(report)
                     self.assertIn(message, output)
+                    # A kit without the check writes a report.  Its replay checks the rows again, and nothing else
+                    # refuses it.
+                    with patch.object(leaf.summaries_class(), "check_rows", lambda summary, proof: None):
+                        report = self.written(root)
+                        self.assertTrue(self.replays(report, root))
+                    self.assertFalse(self.replays(report, root))
 
     def test_no_reviewed_store_bound_beside_a_site_without_a_record(self):
         # The loop of test_store_bound_premises stores at most twice by a reviewed bound; here it divides first.
