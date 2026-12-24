@@ -45,6 +45,7 @@ import modsi3_profile as modsi3
 import divsi3_profile as divsi3
 import division_switch_profile as division_switches
 import signed_remainder_leaf_profile as remainder_leaf
+import division_premise_profile as division_premise
 import signed_divmod_profile as signed_divmod
 import interposed_pool_switch as pool_table_rule
 import unsigned_divmod_profile as unsigned_divmod
@@ -8881,21 +8882,23 @@ def main():
                 return selector_issue(routed.issue(e), unit)
             except SystemExit as stop:
                 if leaf.applies(args, gate, original, e) and leaf.routed_refusal(stop, e):
-                    return leaf.retry(main, stop.code)
+                    return leaf.retry(main, stop.code, addr, ROOT)
                 # The open mode, too, runs only after that route refused.
                 if not opens or not leaf.routed_refusal(stop, e):
                     raise
-                return leaf.retry_open(main, stop.code)
+                return leaf.retry_open(main, stop.code, addr, ROOT)
         if leaf.applies(args, gate, original, e):
-            return leaf.retry(main, f"compile failed:\n{e}")
+            return leaf.retry(main, f"compile failed:\n{e}", addr, ROOT)
         if opens:
-            return leaf.retry_open(main, f"compile failed:\n{e}")
+            return leaf.retry_open(main, f"compile failed:\n{e}", addr, ROOT)
         sys.exit(f"compile failed:\n{e}")
 
     if len(got) < span:
         sys.exit(f"compiled symbol is shorter than the indexed span: {len(got)} < {span}")
     # The row is only a lower bound: the whole compiled symbol is compared.
     row_end, span = addr + span, len(got)
+    # A run that only assumed the claims of a missing reviewed entry ends here: no verdict, no report.
+    division_premise.finish(got == rom[addr - ROM_BASE: addr - ROM_BASE + span])
     framed_profile = thumb and uses_stack_frame(verified_instructions)
     # A data-buffer report binds the data symbol map even for an owner switch with no typed object
     # (owner_switch_buffer_profile.OWNER_SWITCH_UNTYPED): the map decides which words could be typed.

@@ -171,9 +171,9 @@ class QuotientSwitchRetryTests(unittest.TestCase):
         refusals = []
         retry = leaf.Policy.retry
 
-        def counted(policy, main, refusal):
+        def counted(policy, main, refusal, *owner):
             refusals.append(refusal)
-            return retry(policy, main, refusal)
+            return retry(policy, main, refusal, *owner)
         with patch.object(leaf.Policy, "retry", counted):
             code, output = base.cli(self.framed)
         self.assertEqual(code, 0, output)
@@ -202,9 +202,9 @@ class QuotientSwitchRetryTests(unittest.TestCase):
         refusals = []
         retry = leaf.Policy.retry
 
-        def counted(policy, main, refusal):
+        def counted(policy, main, refusal, *owner):
             refusals.append(refusal)
-            return retry(policy, main, refusal)
+            return retry(policy, main, refusal, *owner)
         with patch.object(leaf.Policy, "retry", counted):
             base.cli(self.no_table)
         self.assertEqual(refusals, [f"compile failed:\n{BRANCH}"])

@@ -137,11 +137,16 @@ class FunctionLiteralHostTests(unittest.TestCase):
     def test_a_site_without_a_numeric_record_refuses(self):
         # The frameless proof refuses first (it binds no runtime); the function-buffer proof then refuses the
         # variable divisor.
-        code, output = base.cli(self.fixture("variable", VARIABLE))
-        self.assertEqual(code, "compile failed:\ndivision evidence excludes literal, switch and thunk combinations"
-                               f"{leaf.DIVISION_RETRY}division runtime requires its canonical versioned proof; "
-                               "function-buffer proof: unsigned division leaf requires a CFG-proven nonzero "
-                               "constant in r1 at 08000220")
+        root = self.fixture("variable", VARIABLE)
+        refusal = "compile failed:\ndivision evidence excludes literal, switch and thunk combinations" \
+                  f"{leaf.DIVISION_RETRY}division runtime requires its canonical versioned proof; " \
+                  "function-buffer proof: unsigned division leaf requires a CFG-proven nonzero constant in r1 at 08000220"
+        with patch.object(leaf.premise.POLICY, "enabled", False):
+            code, output = base.cli(root)
+        self.assertEqual(code, refusal, output)
+        # With reviewed reasons on, the same refusal asks for one (test_division_premises).
+        code, output = base.cli(root)
+        self.assertTrue(code.startswith(f"{refusal}{leaf.premise.RETRY}0x08000200 is admitted, "), code)
 
     def test_a_table_beside_literals_stays_refused(self):
         # The retry's link relinks the literals beside the table (owner_switch_literal_profile), and the

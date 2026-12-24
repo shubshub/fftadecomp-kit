@@ -116,12 +116,18 @@ callee may hand the division's result on), and no reviewed store bound may stand
 below the divisor (__umodsi3(0xC0000000, 1) is 0x40000000).  An owner that has no
 division of its own gets the summaries and nothing else of the retry: call thunks beside its own
 table stay refused.  ``CALLEE_SITES.enabled = False`` restores every refusal.
+
+An owner site without any record gets a last run with a reviewed reason for its divisor
+(``division_premise_profile``): the open mode with the owner's entry.  A divisor that the code keeps from
+0 on every path, and from -1 for a signed runtime, is a record of that module and needs no reason.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 import json
 import re
 import struct
+
+import division_premise_profile as premise
 
 EXCLUSION = "signed remainder excludes mixed aliases, addressed calls with data, and other profiles"
 ADDRESS = 0x08142950
@@ -168,19 +174,27 @@ CONTRACT = ("compiler __modsi3 at the SHA-pinned entry 0x08142950 with the share
             "divisor, or signed16 dividend and nonzero divisor); no remainder value, range or termination theorem")
 
 UNCONSTRAINED = "operands-not-constrained"
+CALLEE_TEXT = "in an inspected callee: operands not constrained"
 OPEN_SUMMARY_SCHEMA = "thumb-compiler-division-leaf-summary-v2"
 OPEN_RETRY = "; division in a walked callee: "
 OPEN_CONTRACT = DIVISION_CONTRACT.replace(
     "every site has a numeric operand record (", "every site of the owner has a numeric operand record; a site in "
     "an inspected callee has one or is marked operands-not-constrained, which claims nothing about its operands or "
     "about that callee's source (record kinds: ")
+PREMISE_CONTRACT = DIVISION_CONTRACT.replace(
+    "every site has a numeric operand record (", "every site of the owner has a numeric operand record, a divisor "
+    "the code keeps from 0 on every path (and from -1 for a signed runtime), or is marked reviewed-divisor: the "
+    "claims it lists rest on the owner's reviewed entry and are not proved here; a site in an inspected callee has "
+    "a numeric record or is marked operands-not-constrained, which claims nothing about its operands or about that "
+    "callee's source (record kinds: ")
 
 _ACTIVE = ContextVar("signed_remainder_leaf_active", default=False)
 _OPEN = ContextVar("signed_remainder_leaf_open", default=False)
 _CLASS = []
 # What the current run noted for the open mode; cleared when a run starts.  Notes start a run, they prove nothing:
 # ("refused", callee, site): the plain walk refused a callee's direct BL to a runtime entry;
-# ("missing", callee, None): a callee site had no operand record inside the retry.
+# ("missing", callee, None): a callee site had no operand record inside the retry;
+# ("owner", function, None): a site of the walk's own function had none (division_premise_profile).
 NOTES = set()
 
 
@@ -345,19 +359,25 @@ class Policy:
         undefined = {item.get("name") for item in original["symbols"] if not item.get("section")}
         return not undefined & ADDRESSED_NAMES
 
-    def retry_open(self, main, refusal):
-        """Run main once more in the open mode; a refusal keeps the earlier ones first."""
-        tokens = _ACTIVE.set(True), _OPEN.set(True)
-        try:
-            return main()
-        except SystemExit as stop:
-            if stop.code in (None, 0):
-                raise
-            raise SystemExit(f"{refusal}{OPEN_RETRY}" +
-                             str(stop.code).removeprefix("compile failed:\n")) from None
-        finally:
-            for variable, token in zip((_ACTIVE, _OPEN), tokens):
-                variable.reset(token)
+    def retry_open(self, main, refusal, owner=None, root=None):
+        """Run main once more in the open mode; a refusal keeps the earlier ones first.  When that run
+        refused a site of ``owner`` itself for its record, the entry run follows."""
+        with activated(True):
+            try:
+                return main()
+            except SystemExit as stop:
+                if stop.code in (None, 0):
+                    raise
+                refused = f"{refusal}{OPEN_RETRY}" + str(stop.code).removeprefix("compile failed:\n")
+        return self.retry_entry(main, refused, owner, root)
+
+    def retry_entry(self, main, refusal, owner, root):
+        """Run main once more in the open mode with ``owner``'s reviewed divisors, if the last run refused one
+        of its own sites for want of a record."""
+        if owner is None or not premise.POLICY.enabled or ("owner", owner, None) not in NOTES:
+            raise SystemExit(refusal)
+        with activated(True):
+            return premise.retry(main, refusal, owner, root)
 
     def applies(self, args, gate, original, error):
         import library_units
@@ -393,9 +413,10 @@ class Policy:
         return isinstance(stop.code, str) and \
             stop.code.startswith(f"compile failed:\n{error}{ROUTED}")
 
-    def retry(self, main, refusal):
+    def retry(self, main, refusal, owner=None, root=None):
         """Run main once more with the policy active; a refusal keeps the plain one first.  When that
-        run refused a callee site for its operand record, the open mode follows."""
+        run refused a callee site for its operand record, the open mode follows; when it refused one of
+        ``owner``'s own, the entry run (``retry_entry``)."""
         # The remainder exclusion keeps its own suffix; the three division exclusions name theirs.
         suffix = RETRY if str(refusal).startswith(f"compile failed:\n{EXCLUSION}") else DIVISION_RETRY
         token = _ACTIVE.set(True)
@@ -406,11 +427,11 @@ class Policy:
                 raise
             reason = str(stop.code).removeprefix("compile failed:\n")
             refused = f"{refusal}{suffix}{reason}"
-            if not noted("missing"):
-                raise SystemExit(refused) from None
         finally:
             _ACTIVE.reset(token)
-        return self.retry_open(main, refused)
+        if noted("missing"):
+            return self.retry_open(main, refused, owner, root)
+        return self.retry_entry(main, refused, owner, root)
 
 
 POLICY = Policy()
@@ -421,26 +442,30 @@ def active():
 
 
 @contextmanager
-def activated(open_sites=False):
+def activated(open_sites=False, run=None):
     """The retry for a report's replay, in the mode that issued it (``open_report``).  The two modes can walk
     differently: a callee site without a record refuses in the strict run, and the dead-register rule may
-    then admit the call uninspected, where the open run inspects the callee and marks the site."""
-    token, opened = _ACTIVE.set(True), _OPEN.set(open_sites is True)
+    then admit the call uninspected, where the open run inspects the callee and marks the site.  ``run`` is
+    the entry run of a report that states one (``division_premise_profile.replay``)."""
+    token, opened, entered = _ACTIVE.set(True), _OPEN.set(open_sites is True), premise.activate(run)
     try:
         yield
     finally:
+        premise.deactivate(entered)
         _OPEN.reset(opened)
         _ACTIVE.reset(token)
 
 
 def open_report(report):
-    """Whether the report has a site without a record, which only the open mode issues.  An open run whose
-    sites all have one walked as the strict run does."""
-    return any(line.startswith(f"{DIVISION_LINE}`{OPEN_SUMMARY_SCHEMA}` ") for line in report.splitlines())
+    """Whether the report has a callee site without a record, which only the open mode issues, or a reviewed
+    entry, whose run is in that mode.  An open run whose sites all have records walked as the strict run does."""
+    return premise.stated(report) or any(
+        line.startswith(f"{DIVISION_LINE}`{OPEN_SUMMARY_SCHEMA}` ") or
+        line.startswith(f"{DIVISION_LINE}call ") and CALLEE_TEXT in line for line in report.splitlines())
 
 
 def selected(report):
-    return any(line.lstrip().startswith((FIELD, DIVISION_FIELD)) for line in report.splitlines())
+    return any(line.lstrip().startswith((FIELD, DIVISION_FIELD, premise.FIELD)) for line in report.splitlines())
 
 
 def replayable(report):
@@ -479,38 +504,81 @@ def summaries_class():
                 super().__init__(rom, mapping, index)
                 self.records = {}
                 self.bound = entries()
+                if premise.current() is not None:
+                    premise.current().bind(rom, mapping)
 
             def covers(self, address):
                 return type(address) is int and address in self.bound
 
             def record(self, instructions, edges, address, branches, calls, data, *, callee=False):
                 """The numeric operand record of every summarised site this walk reached; in the open mode a
-                site of a walked callee (``callee``) without one is marked instead."""
+                site of a walked callee (``callee``) without one is marked instead, and in the entry run a site
+                of the owner takes its reviewed claims."""
                 from modsi3_profile import MissingOperandRecord
                 reached = {site: target for site, target in calls.items()
                            if target in self.bound and site in instructions}
+                walk = instructions, edges, address, branches, calls
                 try:
-                    rows = self.numeric(instructions, edges, address, branches, calls, reached, data)
-                except MissingOperandRecord:
-                    if not callee:
-                        raise
-                    if not open_mode():
+                    rows = self.numeric(*walk, reached, data)
+                except MissingOperandRecord as error:
+                    if callee and not open_mode():
                         if CALLEE_SITES.enabled:
                             NOTES.add(("missing", address, None))
                         raise
-                    # A structural refusal of the operand passes is no missing record.
-                    constant_states(instructions, edges, address, branches, calls, data)
-                    sign_guarded_sites(instructions, edges, address, set(reached))
-                    rows = []
-                    for site, target in sorted(reached.items()):
-                        try:
-                            rows += self.numeric(instructions, edges, address, branches, calls, {site: target}, data)
-                        except MissingOperandRecord:
-                            rows.append([site - address, UNCONSTRAINED])
+                    if not callee and not premise.POLICY.enabled:
+                        raise
+                    rows = self.marked(walk, reached, data) if callee else self.owned(walk, reached, data, error)
                 for offset, kind, *value in rows:
                     entry = [address, offset, kind, *value]
                     if self.records.setdefault(address + offset, entry) != entry:
                         raise ValueError("signed remainder leaf operand records differ between walks of one site")
+
+            def marked(self, walk, reached, data):
+                """A walked callee's rows in the open mode: numeric ones, or the mark of a site without one."""
+                from modsi3_profile import MissingOperandRecord
+                instructions, edges, address, _, _ = walk
+                # A structural refusal of the operand passes is no missing record.
+                constant_states(*walk, data)
+                sign_guarded_sites(instructions, edges, address, set(reached))
+                rows = []
+                for site, target in sorted(reached.items()):
+                    try:
+                        rows += self.numeric(*walk, {site: target}, data)
+                    except MissingOperandRecord:
+                        rows.append([site - address, UNCONSTRAINED])
+                return rows
+
+            def owned(self, walk, reached, data, error):
+                """The owner's rows once ``error`` says that one of its sites has no numeric record: a divisor
+                proved on every path, or in the entry run the reviewed claims.  Else ``error`` again."""
+                from modsi3_profile import MissingOperandRecord
+                from capstone.arm import ARM_REG_R1
+                instructions, edges, address, _, _ = walk
+                run, rows, needed = premise.current(), [], {}
+                try:
+                    constants = constant_states(*walk, data)
+                    facts = divisor_facts(instructions, edges, address, set(reached), loads=True) if SIGN.enabled else \
+                        dict.fromkeys(reached, frozenset())
+                except ValueError:
+                    raise error from None
+                for site, target in sorted(reached.items()):
+                    try:
+                        rows += self.numeric(*walk, {site: target}, data)
+                        continue
+                    except MissingOperandRecord:
+                        claims = premise.open_claims(ENTRY_NAMES[target] in SIGNED, facts[site])
+                    if not claims:
+                        rows.append([site - address, premise.PROVED_DIVISOR])
+                        continue
+                    needed[site] = claims
+                if needed and (run is None or run.owner != address):
+                    NOTES.add(("owner", address, None))
+                    raise error
+                for site in needed:
+                    if constants[site].get(ARM_REG_R1) == 0 or ("const", 0) in facts[site]:
+                        raise ValueError(f"the divisor at 0x{site:08X} is the constant 0")
+                return rows + [[site - address, premise.REVIEWED, *run.claims(site, claims)]
+                               for site, claims in needed.items()]
 
             def numeric(self, instructions, edges, address, branches, calls, reached, data):
                 """The numeric rows of ``reached``; MissingOperandRecord when a site has none."""
@@ -550,14 +618,19 @@ def summaries_class():
                 if named:
                     raise ValueError("a reviewed stack-index row rests on the result of the division at " +
                                      ", ".join(f"0x{site:08X}" for site in named))
-                if not any(record[2] == UNCONSTRAINED for record in self.records.values()):
+                # A divisor that is only known not to be 0 does not bound the ROM's remainder either.
+                if not self.kinds() & {UNCONSTRAINED, premise.REVIEWED, premise.PROVED_DIVISOR}:
                     return
                 if results:
                     raise ValueError("a reviewed stack-index row names the result of the call at " +
                                      ", ".join(f"0x{site:08X}" for site in sorted(results)) +
-                                     " beside a division without an operand record")
+                                     " beside a division without a numeric operand record")
                 if proof.store_bounds is not None:
-                    raise ValueError("a reviewed store bound does not stand beside a division without an operand record")
+                    raise ValueError("a reviewed store bound does not stand beside a division without a numeric "
+                                     "operand record")
+
+            def kinds(self):
+                return {record[2] for record in self.records.values()}
 
             def remainder_only(self):
                 return set(self.sites.values()) <= {ADDRESS} and \
@@ -568,14 +641,19 @@ def summaries_class():
                 if missing:
                     raise ValueError("signed remainder leaf site has no numeric operand record: " +
                                      ", ".join(f"0x{site:08X}" for site in missing))
+                if premise.current() is not None:
+                    premise.current().settle({site: record[3:] for site, record in self.records.items()
+                                              if record[2] == premise.REVIEWED})
 
             def evidence(self):
                 self.complete()
                 if not self.sites:
                     raise ValueError("signed remainder leaf evidence requires a summarised call")
-                opened = any(record[2] == UNCONSTRAINED for record in self.records.values())
+                opened, reviewed = UNCONSTRAINED in self.kinds(), premise.REVIEWED in self.kinds()
                 if opened and not open_mode():
                     raise ValueError("a division without an operand record requires the open mode")
+                if reviewed and premise.current() is None:
+                    raise ValueError("a reviewed divisor requires the entry run")
                 reached = set(self.sites.values()) | {ZERO_HOOK}
                 common = dict(components=[self.components[key] for key in sorted(self.components) if key in reached],
                               observations=[self.observations[key] for key in sorted(self.observations)],
@@ -588,6 +666,10 @@ def summaries_class():
                 for site in sorted(self.sites):
                     function, offset, kind, *value = self.records[site]
                     sites.append([function, offset, ENTRY_NAMES[self.sites[site]], kind, *value])
+                if reviewed or premise.PROVED_DIVISOR in self.kinds():
+                    if reviewed:
+                        common["premise"] = premise.current().evidence()
+                    return dict(schema=premise.SCHEMA, contract=PREMISE_CONTRACT, sites=sites, **common)
                 return dict(schema=OPEN_SUMMARY_SCHEMA if opened else DIVISION_SUMMARY_SCHEMA,
                             contract=OPEN_CONTRACT if opened else DIVISION_CONTRACT, sites=sites, **common)
 
@@ -629,14 +711,22 @@ def summaries_class():
                 for function, offset, name, kind, *value in evidence["sites"]:
                     site = function + offset
                     if kind == UNCONSTRAINED:
-                        lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name} in an "
-                                     "inspected callee: operands not constrained; the summary covers every operand "
+                        lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name} "
+                                     f"{CALLEE_TEXT}; the summary covers every operand "
                                      "pair, divisor 0 included; no claim about that callee's source; dead scratch "
                                      f"discarded: {' '.join(sorted(discards.get(site, ()))) or 'none'}")
                         continue
+                    if kind == premise.REVIEWED:
+                        operands = "operands by the reviewed entry"
+                    elif kind == premise.PROVED_DIVISOR:
+                        operands = f"divisor {'neither 0 nor -1' if name in SIGNED else 'not 0'} on every path ({kind})"
+                    else:
+                        operands = f"{operand_text(kind, value)} ({kind})"
                     lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name}: "
-                                 f"{operand_text(kind, value)} ({kind}); dead scratch discarded: "
+                                 f"{operands}; dead scratch discarded: "
                                  f"{' '.join(sorted(discards.get(site, ()))) or 'none'}")
+                if "premise" in evidence:
+                    lines += premise.current().lines()
                 return lines
 
         _CLASS.append(RemainderLeafSummaries)
@@ -774,7 +864,12 @@ def signed_fallback(instructions, edges, address, branches, calls, sites, data, 
 
 
 def sign_guarded_sites(instructions, edges, address, sites):
-    """The sites whose r1 is proved nonzero and not -1 on every path, from the code alone.
+    """The sites whose r1 is proved nonzero and not -1 on every path, from the code alone (``divisor_facts``)."""
+    return {site for site, facts in divisor_facts(instructions, edges, address, sites).items() if {"nz", "nm1"} <= facts}
+
+
+def divisor_facts(instructions, edges, address, sites, *, loads=False):
+    """{site: what the code alone proves about r1 there on every path}.
 
     A forward must-analysis over the closed CFG with four register facts: nonzero, >= 0, < 0
     and not -1.  Facts come from immediate moves, from an adjacent `cmp rN, #0` (or a register
@@ -784,7 +879,8 @@ def sign_guarded_sites(instructions, edges, address, sites):
     negative value is not -1 (it is positive, or INT_MIN when rN is INT_MIN).  >= 0 implies not
     -1 and < 0 implies nonzero.  Copies (MOV, ADD #0) keep facts; any other write and every
     call's caller-clobbered registers drop them; joins keep only facts every path has.  No
-    range is derived: an rsbs of a value >= 0 may be -1 and gets no such fact.
+    range is derived: an rsbs of a value >= 0 may be -1 and gets no such fact.  With ``loads``, a value that
+    LDRB or LDRH just loaded is >= 0.
     """
     from capstone import CS_GRP_CALL
     from capstone.arm import (ARM_CC_AL, ARM_CC_INVALID, ARM_CC_EQ, ARM_CC_NE, ARM_CC_LT, ARM_CC_GE,
@@ -846,6 +942,8 @@ def sign_guarded_sites(instructions, edges, address, sites):
                         facts = ({"nz"} if "nz" in before else set()) | ({"nm1"} if "lt0" in before else set())
                         if facts:
                             outgoing[destination] = closed(facts)
+                elif loads and mnemonic in ("ldrb", "ldrh"):
+                    outgoing[destination] = closed({"ge0"})
                 if source is not None and source in incoming:
                     outgoing[destination] = incoming[source]
         guarded, taken_facts, fallthrough_facts = None, set(), set()
@@ -880,7 +978,7 @@ def sign_guarded_sites(instructions, edges, address, sites):
             if merged != previous:
                 states[successor] = merged
                 pending.append(successor)
-    return {site for site in sites if {"nz", "nm1"} <= states.get(site, {}).get(ARM_REG_R1, frozenset())}
+    return {site: states.get(site, {}).get(ARM_REG_R1, frozenset()) for site in sites}
 
 
 def is_summaries(value):

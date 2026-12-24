@@ -3674,6 +3674,84 @@ What stays refused:
 
 `CALLEE_SITES.enabled = False` restores every refusal.
 
+#### Reviewed reasons for a function's own division
+
+A function's own `/` or `%` needs a record: the divisor is not 0 and, for a
+signed runtime, the division is not `INT_MIN / -1`. Sometimes that is a fact
+about the game's data and no single function's code shows it. Then a reviewed
+reason can stand in for the record (`division_premise_profile`).
+
+A divisor that the code itself keeps from 0 on every path, and from -1 for a
+signed runtime, needs no reason. The report states it like this, under the
+summary schema `thumb-compiler-division-leaf-summary-v3`:
+
+```
+divisor not 0 on every path (divisor-proved-on-every-path)
+```
+
+For any other divisor, main runs once more after every run described above has
+refused, and only if one of them refused the function's own site for want of a
+record. This run is the open mode, plus the function's entry in
+`config/division_premises.json`:
+
+```
+{
+  "0x0809CAF4": {
+    "review": "The divisor at 0x0809CBE8 is the word at 0x0200F764. ...",
+    "rows": [{"site": "0x0809CBE8", "expression": "R1@0x0809CBE8", "claim": ["not 0", "not INT_MIN / -1"]}],
+    "rests_on": [{"function": "0x0809D7E4", "sha256": "...", "what": "the only function that writes 0x0200F764"}]
+  }
+}
+```
+
+* `R1@SITE` is the value r1 holds when the instruction at SITE executes, before
+  it has any effect. SITE is always the division call itself.
+* `claim` lists what the kit leaves open there, no more and no less. "not 0":
+  whenever the call executes, r1 is not 0. "not INT_MIN / -1": whenever it
+  executes, r0 is not 0x80000000 or r1 is not 0xFFFFFFFF. A divisor that `ldrb` or
+  `ldrh` has just loaded can't be -1.
+* `rests_on` lists the ROM the reason was read from, sorted by address: whole
+  functions of the index, and `"data": [start, end]` for a table. Data may not
+  overlap a function. Each item has its SHA-256 (`tools/reviewed_rows.py` prints
+  one). The ROM doesn't change, so a hash catches a wrong address or extent. It
+  can't show that a reason is false.
+* `review` is the reason. It says what is proved from the ROM and names every
+  assumption. The report prints it, so it must be a single line.
+
+Without an entry, main assumes the open claims. If the function would then be
+admitted, with identical bytes, the refusal prints the entry to complete.
+Otherwise the refusal stays as it was, so nobody writes a reason for a function
+that fails elsewhere. With an entry, the report has these lines:
+
+```
+* buffer division runtime: call 0x0809CBE8 (0x0809CAF4+0xF4) __divsi3: operands by the reviewed entry; dead scratch discarded: none
+* buffer division premise: at 0x0809CBE8 the divisor is not 0 and the division is not INT_MIN / -1: a reviewed reason, not proved by the kit
+* buffer division premise: entry 0x0809CAF4 of config/division_premises.json (canonical JSON SHA-256 `c061e994f568aa0704c7a363a0ba9a31e6d2d1fd155e89c6aba5ea4860f0eb69`), resting on 0x08092784 (caller of func_0809D7E4, passes 16), ...
+```
+
+The claims say that the C division is defined. The stack proof doesn't use them:
+the leaf contract covers every operand pair, divisor 0 included. A divisor that
+really can be 0 has no true claim, so that function stays refused.
+
+What refuses:
+
+* an open site without a row, or a row whose claims are not exactly the open
+  ones;
+* a row for a site that has a record, for a division the walk doesn't reach, or
+  for anything that is not a division;
+* an item of `rests_on` with another hash, an empty one, one outside the ROM, a
+  `function` that the index doesn't have, or `data` that overlaps a function;
+* a divisor that the code sets to 0;
+* beside such a division, a reviewed store bound, and a reviewed stack-index row
+  that names a call's result. A nonzero divisor does not bound the ROM's
+  remainder (see "Divisions in walked callees").
+
+An entry covers a function only when that function is the one matched, not when
+another walk goes through it. A report binds only its own function's entry, so a
+new entry changes no other report. `status.py` lists every entry that its
+function's match report does not state. `division_premise_profile.POLICY.enabled
+= False` restores every refusal.
+
 #### Call-via thunks beside the retry's owner switch
 
 Inside either retry, an owner whose host walk is the owner switch above may
