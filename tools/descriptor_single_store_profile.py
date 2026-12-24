@@ -57,6 +57,9 @@ class _SingleStoreEffects:
         before = {'aliases':[list(pair) for pair in sorted(aliases.items())],
                   'constants':[list(pair) for pair in sorted(certain_address.plain(constants).items())],
                   'words':[[slot,list(fact)] for slot,fact in sorted(words.items())]}
+        if not certain:                 # the store may miss the word
+            recorded = set(pointer_slots or ()) | set((context or {}).get('protected', ()))
+            certain_address.check_words(recorded, words.keys() - {offset}, words.items())
         for slot in tuple(words):
             if offset < slot+4 and offset+4 > slot:
                 del words[slot]

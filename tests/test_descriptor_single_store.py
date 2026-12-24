@@ -129,6 +129,18 @@ class NativeTests(unittest.TestCase):
                 proof.apply_single_store(stm,aliases,{certain_address.KEY+register:aliases[register] for register in known},
                     [(False,False,True)]*2,{},pointer_slots={},root_frame=A)
 
+    def test_a_store_that_may_miss_an_address_a_called_function_left(self):
+        proof=self.proof();stm=instruction('01c2')
+        for sure,options,refused in ((True,{},False),(False,{},True),(False,{'pointer_slots':{-8:-4}},False),
+                                     (False,{'context':{'protected':[-8]}},False)):
+            words={-8:('pointer',-4)};notes={certain_address.KEY+match.ARM_REG_R2:-8} if sure else {}
+            step=lambda:proof.apply_single_store(stm,{match.ARM_REG_R2:-8},{match.ARM_REG_R0:9,**notes},
+                [(False,False,True)]*2,words,root_frame=A,**options)
+            with self.subTest(sure=sure,options=options):
+                if refused:self.assertRaisesRegex(ValueError,certain_address.FORGOTTEN,step)
+                else:
+                    step();self.assertEqual(words,{-8:('constant',9)} if sure else {})
+
     def test_the_written_back_base_stays_certain(self):
         # push {lr}; sub sp, #8; mov r2, sp; movs r0, #7; stmia r2!, {r0}; stmia r2!, {r0}; movs r2, #0; add sp, #8; pop {r1}; bx r1
         proof=self.proof();data=bytes.fromhex('00b582b06a46072001c201c2002202b002bc0847')

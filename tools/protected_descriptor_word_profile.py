@@ -37,10 +37,14 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
         for slot, (kind, value) in tuple(words.items()):
             try:
                 self.access(slot, 4, stack)
-                if kind == 'pointer':
-                    self.validate_pointer_value(value, stack)
             except ValueError:
                 del words[slot]
+                continue
+            if kind == 'pointer':
+                try:
+                    self.validate_pointer_value(value, stack)
+                except ValueError:      # a called function left the address of its own local here
+                    raise ValueError(certain_address.FORGOTTEN) from None
 
     def check_lifetime(self, data, address, instructions, finite=None):
         """No allocation after deallocation, including through CFG back edges."""
@@ -157,6 +161,8 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
             # A partial replacement can leave a pointer-derived value. Only
             # an exact aligned whole-word store discharges the old provenance.
             raise ValueError('partial or unsupported store overlaps a live pointer word')
+        if not certain:                 # the store may miss the word
+            certain_address.check_words(protected, words.keys() - overlapping, words.items())
         for slot in overlapping:
             words.pop(slot, None)
         if not writing:
