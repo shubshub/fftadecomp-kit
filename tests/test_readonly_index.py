@@ -218,6 +218,26 @@ class RuleTests(unittest.TestCase):
         with patch.object(retry_tests.default_index.IndexPolicy, 'clear_of_held', lambda *arguments: None):
             self.assertIn('R1@0x', self.refusal(body(0x9406, *HOLD, *index, *load(8)), 1) or 'admitted')
 
+    def test_a_proved_range_of_a_call_result_counts_as_the_analysis_s_own(self):
+        # stack_index_call_results_profile: a leaf that returns R0 & 3 bounds the index; no premise, no name.
+        leaf = 0x08014200
+        index = (0x6820, leaf, 0x1c05)                          # ldr r0, [r4]; bl leaf; adds r5, r0, #0
+        with patch.dict(copy_tests.CALLEES, {leaf: [0x2103, 0x4008, 0x4770]}):
+            self.assert_level_one_only(body(*HOLD, *index, *load(8)))
+            with route_levels.switched(1):
+                _, proof, _ = retry_tests.walk(body(*HOLD, *index, *load(8)))
+            evidence_found = proof.stack_index_retry['evidence']
+            self.assertIn('call_results', evidence_found)
+            self.assertEqual(evidence_found['preconditions'], [])
+            # the same range over the held word, a store, and a held address handed to the leaf as its argument
+            self.assert_never(body(*HOLD, *index, *load(20)))
+            self.assert_never(body(*HOLD, *index, *store(8)))
+            self.assert_level_one_only(body(0x9306, *HOLD, *index, *load(16)))
+            reloaded = (*RELOAD, 0x1c18, leaf, 0x1c05)          # r0 = the held address; bl leaf; r5 = r0
+            self.assertIsNotNone(self.refusal(body(*HOLD, *reloaded, *load(20)), 1))
+        with patch.dict(copy_tests.CALLEES, {leaf: [0x210f, 0x4008, 0x4770]}):      # R0 & 15: sp+8..sp+23
+            self.assert_never(body(*HOLD, *index, *load(8)))
+
     def test_the_level_is_off_outside_its_switch(self):
         code = body(*HOLD, *load(8))
         first = self.refusal(code, 0)
