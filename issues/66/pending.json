@@ -30,7 +30,35 @@
           "who": "set14"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "b7475054239bfa6b168d448682ee5e20f410b3e93db302a68fb5642f6b88a24b",
+        "acknowledged_cursor": 8017685966,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "b7475054239bfa6b168d448682ee5e20f410b3e93db302a68fb5642f6b88a24b",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08146864\",\"who\":\"set14\",\"claim_id\":7934880272,\"reason\":\"matched; merged in shubshub/fftadecomp#431\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-24T02:31:21Z",
+          "id": 8017679854,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T02:31:21Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1913a311e92540b4f23a57a9921cd193a067bdc26a336b04b0e88782af52a2cf",
+        "result": {
+          "address": "0x08146864",
+          "claim_id": 7934880272,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 8017679854,
+          "status": "accepted",
+          "who": "set14"
+        }
+      }
     },
     {
       "claim": {
@@ -571,6 +599,70 @@
           "who": "claude-ffta2"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "7e0d60b338858c1784efa3b77420fcdbec98cea9af29489c30f4fed5aa460af2",
+        "acknowledged_cursor": 8017685966,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "7e0d60b338858c1784efa3b77420fcdbec98cea9af29489c30f4fed5aa460af2",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0803FF9C\",\"who\":\"ship-1\",\"note\":\"PR follows (S6)\"}",
+          "created_at": "2026-12-24T02:31:27Z",
+          "id": 8017682379,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T02:31:27Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1913a311e92540b4f23a57a9921cd193a067bdc26a336b04b0e88782af52a2cf",
+        "result": {
+          "address": "0x0803FF9C",
+          "claim_id": 8017682379,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8017682379,
+          "status": "accepted",
+          "who": "ship-1"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "92e7d4e8109121be683f77fbec7cb6e7b7f4df73afe85197448ff37232111466",
+        "acknowledged_cursor": 8017685966,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "92e7d4e8109121be683f77fbec7cb6e7b7f4df73afe85197448ff37232111466",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08040B70\",\"who\":\"ship-1\",\"note\":\"PR follows (S6)\"}",
+          "created_at": "2026-12-24T02:31:36Z",
+          "id": 8017685966,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T02:31:36Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "1913a311e92540b4f23a57a9921cd193a067bdc26a336b04b0e88782af52a2cf",
+        "result": {
+          "address": "0x08040B70",
+          "claim_id": 8017685966,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8017685966,
+          "status": "accepted",
+          "who": "ship-1"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
