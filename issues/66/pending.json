@@ -571,66 +571,6 @@
           "who": "ship-1"
         }
       }
-    },
-    {
-      "claim": {
-        "acceptance_body_sha256": "ed473d42eb43b172e1f186c887b268642d1267e9987b87e43371c0a95757701d",
-        "acknowledged_cursor": 8018746516,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "ed473d42eb43b172e1f186c887b268642d1267e9987b87e43371c0a95757701d",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x081227F8\",\"who\":\"ship-1\",\"note\":\"PR follows (N1-N4)\"}",
-          "created_at": "2026-12-24T03:14:27Z",
-          "id": 8018746516,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-24T03:14:27Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "fb5b426da68714f727ac7b76164e6906fc881e1709c118f1120c4211d6db3aa5",
-        "result": {
-          "address": "0x081227F8",
-          "claim_id": 8018746516,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8018746516,
-          "status": "accepted",
-          "who": "ship-1"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "1a48aad1265c9e4171e4134b2c9a950faf014655a5383df08b2dd80c422ec3bc",
-        "acknowledged_cursor": 8019479162,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "1a48aad1265c9e4171e4134b2c9a950faf014655a5383df08b2dd80c422ec3bc",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x081227F8\",\"who\":\"ship-1\",\"claim_id\":8018746516,\"reason\":\"matched; merged in shubshub/fftadecomp#439\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-24T03:44:44Z",
-          "id": 8019479162,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-24T03:44:44Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "b2d92a30e52ebbc70ffae39db6aa7e09a4d88e6edf0159bacea15543d0de835e",
-        "result": {
-          "address": "0x081227F8",
-          "claim_id": 8018746516,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8019479162,
-          "status": "accepted",
-          "who": "ship-1"
-        }
-      }
     }
   ],
   "issue": 66,
