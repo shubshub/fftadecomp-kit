@@ -6,6 +6,7 @@ import struct
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_THUMB
 from capstone.arm import ARM_REG_R0
@@ -55,11 +56,29 @@ class FormalTests(unittest.TestCase):
             resource.ResourceArguments.read(SimpleNamespace(), mov, 6)
 
     def test_generic_verifier_stays_closed(self):
-        data = bytes.fromhex('00b5 6846 8088 00bd')
-        with self.assertRaises(ValueError):
-            match.verify_leaf_instructions(data, 0x08001000, True, incoming_narrow_reads=True)
+        # push {lr}; mov r0, sp; ldrh r0, [r0, #4]; pop {pc}: the low halfword of the first stack argument.  The generic
+        # walk takes that pair as an incoming narrow read, in an owner's own walk only (test_incoming_narrow_read);
+        # without that policy, and in a callee it inspects, the copied SP stays an address outside the frame.
+        address, data = 0x08001000, bytes.fromhex('00b5 6846 8088 00bd')
+        for options in ({}, dict(buffer_proof=match.BufferCallProof(b'', None))):
+            with self.subTest(options=tuple(options)), self.assertRaisesRegex(ValueError, 'outside the tracked frame'):
+                match.verify_leaf_instructions(data, address, True, **options)
+        reads, recognise = [], match.thumb_incoming_narrow_read
+
+        def recorded(*arguments):
+            found = recognise(*arguments)
+            if found is not None:
+                reads.append(found)
+            return found
+        with patch.object(match, 'thumb_incoming_narrow_read', recorded):
+            match.verify_leaf_instructions(data, address, True, incoming_narrow_reads=True)
+        self.assertEqual(reads, [(ARM_REG_R0, 0, 2)])
+        # ldrh r1, [r0, #4]: the address outlives the load.  strh r0, [r0, #4]: a store into the caller's frame.
+        for near in ('00b5 6846 8188 00bd', '00b5 6846 8080 00bd'):
+            with self.subTest(near=near), self.assertRaisesRegex(ValueError, 'outside the tracked frame'):
+                match.verify_leaf_instructions(bytes.fromhex(near), address, True, incoming_narrow_reads=True)
         with self.assertRaisesRegex(ValueError, 'authenticated Thumb owner'):
-            match.verify_leaf_instructions(data, 0x08001000, True, resource_arguments=object())
+            match.verify_leaf_instructions(data, address, True, resource_arguments=object())
 
 
 @unittest.skipUnless(os.environ.get('FFTA_RESOURCE_STATE_ROOT'), 'set FFTA_RESOURCE_STATE_ROOT to the game fixture')

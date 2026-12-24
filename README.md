@@ -873,16 +873,20 @@ by `ldrb` or `ldrh` with that same low register as base and destination. The
 load overwrites `Rd`, so the address never becomes an alias and cannot reach a
 join, call, store or return. The bytes read must lie in one aligned incoming
 word that a direct `ldr Rt, [sp, #imm]` at the same depth could read, which
-bounds the read to SP+1020. The pair therefore reads nothing that the existing
-direct incoming reads cannot. As for those, the argument count, caller
+bounds the read to SP+1020. When the load's own offset reaches the argument,
+agbcc copies SP instead: `mov Rd, sp; ldrh Rd, [Rd, #imm]` is the same pair when
+the load reads at or above entry SP, and an ordinary alias of the frame when it
+reads below. The pair therefore reads nothing that the existing direct incoming
+reads cannot. As for those, the argument count, caller
 allocation and value are not proved. Every other use of such an address still
 fails with "stack alias arithmetic leaves the tracked frame". That includes a
 store, a word or signed load, another destination or base register, an
 intervening instruction or arithmetic. Stores into the incoming area are still
 rejected. The addressed, owner, switch, function-address, runtime and inventory
-profiles keep their existing refusal. Frame schemas are unchanged, and saved
-reports replay through the same rule. A verifier without it refuses a report
-that uses the pair.
+profiles keep their existing refusal, and so does the walk of an inspected callee:
+the forwarding of stack addresses rests on a callee not reading half of an
+argument word. Frame schemas are unchanged, and saved reports replay through the
+same rule. A verifier without it refuses a report that uses the pair.
 
 An adjacent 16-bit PC-relative `ldr r0-r7, literal` followed by the exact
 16-bit `add sp, r0-r7` encoding also establishes a fixed adjustment when the
