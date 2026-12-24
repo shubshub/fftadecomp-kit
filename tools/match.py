@@ -1687,6 +1687,7 @@ def call_bindings(image, name, address, mapping, rom_size,
         for target_name in targets:
             if target_name not in data_names and target_name not in composed_thunks and not (
                     target_name in leaf_remainders.values()) and not (
+                    target_name == "memcpy") and not (    # bound above to the pinned copy helper, or refused there
                     owner_thunks.link_admits(target_name, targets[target_name], function_relocations, switch_thunks,
                                              function_thunks, owner_switch_thunks)) and not (
                     function_thunks and target_name in function_thunk.ALIASES) and not (

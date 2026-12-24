@@ -2471,8 +2471,9 @@ data-buffer schemas:
   word refuses;
 - the ROM bytes at B equal the section bytes, and the link places `.rodata`
   at B with exactly those bytes and each literal word at B plus its addend;
-- on every default route, plain routes included, with or without a `.rodata`
-  initialiser (a struct assignment calls it too), a call to the unique
+- on every default route, plain routes and owners with their own jump table
+  included, with or without a `.rodata` initialiser (a struct assignment
+  calls it too), a call to the unique
   undefined global `memcpy` binds to the pinned copy helper `0x081443FC` only when its 98 bytes are the
   canonical copy routine and it is an indexed Thumb function; the walks then
   treat it as any call to the helper (the copy summary under its own
