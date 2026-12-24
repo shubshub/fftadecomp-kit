@@ -1614,9 +1614,9 @@ def address_pins(report, root, address, records):
         import scanline_pair
         if not scanline_pair.report_body(report, root):
             return False
-    if address == 0x0800C720:
+    if address in (0x0800C720, 0x0800C804):
         import scanline_wave
-        if not scanline_wave.report_body(report, root):
+        if not scanline_wave.report_body(report, root, address):
             return False
     if address == 0x081457FC:
         import m4a_dma_counter
