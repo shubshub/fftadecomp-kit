@@ -115,14 +115,21 @@ class AbilityRangeTests(unittest.TestCase):
                 ability.prove(self.body, ability.ROOT, self.rom, mapping, index, self.objects, binding,
                               self.ins, self.edges, self.calls, self.refine)
 
-    def test_default_policy_isolated(self):
-        for profile in (None, 'named-data-buffer-v1'):
-            cmd = [sys.executable, str(Path(match.__file__)), '--root', str(self.root), '--no-write']
-            if profile:
-                cmd.extend(['--owner-runtime-profile', profile])
-            check = subprocess.run(cmd + ['080CD2C4'], capture_output=True, text=True)
-            self.assertNotEqual(check.returncode, 0)
-            self.assertIn('inspected buffer call', check.stdout+check.stderr)
+    def test_routes_without_the_selector(self):
+        # The default walk drops a frame address that a loop carries and never reads, so it proves this
+        # function on its own. The general named-data profile still refuses it: neither call passes a buffer.
+        def run(*options):
+            command = [sys.executable, str(Path(match.__file__)), '--root', str(self.root), '--no-write',
+                       *options, '080CD2C4']
+            return subprocess.run(command, capture_output=True, text=True)
+        default = run()
+        self.assertEqual(default.returncode, 0, default.stdout+default.stderr)
+        self.assertIn('verdict MATCH - byte identical', default.stdout)
+        self.assertIn('direct Thumb BL with ordinary ARM ABI call summaries', default.stdout)
+        named = run('--owner-runtime-profile', 'named-data-buffer-v1')
+        self.assertNotEqual(named.returncode, 0)
+        self.assertIn('named-data buffer profile requires exact inspected buffer calls',
+                      named.stdout+named.stderr)
 
 
 if __name__ == '__main__':
