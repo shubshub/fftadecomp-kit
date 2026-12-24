@@ -293,6 +293,7 @@ class OwnerSwitch:
         import analyze
         import match
         import owner_graph_profile as graph
+        import owner_switch_endless_loop as endless_loop
         import owner_switch_literal_profile as owner_literals
         from stack_index_precondition_profile import StackIndexV2BufferProof
         plain = type(proof) is match.BufferCallProof and proof.switch_callees is not None
@@ -306,6 +307,7 @@ class OwnerSwitch:
                 'owner switch requires the default plain stack-argument buffer proof or a bounded-index leaf')
         import interposed_pool_switch as pool
         data = bytes(data)
+        self.address, self.size = address, len(data)
         refinement = analyze.refine_function(data, address, json.loads(json.dumps(proof.entries)),
             max_bytes=len(data), max_instructions=len(data) // 2, rom_end=0x09000000,
             same_owner_long_branches=True, interposed_pool_switch=pool.POLICY.enabled)
@@ -314,7 +316,11 @@ class OwnerSwitch:
         require((len(switches) == 1 or TABLES.enabled and walked and 2 <= len(switches) <= MAX_TABLES) and
                 all(not switch.get('interposed_words', 0) or pool.marked(switch) for switch in switches),
                 'owner switch requires one guarded table without scalar words')
-        instructions, edges, branches, actual, words = graph.graph(data, address, refinement)
+        # A call loop without an exit, admitted only in its one shape (owner_switch_endless_loop).
+        self.proof, self.dispatches = proof, [address + switch['dispatch'] + 8 for switch in switches]
+        self.endless, self.endless_graphs = None, set()
+        instructions, edges, branches, actual, words = graph.graph(data, address, refinement,
+                                                                   no_return=self.no_return('owner graph'))
         # The closed owner graph the walk must equal; the call-via provenance proof runs over it.
         self.graph = (instructions, edges)
         self.thunks = None
@@ -376,6 +382,9 @@ class OwnerSwitch:
             import far_jump_profile as far_jump
             self.record['far_jumps'] = dict(policy=far_jump.SCHEMA, edges=[
                 [site - address, destination - address] for site, destination in sorted(self.far_jumps.items())])
+        if self.endless is not None:
+            # Only an owner with such a loop carries this key.
+            self.record[endless_loop.KEY] = self.endless
         if literal_host:
             # Only an owner on the function-literal proof carries this key (owner_switch_literal_profile).
             self.record[owner_literals.HOST_KEY] = dict(policy=owner_literals.NAME, proof=owner_literals.HOST)
@@ -384,6 +393,27 @@ class OwnerSwitch:
         if plain and address == OWNER and address + len(data) == END:
             self.cursor = MenuCursor(instructions, edges)
         self.complete = False
+
+    def no_return(self, which):
+        """The judge of one graph of the owner in which some instruction reaches no return: ``which`` is the
+        'owner graph', whose record is the owner's, or a later graph, which must give the same one."""
+        import owner_switch_endless_loop as endless_loop
+        import match
+
+        def ordinary(target):
+            try:
+                return match.function_address_target(f'func_{target:08X}', self.proof.entries, self.address,
+                                                     self.size, len(self.proof.rom)) == target
+            except ValueError:
+                return False
+
+        def judge(instructions, edges, returns, calls):
+            found = endless_loop.record(instructions, edges, returns, calls, ordinary, self.dispatches)
+            if which == 'owner graph':
+                self.endless = found
+            require(found == self.endless, 'owner switch endless call loop differs from its owner graph')
+            self.endless_graphs.add(which)
+        return judge
 
     def evidence(self):
         require(self.complete, 'owner switch walk is incomplete')
@@ -428,6 +458,7 @@ class OwnerSwitch:
             detail += '; ' + SHARED_FAR_DEFAULT_RULE.format(
                 name=arm['policy'], target=arm['target'], sites=', '.join(f'0x{site:08X}' for site in arm['sites']))
         detail += self.far_jumps_detail(record)
+        detail += self.endless_detail(record)
         detail += self.host_detail(record)
         lines = [f'{LINE}: `{POLICY}` 0x{record["address"]:08X}: dispatch at 0x{record["transfer"]:08X}, '
                  f'bound {record["switch"]["bound"]}, {len(record["successors"])} successors, '
@@ -438,6 +469,12 @@ class OwnerSwitch:
         if 'exit_scratch' in record:
             lines.extend(self.exit_scratch_lines(record['exit_scratch']))
         return lines
+
+    @staticmethod
+    def endless_detail(record):
+        """The owner switch line's statement of its call loop without an exit."""
+        import owner_switch_endless_loop as endless_loop
+        return '; ' + endless_loop.detail(record[endless_loop.KEY]) if endless_loop.KEY in record else ''
 
     @staticmethod
     def host_detail(record):
@@ -468,7 +505,8 @@ class OwnerSwitch:
             if 'pool_policy' in table['switch']:
                 text += ', ' + pool.RULE.format(words=table['switch']['interposed_words'])
             tables.append(text)
-        local = (self.far_jumps_detail(record) or '; no local BL') + self.host_detail(record)
+        local = (self.far_jumps_detail(record) or '; no local BL') + self.endless_detail(record) + \
+            self.host_detail(record)
         lines = [f'{LINE}: `{TABLES_NAME}` 0x{record["address"]:08X}: {len(tables)} tables ('
                  + '; '.join(tables) + f'); {TABLES_POINTER_RULE}{local}']
         if 'thunks' in record:
@@ -580,7 +618,8 @@ def walk(proof, data, address, calls, linked, frame_thunks=False, function_liter
     owner_thunks.arm(owner, proof, calls, frame_thunks)
     instructions = match.verify_leaf_instructions(data, address, True, calls, buffer_proof=proof,
                                                   switch_relocations=words)
-    require({item.address for item in instructions} == owner.instructions,
+    require({item.address for item in instructions} == owner.instructions and
+            (owner.endless is None or 'walk' in owner.endless_graphs),
             'owner switch walk differs from the complete owner graph')
     if owner.thunks is not None:
         owner.thunks.prove(data, address)

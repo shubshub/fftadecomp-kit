@@ -280,7 +280,8 @@ def _owner_graph(data, address, mapping, instructions, words, branches_expected,
                                      owner_switch.key[:2] != (bytes(data), address)):
         return None, "numeric hardware words beside an owner switch require that owner's completed switch"
     refinement = owner.refine(data, address, mapping)
-    graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
+    graph_instructions, edges, branches, _, table_words = graph.graph(
+        data, address, refinement, no_return=None if owner_switch is None else owner_switch.no_return("numeric words"))
     if owner_switch is None:
         expected = {}, branches_expected or {}
     else:

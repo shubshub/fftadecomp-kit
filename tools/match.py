@@ -7375,7 +7375,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     instruction.operands[0].imm != current or set(edges[current]) != {current}:
                 raise ValueError("every non-return-reaching node must itself be an inert narrow self-branch")
     elif reaching_return != instructions.keys():
-        raise ValueError("reachable control-flow region has no path to a verified return")
+        if not owner_switch:
+            raise ValueError("reachable control-flow region has no path to a verified return")
+        # The owner switch's one call loop without an exit (owner_switch_endless_loop), judged again on this graph.
+        buffer_proof.owner_switch.no_return("walk")(instructions, edges, frozenset(returns), calls)
     code_end = max(instruction.address + instruction.size
                    for instruction in instructions.values())
     # A literal pool is usually trailing, but agbcc interleaves it when a
