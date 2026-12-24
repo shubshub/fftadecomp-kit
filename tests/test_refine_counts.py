@@ -25,6 +25,7 @@ CUT = 0x08001400         # indexed only up to its BEQ.
 FILL = 0x08001500        # indexed with the two zero bytes after its BX LR.
 ARM = 0x08001600         # an ARM row whose report disagrees with the index.
 LOOKS_CUT = 0x08001800   # its pool word ends in 0xD003, the halfword of a BEQ; other code follows.
+ITSELF = 0x08001900      # PUSH {LR}; BL to its own entry; LDR R0; BL to its own entry again; POP; BX; one pool word.
 OPEN = 0x08001700        # MOV PC, R1 with no table: the counter cannot follow it.
 BODIES = {
     POOL: ([0x4800, 0x4770, 0x5678, 0x1234], POOL+4, POOL+8, 2),
@@ -37,9 +38,11 @@ BODIES = {
     FILL: ([0x4800, 0xE001, 0x5678, 0x1234, 0x4770, 0x0000], FILL+12, FILL+10, 3),
     ARM: ([0x0000, 0xE1A0, 0xFF1E, 0xE12F, 0x4770, 0x0000], ARM+8, ARM+12, None),
     LOOKS_CUT: ([0x4800, 0x4770, 0x5678, 0xD003, 0xB500, 0xBD00], LOOKS_CUT+8, LOOKS_CUT+8, 2),
+    ITSELF: ([0xB500, 0xF7FF, 0xFFFD, 0x4802, 0xF7FF, 0xFFFA, 0xBC02, 0x4708, 0x5678, 0x1234],
+             ITSELF+16, ITSELF+20, 6),
     OPEN: ([0x2800, 0xD000, 0x468F, 0x4770], OPEN+6, OPEN+8, None),
 }
-REPORTED = (POOL, TABLE, ARM, OPEN, LOOKS_CUT)
+REPORTED = (POOL, TABLE, ARM, OPEN, LOOKS_CUT, ITSELF)
 
 
 class RefineCountTests(unittest.TestCase):
@@ -95,6 +98,45 @@ class RefineCountTests(unittest.TestCase):
                 self.assertEqual(rows[a], (end, count))
                 self.assertEqual(text[a], (end, end-a, count))
                 self.assertIn(summary, out)
+
+    def test_a_function_that_calls_itself_is_counted_past_the_call(self):
+        self.build((ITSELF, POOL))
+        rows, text, _ = self.run_refine()
+        _, _, end, count = BODIES[ITSELF]
+        self.assertEqual((rows[ITSELF], text[ITSELF]), ((end, count), (end, end-ITSELF, count)))
+        rom = (self.root / "rom.gba").read_bytes()
+        funcs = json.loads(self.config.read_text())
+        entry = next(row for row in funcs if row["rom"] == f"0x{ITSELF:08X}")
+        self.assertEqual(refine.instruction_count(rom, funcs, entry), (count, None))
+        # the counter itself, which the proofs use, still gives no answer
+        import owner_admission_profile as owner
+        seen = owner.refine(rom[ITSELF-BASE:end-BASE], ITSELF, json.dumps(funcs))
+        self.assertFalse(seen["cfg_closed"])
+        # without another function to stand in, or with one that shares a row's bytes, there is no answer
+        overlapped = [entry, dict(funcs[0], rom=f"0x{POOL:08X}"), dict(funcs[0], rom=f"0x{POOL+2:08X}")]
+        far = {"rom": f"0x{ITSELF+0x400100:08X}", "end": f"0x{ITSELF+0x400110:08X}", "mode": "thumb"}   # past a BL's reach
+        for rows in ([entry], [entry, dict(funcs[0], mode="arm")], overlapped, [entry, far]):
+            count, why = refine.instruction_count(rom, rows, entry)
+            self.assertIsNone(count)
+            self.assertIn("no instruction count: invalid local long branch", why)
+
+    def test_a_call_to_a_function_without_a_row_still_gives_no_answer(self):
+        self.build((CALLER, POOL))
+        funcs = json.loads(self.config.read_text())
+        entry = next(row for row in funcs if row["rom"] == f"0x{CALLER:08X}")
+        count, why = refine.instruction_count((self.root / "rom.gba").read_bytes(), funcs, entry)
+        self.assertEqual((count, why), (None, f"no instruction count: unmapped call target at 0x{CALLER+2:08X}"))
+
+    def test_a_far_jump_into_the_function_is_not_taken_for_a_call(self):
+        # BL past the entry is agbcc's far jump: the word between it and its target is never reached.
+        jump = [0xB500, 0xF000, 0xF801, 0xFFFF, 0xBC02, 0x4708]
+        self.build((POOL,))
+        rom = bytearray((self.root / "rom.gba").read_bytes())
+        at = 0x08001A00
+        rom[at-BASE:at-BASE+12] = struct.pack("<6H", *jump)
+        funcs = json.loads(self.config.read_text())
+        entry = {"rom": f"0x{at:08X}", "end": f"0x{at+12:08X}", "mode": "thumb"}
+        self.assertEqual(refine.instruction_count(bytes(rom), funcs + [entry], entry), (4, None))
 
     def test_rows_it_does_not_correct_keep_both_counts(self):
         self.build((POOL, CALLER, LEAF, CUT))
