@@ -119,7 +119,8 @@ table stay refused.  ``CALLEE_SITES.enabled = False`` restores every refusal.
 
 An owner site without any record gets a last run with a reviewed reason for its divisor
 (``division_premise_profile``): the open mode with the owner's entry.  A divisor that the code keeps from
-0 on every path, and from -1 for a signed runtime, is a record of that module and needs no reason.
+0 on every path, and from -1 for a signed runtime, is a record of that module and needs no reason.  An
+unsigned divisor may also be the result of a callee whose own code never returns 0 (``nonzero_return_profile``).
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -128,6 +129,7 @@ import re
 import struct
 
 import division_premise_profile as premise
+import nonzero_return_profile as nonzero_return
 
 EXCLUSION = "signed remainder excludes mixed aliases, addressed calls with data, and other profiles"
 ADDRESS = 0x08142950
@@ -570,6 +572,11 @@ def summaries_class():
                     if not claims:
                         rows.append([site - address, premise.PROVED_DIVISOR])
                         continue
+                    if claims == [premise.NOT_ZERO]:
+                        callees = nonzero_return.divisor(self.rom, self.mapping, *walk, site)
+                        if callees is not None:
+                            rows.append([site - address, premise.PROVED_DIVISOR, callees])
+                            continue
                     needed[site] = claims
                 if needed and (run is None or run.owner != address):
                     NOTES.add(("owner", address, None))
@@ -669,7 +676,10 @@ def summaries_class():
                 if reviewed or premise.PROVED_DIVISOR in self.kinds():
                     if reviewed:
                         common["premise"] = premise.current().evidence()
-                    return dict(schema=premise.SCHEMA, contract=PREMISE_CONTRACT, sites=sites, **common)
+                    # Only a record with a callee's result carries that sentence and that value.
+                    returned = any(row[3] == premise.PROVED_DIVISOR and row[4:] for row in sites)
+                    return dict(schema=premise.SCHEMA, contract=PREMISE_CONTRACT + (
+                        nonzero_return.CONTRACT if returned else ""), sites=sites, **common)
                 return dict(schema=OPEN_SUMMARY_SCHEMA if opened else DIVISION_SUMMARY_SCHEMA,
                             contract=OPEN_CONTRACT if opened else DIVISION_CONTRACT, sites=sites, **common)
 
@@ -719,7 +729,8 @@ def summaries_class():
                     if kind == premise.REVIEWED:
                         operands = "operands by the reviewed entry"
                     elif kind == premise.PROVED_DIVISOR:
-                        operands = f"divisor {'neither 0 nor -1' if name in SIGNED else 'not 0'} on every path ({kind})"
+                        operands = f"divisor {'neither 0 nor -1' if name in SIGNED else 'not 0'} on every path ({kind})" + \
+                            nonzero_return.text(*value)
                     else:
                         operands = f"{operand_text(kind, value)} ({kind})"
                     lines.append(f"{DIVISION_LINE}call 0x{site:08X} (0x{function:08X}+0x{offset:X}) {name}: "
@@ -868,8 +879,9 @@ def sign_guarded_sites(instructions, edges, address, sites):
     return {site for site, facts in divisor_facts(instructions, edges, address, sites).items() if {"nz", "nm1"} <= facts}
 
 
-def divisor_facts(instructions, edges, address, sites, *, loads=False):
-    """{site: what the code alone proves about r1 there on every path}.
+def divisor_facts(instructions, edges, address, sites, *, loads=False, register=None, nonzero=frozenset(),
+                  calls_keep=True):
+    """{site: what the code alone proves about r1 (or ``register``) there on every path}.
 
     A forward must-analysis over the closed CFG with four register facts: nonzero, >= 0, < 0
     and not -1.  Facts come from immediate moves, from an adjacent `cmp rN, #0` (or a register
@@ -880,9 +892,10 @@ def divisor_facts(instructions, edges, address, sites, *, loads=False):
     -1 and < 0 implies nonzero.  Copies (MOV, ADD #0) keep facts; any other write and every
     call's caller-clobbered registers drop them; joins keep only facts every path has.  No
     range is derived: an rsbs of a value >= 0 may be -1 and gets no such fact.  With ``loads``, a value that
-    LDRB or LDRH just loaded is >= 0.
+    LDRB or LDRH just loaded is >= 0.  After a call at a site of ``nonzero``, r0 is not 0, and without ``calls_keep``
+    a call ends the facts of r4-r11 too (nonzero_return_profile).
     """
-    from capstone import CS_GRP_CALL
+    from capstone import CS_GRP_CALL, CS_GRP_INT
     from capstone.arm import (ARM_CC_AL, ARM_CC_INVALID, ARM_CC_EQ, ARM_CC_NE, ARM_CC_LT, ARM_CC_GE,
                               ARM_CC_GT, ARM_CC_LE, ARM_INS_B, ARM_INS_CMP, ARM_OP_IMM, ARM_OP_REG,
                               ARM_REG_R0, ARM_REG_R1, ARM_REG_R2, ARM_REG_R3, ARM_REG_R12, ARM_REG_LR)
@@ -915,8 +928,10 @@ def divisor_facts(instructions, edges, address, sites, *, loads=False):
         outgoing = dict(incoming)
         operands = instruction.operands
         unconditional = instruction.cc in (ARM_CC_AL, ARM_CC_INVALID)
-        if CS_GRP_CALL in instruction.groups:
-            outgoing = {register: facts for register, facts in outgoing.items() if register not in clobbered}
+        if CS_GRP_CALL in instruction.groups or CS_GRP_INT in instruction.groups:
+            outgoing = {held: facts for held, facts in outgoing.items() if calls_keep and held not in clobbered}
+            if current in nonzero:
+                outgoing[ARM_REG_R0] = closed({"nz"})
         else:
             _, written = instruction.regs_access()
             outgoing = {register: facts for register, facts in outgoing.items() if register not in written}
@@ -978,7 +993,8 @@ def divisor_facts(instructions, edges, address, sites, *, loads=False):
             if merged != previous:
                 states[successor] = merged
                 pending.append(successor)
-    return {site: states.get(site, {}).get(ARM_REG_R1, frozenset()) for site in sites}
+    asked = ARM_REG_R1 if register is None else register
+    return {site: states.get(site, {}).get(asked, frozenset()) for site in sites}
 
 
 def is_summaries(value):

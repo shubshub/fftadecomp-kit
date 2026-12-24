@@ -3677,6 +3677,50 @@ What stays refused:
 
 `CALLEE_SITES.enabled = False` restores every refusal.
 
+#### A divisor returned by a function that never returns 0
+
+The divisor may be the result of a call, `x / f(y)`. The kit takes a call's
+result as an unknown value, so such a division had no record. Some functions end
+by turning 0 into 1, and then their own code shows that the division is defined
+(`nonzero_return_profile`):
+
+```
+cmp r0, #0
+bne 1f
+movs r0, #1
+1: pop {r4, r5, r6}
+pop {r1}
+bx r1
+```
+
+When a division of the matched function has no other record, the kit asks
+whether its divisor would be proved if the results of its direct calls were not
+0. If so, every callee the answer needs must pass this proof, from its own bytes:
+
+* it is one whole Thumb function of the index, called at its first byte;
+* its graph is closed, without a jump table, a far jump or a `swi`;
+* its frame proof holds: every path returns to the entry LR with SP and the saved
+  registers restored;
+* at every return, r0 is not 0 on every path, and the return itself doesn't load
+  r0 (`pop {r0, pc}`). Inside the callee a call gives no fact and ends all
+  earlier ones, so nothing rests on another function.
+
+In the matched function the fact behaves like the others. A copy keeps it. Any
+other write ends it, a widening from `u16` or `u8` too, and so does a later call
+unless the value is in r4-r11. A join needs it on every path. The function's own
+far jumps and a call of itself give no fact.
+
+The report names the callee and the SHA-256 of its bytes, and a replay proves it
+again:
+
+```
+* buffer division runtime: call 0x0806A462 (0x08069658+0xE0A) __udivsi3: divisor not 0 on every path (divisor-proved-on-every-path); func_080CBC14 (SHA-256 `73f32f9ebd0c81e2e1c200c7c32d1b0b9cf3413c42e19d5e73fd7883a392dd8d`) never returns 0, by its own code; dead scratch discarded: none
+```
+
+Only "not 0" is proved. A signed division still needs its proof that it isn't
+`INT_MIN / -1`. No premise is added, and a division with a record never asks.
+`nonzero_return_profile.POLICY.enabled = False` turns the rule off.
+
 #### Reviewed reasons for a function's own division
 
 A function's own `/` or `%` needs a record: the divisor is not 0 and, for a
