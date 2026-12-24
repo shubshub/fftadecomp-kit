@@ -5847,7 +5847,8 @@ passes, where loops were analysed pass by pass):
 2. no such load touches a word that held a stack address at any point of the
    function, before or after the load. For a premised load the whole array counts;
 3. the plain analysis alone proves the accesses, without frame words and without a
-   premise row that names a value by the instruction that reads it.
+   premise row that names a value by the instruction that reads it. The proved range
+   of a call's result counts as its own.
 
 These refusals stay at level 1: a local word that carries the return address, a
 stack address stored through another stack address, an indexed address that was
