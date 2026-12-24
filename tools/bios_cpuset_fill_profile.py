@@ -38,7 +38,9 @@ SPILL_RULES = (
     'only at R1); a pointer the walk does not derive from SP is outside the '
     'frame under the frame premise of this report')
 MASK = 0xFFFFFFFF
-MAX_UPDATES = 4096
+# State updates of one proof.  Of the ROM's functions 0x08092784 (7,226 instructions) needs the most: 8,164 for
+# prove_bits and 8,629 for prove_spill_bits.
+MAX_UPDATES = 16384
 NUMBERED = tuple(ARM_REG_R0 + n for n in range(12)) + (ARM_REG_R12,)
 # What a call may leave changed under the conditional ordinary returning ABI.
 SCRATCH = {*NUMBERED[:4], ARM_REG_R12, ARM_REG_LR}
