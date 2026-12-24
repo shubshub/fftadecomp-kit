@@ -34,8 +34,8 @@ import test_default_stack_index as default_tests
 
 OWNER, READ = copy_tests.OWNER, copy_tests.READ
 NOP, LOADS_R4, GET = 0x08014800, 0x08014000, 0x08015000
-# NOP: bx lr.  LOADS_R4: ldr r0, [r4]; bx lr.  GET: movs r0, #3; bx lr.
-CALLEES = {NOP: [0x4770], LOADS_R4: [0x6820, 0x4770], GET: [0x2003, 0x4770]}
+# NOP: bx lr.  LOADS_R4: ldr r0, [r4]; bx lr.  GET: ldr r0, [r0]; bx lr (a result no attempt can bound).
+CALLEES = {NOP: [0x4770], LOADS_R4: [0x6820, 0x4770], GET: [0x6800, 0x4770]}
 
 
 # ---- a small Thumb assembler: halfwords, call targets, ('L', name) labels, ('b', condition, name) -----------

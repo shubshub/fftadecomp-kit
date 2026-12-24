@@ -5654,6 +5654,36 @@ is neither a match nor a refusal, and no report is written. `status.py` and
 `rebuild.py` run such a source once more, and exit with the same status if it is
 stopped again.
 
+#### An index from a random number or a remainder
+
+`weights[x % 10]` can't leave a ten-element array, but the analysis takes a call's
+result as unknown. It refused such an index, or asked for a premise row on
+`ret(site)`. In both cases `tools/stack_index_call_results_profile.py`
+(`default-stack-index-call-results-v1`) now runs the attempts above once more, with a
+range for R0 after two kinds of call:
+
+* **A leaf callee.** Its whole mapped body is at most 64 bytes, makes no call, does
+  not use SP or LR and returns by `bx lr`. R0 has the range this analysis finds at its
+  returns, with every register unknown at its entry: 0..0x7FFF for the game's random
+  function 0x08002804.
+* **A remainder.** The pinned `__umodsi3` or `__modsi3`, only where the proof
+  summarises that runtime. The result is 0..min(dividend, divisor - 1) when the
+  analysis proves a divisor of at least 4, or a divisor of at least 1 and a dividend
+  below 0x28000000. For `__modsi3` both operands also have to be below 0x80000000.
+  The limits are the ROM's: for divisors 1 to 3 and some multiples of 0x08000000 from
+  0x28000000 up, both routines return more than the divisor allows
+  (`__umodsi3(0xC0000000, 1)` is 0x40000000).
+
+The rule adds no premise. A range that doesn't settle the index leaves the refusal, or
+the request for a row, as it was. It covers the owner retry and the callee retry, not
+the opt-in selectors. The runtime's own summary still states no range; this line states
+what the analysis proved for one call:
+
+```
+* buffer stack index call result: `default-stack-index-call-results-v1` 0x08142B28 called at 0x08000208 returns 0x0..0x9: a dividend 0..0xffffffff and a divisor 0xa..0xa, both proved here, leave a remainder below the divisor; the runtime's own summary states no range
+```
+`stack_index_call_results_profile.POLICY.enabled = False` takes the rule off.
+
 #### Premise rows that name a value by the instruction that reads it
 
 A row states an index over *defined sources*. Some indices that can be reviewed

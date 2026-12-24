@@ -244,6 +244,9 @@ class Policy:
     # The retry of a refused analysis with counted-loop passes kept apart
     # (stack_index_pass_partition_profile.Retry). Only the default path's policy sets one.
     pass_partition = None
+    # The same attempts once more after that, with a range for two kinds of call results
+    # (stack_index_call_results_profile.Retry). Only the default path's policy sets one.
+    call_results = None
     # The last attempt after that, in which a load's premise row may name a value the analysis does not
     # derive (stack_index_named_values_profile.Retry). Only the default path's policy sets one.
     named_values = None
@@ -329,7 +332,7 @@ class Policy:
                                                for register, offsets in found.items()}
                                         for site, found in self.returned.items()},
                               callee_watch=self.callee_watch, pass_partition=self.pass_partition,
-                              named_values=self.named_values, tables=self.tables,
+                              call_results=self.call_results, named_values=self.named_values, tables=self.tables,
                               far_jumps={instruction.address: instruction.far_jump_target
                                          for instruction in instructions
                                          if getattr(instruction, "far_jump_target", None) is not None})
@@ -691,6 +694,8 @@ class Analysis:
         # Set by prove_words in the named-values attempt only (stack_index_named_values_profile): the
         # (site, register) reads that go by their name.
         self.naming = None
+        # Set by prove_words in an attempt with call results only (stack_index_call_results_profile.Results).
+        self.results = None
         self.switch_site = None
         self.switch_edges = ()
         # {dispatch: successors} of an owner's own jump tables, authenticated by its OwnerSwitch; set by prove_words.
@@ -1109,14 +1114,16 @@ class Analysis:
             result = None
             if site in self.copies:
                 result = self.copy_site(state, site)
+            elif self.results is not None:
+                result = self.results(state, site, target, self.check)
             for register in (0, 1, 2, 3, 12, 14):
                 state.regs[register] = TOP
                 state.exprs[register] = None
             state.same = apart(state.same, (0, 1, 2, 3, 12, 14))
             if result is not None:
                 state.regs[0] = result
-            else:
-                state.exprs[0] = make("ret", site)
+            if site not in self.copies:
+                state.exprs[0] = make("ret", site)      # a result with a range keeps its name
             state.flags = None
             return [(site + 4, state)]
         if raw & 0xF000 == 0xD000:
@@ -1500,32 +1507,52 @@ def forwarded_lines(evidence):
 
 def prove(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
           forwarding=None, spills=frozenset(), callee_span=None, returned=None, callee_watch=None,
-          carry_callee_saved=True, far_jumps=None, pass_partition=None, named_values=None, tables=None):
+          carry_callee_saved=True, far_jumps=None, pass_partition=None, call_results=None, named_values=None,
+          tables=None):
     import stack_index_frame_words_profile as frame_words
 
-    def attempt(partitioned, naming=None):
+    def attempt(partitioned, naming=None, results=None):
         # The #350 callee walk checks each call either analysis makes.
         return frame_words.prove(functools.partial(prove_words, callee_watch=callee_watch,
                                                    carry_callee_saved=carry_callee_saved,
                                                    far_jumps=far_jumps, partitioned=partitioned,
-                                                   naming=naming, tables=tables),
+                                                   naming=naming, results=results, tables=tables),
                                  data, address, verified_sites, derivations, accesses, copies,
                                  selector=selector, forwarding=forwarding, spills=spills,
                                  callee_span=callee_span, returned=returned or {})
 
+    def ranged(results):
+        run = functools.partial(attempt, results=results)
+        return run(False) if pass_partition is None else pass_partition.run(run)
+
     def derived():
-        return attempt(False) if pass_partition is None else pass_partition.run(attempt)
+        return ranged(None) if call_results is None else \
+            call_results.run(ranged, called(data, address, verified_sites))
     return derived() if named_values is None else \
         named_values.run(derived, lambda names: attempt(False, naming=names))
 
 
+def called(data, address, sites):
+    """{site: target} of the BL pairs at ``sites`` (instructions of the verified body) that leave the body."""
+    def half(site):
+        return int.from_bytes(data[site - address:site - address + 2], "little")
+    found = {}
+    for site in sites:
+        first = half(site)
+        if first & 0xF800 == 0xF000:
+            offset = ((first & 0x7FF) << 12) | ((half(site + 2) & 0x7FF) << 1)
+            found[site] = site + 4 + (offset - 0x800000 if offset & 0x400000 else offset)
+    return {site: target for site, target in found.items() if not address <= target < address + len(data)}
+
+
 def prove_words(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
                 forwarding=None, analysis_type=None, leaf_switch=None, callee_watch=None,
-                carry_callee_saved=True, far_jumps=None, partitioned=False, naming=None, tables=None):
+                carry_callee_saved=True, far_jumps=None, partitioned=False, naming=None, results=None, tables=None):
     """One analysis; ``analysis_type`` (frame words) replaces the plain one when given.
 
     ``partitioned``: the pass-partition retry (stack_index_pass_partition_profile).
     ``naming``: the named-values attempt's names, (site, register) (stack_index_named_values_profile).
+    ``results``: the call results of an attempt that has them (stack_index_call_results_profile.Results).
     ``tables``: the bound OwnerSwitch of a default-path owner with its own jump tables."""
     from scroll_wave_table_index import OWNER, ScrollWaveAnalysis
     scroll_wave = address == OWNER and selector == SELECTOR and analysis_type is None
@@ -1569,6 +1596,9 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         analysis.partition = passes.Partition(analysis)
     if naming is not None:
         analysis.naming = naming
+    if results is not None:
+        analysis.results = results
+        results.start()
     states = analysis.run()
     reachable_derivations = {site for site in derivations if site in states}
     reachable_accesses = {site for site in accesses if site in states}
@@ -1595,6 +1625,8 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
         evidence["frame_words"] = analysis.frame_words_evidence()
     if partitioned:
         evidence["pass_partitions"] = analysis.partition.passes
+    if results is not None:
+        evidence["call_results"] = {"results": results.evidence()}
     if naming is not None:
         import stack_index_named_values_profile as named_values
         evidence["named_values"] = named_values.evidence(named, states, analysis.halfword)

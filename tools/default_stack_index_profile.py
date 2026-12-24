@@ -40,8 +40,11 @@ route has it, and three differences from the opt-in route:
 
 When the analysis refuses, it is run once more with the passes of counted loops kept apart
 (`stack_index_pass_partition_profile`): the same transfer and the same checks on finer states. A walk
-it does not admit keeps the refusal above. After that, once more, a load's premise row may name a value the
-analysis does not derive by the instruction that reads it (`stack_index_named_values_profile`).
+it does not admit keeps the refusal above. After that, or when a row they ask for names such a call, both run once
+more with a proved range for a small leaf callee's result and for a remainder (`stack_index_call_results_profile`).
+After that, once more, a load's premise
+row may name a value the analysis does not derive by the instruction that reads it
+(`stack_index_named_values_profile`).
 
 A walk the retry admits records, in the buffer proof's fingerprint and report lines: the trigger,
 the analysis evidence (proved accesses, derivations, premise rows with the accepted reviewed entry,
@@ -53,6 +56,7 @@ from pathlib import Path
 
 import match
 import reviewed_rows
+import stack_index_call_results_profile as call_results
 import stack_index_named_values_profile as named_values
 import stack_index_pass_partition_profile as pass_partition
 import stack_index_precondition_profile as stack_index
@@ -95,6 +99,10 @@ class IndexPolicy(stack_index.Policy):
         self.rom, self.functions = (None, None) if proof is None else \
             (proof.rom, reviewed_rows.index_functions(proof.entries))
         self.pass_partition = pass_partition.Retry()
+        leaf = match.remainder_leaf
+        self.call_results = call_results.Retry(
+            lambda callee: None if self.callee_span is None else self.callee_span(callee),
+            leaf.entries() if leaf.is_summaries(getattr(proof, "runtime_summaries", None)) else (), self.pass_partition)
         self.named_values = named_values.Retry()
 
     def applies(self, address, data):
@@ -111,14 +119,14 @@ class IndexPolicy(stack_index.Policy):
 
     @contextlib.contextmanager
     def replaced_refusal(self):
-        """Evidence that only a later attempt admitted (pass partition, named values): when a check here refuses
-        it, the refusal the attempt replaced is raised.  A request to review premise rows stays."""
+        """Evidence that only a later attempt admitted (pass partition, call results, named values): when a check
+        here refuses it, the refusal the attempt replaced is raised.  A request to review premise rows stays."""
         try:
             yield
         except stack_index.PremiseRefusal:
             raise
         except ValueError:
-            for attempt in (self.pass_partition, self.named_values):
+            for attempt in (self.named_values, self.call_results, self.pass_partition):     # the outermost first
                 if attempt.plain is not None:
                     raise attempt.plain
             raise
@@ -206,6 +214,7 @@ def lines(record):
         out.append(f"* buffer stack index initialisation: copy helper 0x{COPY_HELPER:08X} at 0x{site:08X} writes "
                    f"entry_SP{destination:+#x}..{destination + count:+#x} from a non-local source")
     out.extend(pass_partition.lines(evidence, address))
+    out.extend(call_results.lines(evidence))
     out.extend(named_values.lines(evidence))
     out.extend("* buffer " + line[2:] for line in stack_index.precondition_lines(evidence))
     return out
