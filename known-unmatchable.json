@@ -1,12 +1,5 @@
 [
   {
-    "address": "0x08009888",
-    "reason": "needs a *named* base symbol: agbcc emits base + separate pool offsets only for a symbol it cannot see through, and every literal form folds the offsets into the address (36 B, no frame). The symbol form matches the family but leaves R_ARM_ABS32 data relocations that match.py cannot verify. Third function blocked on the linked build.",
-    "released_at": "2026-10-18T08:37:02Z",
-    "who": "opencode",
-    "tried": "literal base + offsets; offsets in u32 locals; wide offsets; four separate literal pointers; six field/store orderings with a symbol base"
-  },
-  {
     "address": "0x0814860C",
     "reason": "ROM contains a dead u16 load (ldrh r0,[r3], overwritten two instructions later). It is what pushes h into r3 and forces the frame; agbcc deletes any unused load, so no plausible C reproduces it. Only inert if/else does, which plausible.py rejects. Same mechanism as 0x0814862C - see Parked/0814860C/README.md.",
     "released_at": "2026-10-18T08:38:51Z",
