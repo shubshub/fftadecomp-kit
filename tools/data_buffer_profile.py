@@ -143,6 +143,15 @@ class OwnerSwitchHardware:
 OWNER_SWITCH_HARDWARE = OwnerSwitchHardware()
 
 
+class FarJumpHardware:
+    """False restores `numeric hardware words require the exact complete owner graph` for an owner switch with
+    far jumps."""
+    enabled = True
+
+
+FAR_JUMP_HARDWARE = FarJumpHardware()
+
+
 class DefaultControls:
     """False restores the untyped-word refusal for every word the BIOS scalar control class below takes."""
     enabled = True
@@ -261,6 +270,8 @@ def _owner_graph(data, address, mapping, instructions, words, branches_expected,
     """(graph instructions, edges, word partition) of the exact complete owner graph, or None and the refusal.
 
     The graph has no table, or exactly that of owner_switch, this owner's completed switch (numeric_hardware).
+    Its same-owner BLs are then exactly that switch's far default arms or its far jumps (OwnerSwitch keeps one kind
+    or the other): the walk took each as a jump, and the graph gives each the same single edge, to its target.
     """
     import owner_admission_profile as owner
     import owner_graph_profile as graph
@@ -270,7 +281,11 @@ def _owner_graph(data, address, mapping, instructions, words, branches_expected,
         return None, "numeric hardware words beside an owner switch require that owner's completed switch"
     refinement = owner.refine(data, address, mapping)
     graph_instructions, edges, branches, _, table_words = graph.graph(data, address, refinement)
-    expected = ({}, branches_expected or {}) if owner_switch is None else (owner_switch.key[3], owner_switch.branches)
+    if owner_switch is None:
+        expected = {}, branches_expected or {}
+    else:
+        far_jumps = owner_switch.far_jumps if FAR_JUMP_HARDWARE.enabled else {}
+        expected = owner_switch.key[3], {**owner_switch.branches, **far_jumps}
     if (table_words, branches) != expected or set(graph_instructions) != {item.address for item in instructions}:
         return None, "numeric hardware words require the exact complete owner graph"
     partition = {"words": [{"address": address + offset, "value": value, "load_sites": sites,
@@ -285,9 +300,9 @@ def numeric_hardware(data, address, mapping, instructions, calls, words, remaini
     The graph has no table, or exactly that of owner_switch, this owner's completed switch: the table
     words it authenticated from the link (its pointer and entries, each relocated into the owner, so
     never in the window; a PC-loaded entry or pointer copy stays in ``remaining`` and refuses as an
-    untyped ROM word) and its far-default arms.  The scalar control recognizers follow straight
-    fall-through runs only, so a CpuSet control that crosses the guard or the dispatch is a numeric
-    label, as in an owner without a table; the BIOS wrapper summary still proves CpuSet's R2 from
+    untyped ROM word) and its far-default arms or far jumps.  The scalar control recognizers follow
+    straight fall-through runs only, so a CpuSet control that crosses the guard, the dispatch or a far
+    jump is a numeric label, as in an owner without a table; the BIOS wrapper summary still proves CpuSet's R2 from
     the register value wherever the frame depends on it.
     """
     import owner_admission_profile as owner

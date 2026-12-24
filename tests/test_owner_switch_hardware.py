@@ -4,7 +4,7 @@ The typed-data buffer proof classifies a reached untyped literal in [0x04000000,
 number (the owner rule's numeric hardware class) over the exact complete owner graph.  That graph
 used to have no table at all, so an owner switch beside such a word refused with `numeric hardware
 words require the exact complete owner graph`.  The graph may now carry exactly the owner switch's
-own table words and far-default arms, as that switch authenticated them from the link.  Its table
+own table words and far-default arms or far jumps, as that switch authenticated them.  Its table
 words are never numbers: each is relocated into the owner (so never in the window), and the pointer
 is dropped from the classified words only when its dispatch is its only load; any other PC load of a
 table word (an entry, the pointer, or a copy of either) keeps it classified, where its ROM value
@@ -81,6 +81,7 @@ class Assembled(unittest.TestCase):
         forged = copy.copy(owner)
         forged.key = (*owner.key[:3], fields.get('words', owner.key[3]))
         forged.branches = fields.get('branches', owner.branches)
+        forged.far_jumps = fields.get('far_jumps', owner.far_jumps)
         return forged
 
     def offset(self, f, value):
@@ -175,6 +176,57 @@ class Assembled(unittest.TestCase):
                 data_buffer.numeric_hardware(**arguments, owner_switch=self.forged(owner, branches=branches))
         # The owner switch's own expectation wins over a frame's (prove never passes both).
         self.assertTrue(data_buffer.numeric_hardware(**far_arguments, branches_expected={}, owner_switch=far))
+
+    # Far jumps: same-owner BLs of the cases, which the switch records apart from far default arms.
+
+    FAR_CASES = dict(case0='mov r0, sp\nbl callee\nbl done',
+                     case2='ldr r3, vram\nstrh r0, [r3, #2]\nadd r0, sp, #4\nbl callee\nbl default')
+
+    def test_a_hardware_number_beside_far_jumps_is_recorded(self):
+        f, objects, literals = self.owner(**self.FAR_CASES)
+        _, proof, schema, manifest = self.proved(f, objects, literals)
+        self.assertEqual(schema, data_buffer.SCHEMA)
+        self.assertEqual(proof.owner_switch.branches, {})
+        self.assertEqual(len(proof.owner_switch.far_jumps), 2)
+        self.assertEqual(len(set(proof.owner_switch.far_jumps.values())), 2)
+        vram = self.offset(f, VRAM)
+        loads = [site - A for site in self.walked(f)[1]['words'][vram][1]]
+        self.assertEqual(len(loads), 2)
+        self.assertEqual(manifest['numeric_hardware_words']['words'], [[vram, VRAM, loads]])
+        for policy in (data_buffer.FAR_JUMP_HARDWARE, data_buffer.OWNER_SWITCH_HARDWARE):
+            with self.subTest(off=type(policy).__name__), patch.object(policy, 'enabled', False), \
+                    self.assertRaisesRegex(ValueError, GRAPH):
+                self.proved(f, objects, literals)
+
+    def test_the_far_jumps_are_the_recorded_ones(self):
+        far, arguments = self.walked(self.owner(**self.FAR_CASES)[0])
+        near, near_arguments = self.walked(self.owner()[0])
+        self.assertTrue(data_buffer.numeric_hardware(**arguments, owner_switch=far))
+        (first, target), (second, other) = sorted(far.far_jumps.items())
+        call = next(site for site in arguments['calls'])
+        for name, jumps in (('none', {}), ('one missing', {first: target}), ('the other missing', {second: other}),
+                            ('retargeted', {first: target + 2, second: other}),
+                            ('targets swapped', {first: other, second: target}),
+                            ('a call added', {**far.far_jumps, call: arguments['calls'][call]}),
+                            ('site moved', {first + 2: target, second: other})):
+            with self.subTest(forged=name), self.assertRaisesRegex(ValueError, GRAPH):
+                data_buffer.numeric_hardware(**arguments, owner_switch=self.forged(far, far_jumps=jumps))
+        with self.assertRaisesRegex(ValueError, GRAPH):
+            data_buffer.numeric_hardware(**near_arguments, owner_switch=self.forged(near, far_jumps=far.far_jumps))
+        # A frame's expected BLs are never a switch's, and the switch's are never an owner's without one.
+        with self.assertRaisesRegex(ValueError, GRAPH):
+            data_buffer.numeric_hardware(**arguments, branches_expected=dict(far.far_jumps),
+                                         owner_switch=self.forged(far, far_jumps={}))
+
+    def test_a_bl_that_is_no_far_jump_still_refuses(self):
+        # Refused before any word is classified: LR read after the jump, and a target inside an instruction.
+        for name, case, message in (
+                ('lr is read', 'bl reader\nb done\nreader: mov r0, lr', 'LR|lr'),
+                ('into the middle of a pair', 'bl middle + 2\nb done\nmiddle: bl callee',
+                 'structural inventory is not closed')):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                f, objects, literals = self.owner(case0=case)
+                self.proved(f, objects, literals)
 
     def test_an_owner_without_a_switch_keeps_its_own_expected_arms(self):
         # The menu list frame's pinned same-owner BLs (frame.BRANCHES) are this owner's expectation;

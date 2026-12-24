@@ -3097,7 +3097,9 @@ exactly the owner switch's own. The switch must be this owner's completed one
 (`numeric hardware words beside an owner switch require that owner's completed
 switch`). The graph's table words must equal the words the switch authenticated
 from the link (`OwnerSwitch.key[3]`, its pointer and entries), and its
-same-owner BLs must equal the switch's far-default arms. No table word can
+same-owner BLs must equal the switch's far-default arms or its recorded far
+jumps, site by site and target by target. The switch has checked each far jump
+against the far-jump rule, and the walk took each as a jump. No table word can
 become a number:
 
 * each is relocated into the owner, so its value is at least `0x08000000`,
@@ -3118,10 +3120,11 @@ is a label only. The record claims literal identity and no control role, and
 wherever the frame depends on the control, the walk's BIOS wrapper summary
 proves CpuSet's R2 from the register value, whatever the word's class.
 
-A graph whose table or far-default arms differ from the owner switch's still
-refuses with `numeric hardware words require the exact complete owner graph`,
-and `data_buffer_profile.OWNER_SWITCH_HARDWARE.enabled = False` restores that
-refusal for every owner switch. The words are recorded and stated as on every
+A graph whose table, far-default arms or far jumps differ from the owner
+switch's still refuses with `numeric hardware words require the exact complete
+owner graph`. `data_buffer_profile.OWNER_SWITCH_HARDWARE.enabled = False`
+restores that refusal for every owner switch, and
+`data_buffer_profile.FAR_JUMP_HARDWARE.enabled = False` for one with far jumps. The words are recorded and stated as on every
 other data-buffer owner (`reached-numeric-hardware-literals-v1`); no premise is
 added.
 
