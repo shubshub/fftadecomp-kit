@@ -167,6 +167,7 @@ import json
 
 import bios_cpuset_fill_profile as cpuset
 import dead_register
+from frame_access import FrameAccess
 
 SCHEMA = 'gba-bios-swi-wrapper-summaries-v1'
 CPUSET = cpuset.ADDRESS
@@ -319,11 +320,11 @@ def check_span(span, stack, protected, *, write):
     for start in range(offset, offset + size, unit):
         match.BufferCallProof.access(start, unit, stack)
     if any(offset < word + 4 and word < offset + size for word in protected):
-        raise ValueError('BIOS ' + ('destination' if write else 'source') +
+        raise FrameAccess('BIOS ' + ('destination' if write else 'source') +
                          ' span overlaps a pointer-bearing local word')
     if write and any(stack[slot][0] for slot in range((offset + 4 * len(stack)) // 4,
                                                        (offset + size - 1 + 4 * len(stack)) // 4 + 1)):
-        raise ValueError('BIOS destination span overlaps a return-carrying local word')
+        raise FrameAccess('BIOS destination span overlaps a return-carrying local word')
 
 
 class BiosWrapperSummaries:

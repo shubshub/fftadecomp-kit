@@ -294,7 +294,7 @@ class Partition:
         for site, found in self.outcomes.items():
             for record, problem in self.exact.get(site, []):
                 if problem is not None:
-                    sip.refuse(problem)
+                    raise sip.AccessRefusal(f"stack index: {problem}")
                 found.append(record)
             if len(found) != self.accesses[site]:
                 sip.refuse(f"the access at 0x{site:08X} is not to the frame on every pass")
