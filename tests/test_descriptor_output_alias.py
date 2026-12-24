@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+import test_certain_address as certain
 import match
 import report_fixtures
 import match_evidence
@@ -122,7 +123,8 @@ class NativeTests(unittest.TestCase):
 
     def leaf(self,proof,**changes):
         values=dict(arguments={match.ARM_REG_R0:-8},stack=[(False,False,True)]*2,
-            incoming={},protected=frozenset({-8}),words={-8:('pointer',-4)},constants={},
+            incoming={},protected=frozenset({-8}),words={-8:('pointer',-4)},
+            constants={certain.certain_address.KEY+match.ARM_REG_R0:-8},
             frame_base=-8,root_frame=A,site=A+8)
         values.update(changes)
         return proof.check_arguments(C,**values)
@@ -134,6 +136,12 @@ class NativeTests(unittest.TestCase):
             'end':f'0x{D+len(body):08X}','mode':'thumb','instrs':len(body)//2})
         index=self.result[4]+f'{D:08X} {D+len(body):08X} {len(body)} {len(body)//2} return\n'.encode()
         return profile.DescriptorOutputAliasProof(bytes(rom),json.dumps(rows).encode(),index,b'{}')
+
+    def test_no_record_shows_a_note(self):
+        # The walk keeps the notes of certain_address in its constants map; no evidence may show one.
+        buffers=self.result[1]['proof']['buffers']
+        self.assertTrue(any(row['arguments'] for row in buffers['frame_aliases']))
+        self.assertEqual(certain.shown(buffers),[])
 
     def test_natural_original_elf_and_exact_callee_local_pointer(self):
         self.assertEqual(self.original,self.result[8]);self.assertEqual(match.elf_image(self.original)['type'],1)

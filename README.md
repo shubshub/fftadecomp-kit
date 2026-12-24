@@ -1686,7 +1686,8 @@ tracks aligned, full-word pointer stores to definitely allocated local stack
 words. The pointer must also target allocated local storage, never a pushed
 save slot. Reloading a pointer-bearing word restores its register alias;
 partial reads or writes of that word are rejected. A full scalar-word overwrite
-clears the slot's pointer provenance. Deallocating and reallocating storage does
+clears the slot's pointer provenance, if every path has the address it is made
+through (below). Deallocating and reallocating storage does
 not clear that provenance, and a later call with an uncleared pointer slot
 outside the current local frame is rejected.
 
@@ -1715,6 +1716,24 @@ the caller receives those possible aliases instead of treating those registers
 as pointer-free. Subsequent uses require the same bounds and escape checks.
 Aliases in unrestored callee-saved registers, local-frame pointer returns,
 control-register aliases and unproven return addresses are rejected.
+
+So a tracked address may be one that only some paths have. For checking an access
+that is enough, but the walk may not conclude from it that the word was hit
+(`tools/certain_address.py`). It therefore notes which registers hold their address
+on every path. Without that note:
+
+* a store leaves a pointer-bearing word pointer-bearing, and the word does not come
+  to hold the return address, a call target or another exact value;
+* a load does not yield the return address, or the exact value, that the word holds;
+* a copy-helper call initialises nothing for the stack-index analysis, which reads
+  the same from its own state;
+* storing a frame address refuses in the walks that track exact frame words;
+* storing the return address refuses beside a variable stack index, which excludes
+  a word that may hold it.
+
+Before this rule a store through such an address counted on both paths. A function
+that cleared a local pointer on one path only, and then stored through it, could
+overwrite its own return address and still match.
 
 The matcher tries the existing profiles first. A successful version-2 retry
 requires an inspected buffer call and uses its own profile and summary; it does

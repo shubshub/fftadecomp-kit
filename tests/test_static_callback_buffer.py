@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import test_certain_address as certain
 import match
 import match_evidence
 import function_thunk_profile as thunk
@@ -145,6 +146,18 @@ class NativeTests(unittest.TestCase):
         r=self.result
         values=dict(rom=r[6],mapping=r[3],index=r[4],objects=r[5]);values.update(changes)
         return buffers.StaticCallbackBufferProof(**values)
+
+    def test_no_record_shows_a_note(self):
+        # The walk keeps the notes of certain_address in its constants map; no evidence may show one.
+        buffers=self.result[1]['proof']['buffers']
+        self.assertTrue(any(row['arguments'] for row in buffers['callbacks']))
+        self.assertEqual(certain.shown(buffers),[])
+
+    def test_a_note_makes_no_context_of_its_own(self):
+        proof=self.proof()
+        for constants in ({match.ARM_REG_R1:C+1},{match.ARM_REG_R1:C+1,certain.KEY+match.ARM_REG_R0:-4}):
+            proof.check_arguments(B,{match.ARM_REG_R0:-4},[(False,False,True)],{},frozenset(),constants=constants)
+        self.assertEqual(len({context for context in proof.contexts if context[0]==B}),1)
 
     def test_natural_c_original_elf_and_actual_callback_effects(self):
         self.assertEqual(self.original,self.result[8])

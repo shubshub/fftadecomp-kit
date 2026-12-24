@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+import certain_address
 import match
 import owner_graph_profile as graph
 import protected_descriptor_word_profile as descriptor
@@ -74,7 +75,7 @@ class WatchedSwitchPreservationProof(descriptor.ProtectedDescriptorWordProof):
                 'arguments': [list(pair) for pair in sorted(arguments.items())],
                 'incoming': [list(pair) for pair in sorted(incoming.items())],
                 'stack': [list(word) for word in stack], 'protected': sorted(protected),
-                'constants': [list(pair) for pair in sorted((constants or {}).items())],
+                'constants': [list(pair) for pair in sorted(certain_address.plain(constants or {}).items())],
                 'words': [[slot, list(value)] for slot, value in sorted(word_context['words'].items())],
                 'frame_base': word_context['frame_base'], 'root_frame': word_context['root_frame'],
                 'watched': sorted(word_context['watched'])}

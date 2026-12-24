@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+import certain_address
 import match
 import owner_graph_profile as graph
 import protected_descriptor_word_profile as descriptor
@@ -79,7 +80,7 @@ class DescriptorOutputAliasProof(watched.WatchedSwitchPreservationProof):
             'words':[[slot,list(value)] for slot,value in sorted(words.items())],
             'watched':sorted(watched_registers), 'arguments':[list(pair) for pair in sorted(arguments.items())],
             'incoming':[list(pair) for pair in sorted(incoming.items())], 'protected':sorted(protected),
-            'constants':[list(pair) for pair in sorted(constants.items())]}
+            'constants':[list(pair) for pair in sorted(certain_address.plain(constants).items())]}
         self.frame_aliases[json.dumps(row,sort_keys=True)] = row
 
     def frame_observations(self):
