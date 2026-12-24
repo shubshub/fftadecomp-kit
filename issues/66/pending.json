@@ -3199,6 +3199,70 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "efa600d7e1ec9ce1fd55bd9fd74c78b99f400ee8391170a3361251fcdec5289b",
+        "acknowledged_cursor": 8015712977,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "efa600d7e1ec9ce1fd55bd9fd74c78b99f400ee8391170a3361251fcdec5289b",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08099520\",\"who\":\"ship-1\",\"note\":\"small functions, group G4; PR follows\"}",
+          "created_at": "2026-12-24T01:13:41Z",
+          "id": 8015699572,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T01:13:41Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "7e3decb9c352420ef8b480d03c3363d7de50f4fad4fb942e5adf652de145984f",
+        "result": {
+          "address": "0x08099520",
+          "claim_id": 8015699572,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8015699572,
+          "status": "accepted",
+          "who": "ship-1"
+        }
+      },
+      "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "0521a1cbc2730edd545e6c8888c72fe3fb0b246ba8df59b00a064267a16cf7cc",
+        "acknowledged_cursor": 8015712977,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "0521a1cbc2730edd545e6c8888c72fe3fb0b246ba8df59b00a064267a16cf7cc",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0809A0C8\",\"who\":\"ship-1\",\"note\":\"small functions, group G4; PR follows\"}",
+          "created_at": "2026-12-24T01:14:12Z",
+          "id": 8015712977,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T01:14:12Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "7e3decb9c352420ef8b480d03c3363d7de50f4fad4fb942e5adf652de145984f",
+        "result": {
+          "address": "0x0809A0C8",
+          "claim_id": 8015712977,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8015712977,
+          "status": "accepted",
+          "who": "ship-1"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
