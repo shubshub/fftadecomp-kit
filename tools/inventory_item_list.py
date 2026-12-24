@@ -105,16 +105,16 @@ def providers(rom, mapping, index):
     for start,end,digest in (*PROVIDERS, *heap_providers()):
         body = rom[start-match.ROM_BASE:end-match.ROM_BASE]
         if start in (0x080CA900, 0x080CA9E8):
-            # The shipped text index still counts literal halfwords for these two
-            # supporting providers. Check both native spans and decode their CFGs.
+            # Decode the CFGs of these two supporting providers. Both index files
+            # must state the instructions reached, without the literal halfwords.
             from owner_admission_profile import refine
             named.validate_owner(body, start, rom, mapping, index)
             count = refine(body,start,mapping)['instrs']
             expected_count = 106 if start == 0x080CA900 else 62
             entry = next(r for r in entries if int(r['rom'],16) == start)
             annotation = next(r for r in rows if int(r[0],16) == start)
-            require(entry['instrs'] == expected_count == count and int(annotation[3]) in
-                    (count,len(body)//2), 'changed inventory provider instruction accounting')
+            require(entry['instrs'] == expected_count == count == int(annotation[3]),
+                    'changed inventory provider instruction accounting')
         else:
             row = span_record(start,end,entries,rows,rom)
         require(sha256(body).hexdigest() == digest,
