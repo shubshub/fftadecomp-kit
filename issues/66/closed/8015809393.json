@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "3d1f681d904a5ea232a940c65e8f28da0fb75861d5de297e45c8ff329a9fbc1e",
+    "acknowledged_cursor": 8015818168,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "3d1f681d904a5ea232a940c65e8f28da0fb75861d5de297e45c8ff329a9fbc1e",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080D392C\",\"who\":\"ship-1\",\"note\":\"small functions, group G5; PR follows\"}",
+      "created_at": "2026-12-24T01:17:59Z",
+      "id": 8015809393,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-24T01:17:59Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "3c5e4deeb3fe23a33a44d21587f215f76bc028dcc334334e826acfca92021ae1",
+    "result": {
+      "address": "0x080D392C",
+      "claim_id": 8015809393,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8015809393,
+      "status": "accepted",
+      "who": "ship-1"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "2a3c9772e2ba8b87998ec1e8b9334bcb2ddc021407d14fac35f8da943e5ce052",
+    "acknowledged_cursor": 8016711908,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "2a3c9772e2ba8b87998ec1e8b9334bcb2ddc021407d14fac35f8da943e5ce052",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080D392C\",\"who\":\"ship-1\",\"claim_id\":8015809393,\"reason\":\"matched; merged in shubshub/fftadecomp#424\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-24T01:52:52Z",
+      "id": 8016703396,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-24T01:52:52Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "d81d80e90a67d27242f5b11eefa9d6b202c0d738565874fb8d0cb4069b75202f",
+    "result": {
+      "address": "0x080D392C",
+      "claim_id": 8015809393,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8016703396,
+      "status": "accepted",
+      "who": "ship-1"
+    }
+  }
+}
