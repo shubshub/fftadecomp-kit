@@ -2830,7 +2830,9 @@ alias in R0 or R1 is walked as before. Each obligation refuses with
 8. The proof carries no word facts and no word-provenance, callee-frame,
    single-store, forwarded-slot, exact-alternative, BIOS, scratch or runtime
    context (`copy summary excludes word-provenance, callee-frame and other
-   summary contexts`).
+   summary contexts`). The one runtime context it allows is that of the default
+   path's division leaf retry, whose summaries replace only calls of the pinned
+   division runtimes.
 
 After the call, R0 is the destination alias, R3 is the alias src+n when the
 source is local, and an alias in R12 is kept; all three are then checked like
