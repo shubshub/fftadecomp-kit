@@ -98,6 +98,7 @@ from capstone.arm import ARM_REG_R0, ARM_REG_SP
 
 import match
 import named_data_buffer_profile as named
+from frame_access import FrameAccess
 import rom_table_copy_profile as rom_copy
 
 SELECTOR = named.STACK_INDEX_SELECTOR
@@ -138,6 +139,10 @@ ALU_EXPR = {0: "and", 1: "eor", 12: "orr", 13: "mul", 14: "bic"}
 
 class Refusal(ValueError):
     pass
+
+
+class AccessRefusal(Refusal, FrameAccess):
+    """An access whose range is not inside the local array it starts in, with no premise to bound it."""
 
 
 class PremiseRefusal(ValueError):
@@ -867,7 +872,8 @@ class Analysis:
                             self.checked_accesses.add(site)
                             self.records.pop(site, None)
                     else:
-                        self.fail(f"{problem}; {reason}")
+                        if self.check:
+                            raise AccessRefusal(f"stack index: {problem}; {reason}")
                 if not load and lo == hi and problem is None:
                     self.mark(state, lo, width)
         elif base[0] == "A" and (index is None or index[0] == "S" and index[1] == index[2]):

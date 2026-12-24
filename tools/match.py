@@ -76,6 +76,7 @@ import split_join_profile as split_join
 import conflicted_word_profile as conflicted
 import callee_stack_index_profile as callee_index
 import released_scratch_profile as released_scratch
+from frame_access import FrameAccess
 import iwram_image_profile as iwram_image
 import fresh_block_profile as fresh_block
 import call_via_premise_profile as call_via_premise
@@ -3749,7 +3750,7 @@ def stack_alias_assignment(instruction, aliases, depth, constants):
         return None
     offset = assignment[1]
     if not -4 * depth <= offset <= 0:
-        raise ValueError("stack alias arithmetic leaves the tracked frame")
+        raise FrameAccess("stack alias arithmetic leaves the tracked frame")
     return assignment
 
 
@@ -3793,7 +3794,7 @@ def stack_alias_store(stack, pointer_slots, aliases, return_registers,
     """Apply an existing scalar store's bounded stack/provenance effects."""
     if width not in (1, 2, 4) or offset % width or \
             not -4 * len(stack) <= offset or offset + width > 0:
-        raise ValueError("stack-alias access is unaligned or outside the tracked frame")
+        raise FrameAccess("stack-alias access is unaligned or outside the tracked frame")
     pointer_word = offset - offset % 4
     if pointer_word in pointer_slots and width != 4:
         raise ValueError("partial access to a pointer-bearing local word")
@@ -3812,7 +3813,7 @@ def stack_alias_store(stack, pointer_slots, aliases, return_registers,
         pointer_slots[offset] = value
         return True
     if not stack[slot][2]:
-        raise ValueError("stack-alias store overlaps a saved register or return-address word")
+        raise FrameAccess("stack-alias store overlaps a saved register or return-address word")
     stack[slot] = (width == 4 and register in return_registers,
                    stack[slot][1], stack[slot][2])
     pointer_slots.pop(pointer_word, None)
@@ -3845,7 +3846,7 @@ def thumb_stack_alias_stm(instruction, aliases, depth):
         raise ValueError("unsupported stack-alias STM encoding or register list")
     offset = aliases[base]
     if offset % 4 or not -4 * depth <= offset or offset + 4 * len(registers) > 0:
-        raise ValueError("stack-alias STM is unaligned or outside the tracked frame")
+        raise FrameAccess("stack-alias STM is unaligned or outside the tracked frame")
     if any(register in aliases for register in registers):
         raise ValueError("stack aliases cannot be stored or spilled")
     return base, offset, registers
@@ -3873,7 +3874,7 @@ def thumb_stack_alias_ldm(instruction, aliases, depth):
         raise ValueError("unsupported stack-alias LDM encoding or register list")
     offset = aliases[base]
     if offset % 4 or not -4 * depth <= offset or offset + 4 > 0:
-        raise ValueError("stack-alias LDM is unaligned or outside the tracked frame")
+        raise FrameAccess("stack-alias LDM is unaligned or outside the tracked frame")
     return base, offset, registers[0]
 
 
@@ -4170,7 +4171,7 @@ def reserved_overlap(reserved, offset, width):
 def reserved_reach(offset, width, what):
     """The refusal of an access through a frame address that touches a reserved forwarded word."""
     start = f"entry_SP-0x{-offset:X}" if offset < 0 else f"entry_SP+0x{offset:X}"
-    return ValueError(f"{what} reaches a reserved forwarded pointer word ({width} bytes at {start})")
+    return FrameAccess(f"{what} reaches a reserved forwarded pointer word ({width} bytes at {start})")
 
 
 # Every ledger an inspection writes (BufferCallProof._snapshot_ledgers), by name.  The forwarded-slot ledgers are
@@ -4493,7 +4494,7 @@ class BufferCallProof:
         if offset % width or start < 0 or offset + width > 0 or \
                 any(not stack[slot][2]
                     for slot in range(start // 4, (start + width - 1) // 4 + 1)):
-            raise ValueError("buffer access is unaligned or outside allocated local words")
+            raise FrameAccess("buffer access is unaligned or outside allocated local words")
 
     def validate_pointer_value(self, offset, stack):
         self.access(offset, 1, stack)
@@ -5074,7 +5075,7 @@ class BufferCallProof:
                             self.access(source, 4, stack)
                             self.reach_reserved(source, 4)
                             if any(source < slot + 4 and source + 4 > slot for slot in protected):
-                                raise ValueError("buffer access overlaps a pointer-bearing argument slot")
+                                raise FrameAccess("buffer access overlaps a pointer-bearing argument slot")
                         assignment = (base, offset + 4 * len(destinations), base)
                     allowed = {assignment[2]} if assignment is not None else set()
                     loaded = None
@@ -5123,7 +5124,7 @@ class BufferCallProof:
                             self.access(offset, width, stack)
                         self.reach_reserved(offset, width)
                         if any(offset < slot + 4 and offset + width > slot for slot in protected) and not word_load:
-                            raise ValueError("buffer access overlaps a pointer-bearing argument slot")
+                            raise FrameAccess("buffer access overlaps a pointer-bearing argument slot")
                         if instruction.mnemonic.startswith("str") and registers[0] in aliases and not pointer_store:
                             raise ValueError("buffer pointers cannot be stored or spilled")
                         if pointer_store:
@@ -6679,7 +6680,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     forwarded_slots_profile.push(aliases, len(stack), len(stack) - len(registers))
             else:
                 if len(registers) > len(stack):
-                    raise ValueError("pop reads outside the saved stack frame")
+                    raise FrameAccess("pop reads outside the saved stack frame")
                 if any(-4 * len(stack) + 4 * slot in pointer_slots
                        for slot in range(len(registers))):
                     raise ValueError("pointer-bearing local words cannot be popped")
@@ -6701,7 +6702,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 frame_allocations.add(current)
                 stack[:0] = [(False, False, True)] * -adjustment
             elif adjustment > len(stack):
-                raise ValueError("stack-pointer adjustment leaves the tracked frame")
+                raise FrameAccess("stack-pointer adjustment leaves the tracked frame")
             else:
                 del stack[:adjustment]
         if word_mode and (stack_operation or adjustment is not None):
@@ -7010,7 +7011,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                 continue
                             offset += constants[operand.mem.index]
                         if offset % width or not -4 * len(stack) <= offset or offset + width > 0:
-                            raise ValueError("stack-alias access is unaligned or outside the tracked frame")
+                            raise FrameAccess("stack-alias access is unaligned or outside the tracked frame")
                         if forwarded_reserved and reserved_overlap(forwarded_reserved, offset, width):
                             raise reserved_reach(offset, width, f"an own frame address {instruction.mnemonic}")
                         # A partial access to a conflicted word is refused below, as for every pointer-bearing
@@ -7060,7 +7061,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                         buffer_proof.cursor_store(address, current, offset, instruction,
                                                                   aliases, return_registers)
                                         continue
-                                    raise ValueError("stack-frame write is outside the tracked frame")
+                                    raise FrameAccess("stack-frame write is outside the tracked frame")
                                 # A spilled stack address under a variable-index policy is the
                                 # stack-index analysis's to track word by word (frame words).
                                 spilled = registers[0] in aliases and bounded_index is not None and \
@@ -7072,7 +7073,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                     allowed_aliases.add(registers[0])
                                 else:
                                     if not stack[slot][2]:
-                                        raise ValueError("stack-frame store overlaps a saved register or return-address word")
+                                        raise FrameAccess(
+                                            "stack-frame store overlaps a saved register or return-address word")
                                     pointer_slots.pop(offset, None)
                                     if spilled:
                                         allowed_aliases.add(registers[0])
