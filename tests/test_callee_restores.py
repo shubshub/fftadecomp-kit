@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import bios_wrapper_summary_profile as bios
 import callee_restores
 import match
 import named_data_buffer_profile as named_data
@@ -44,12 +45,12 @@ class CalleeRestores(unittest.TestCase):
     def changed(self, numbers, f, **others):
         with self.subTest(f=f):
             answer = self.ask(f, **others)
-            self.assertEqual(answer, (frozenset(numbers), None))
+            self.assertEqual(answer, (frozenset(numbers), None, frozenset()))
 
     def unproved(self, reason, f, **others):
         with self.subTest(f=f):
             answer = self.ask(f, **others)
-            self.assertEqual(answer.changed, ALL)
+            self.assertEqual((answer.changed, answer.swis), (ALL, frozenset()))
             self.assertRegex(answer.reason, reason)
 
     def test_a_register_nobody_writes(self):
@@ -152,6 +153,56 @@ class CalleeRestores(unittest.TestCase):
         self.unproved("no mapped span", "push {lr}\nbl 1f\npop {pc}\n1:\nnop\nbx lr")
         self.unproved("SWI 6", "svc #6\nbx lr")
         self.unproved("SWI 11", "push {lr}\nbl g\npop {r1}\nbx r1", g="svc #0x0b\nbx lr")
+
+    def division(self, f, swis=(6,), pinned=None, number=6, **others):
+        """The answer for ``f`` where ``g`` is pinned as a division wrapper (with other bytes, if given)."""
+        rom = Rom(f=f, **others)
+        data = rom.span(rom.at["g"]) if pinned is None else pinned
+        with patch.dict(bios.WRAPPERS, {rom.at["g"]: ("Div", number, data)}):
+            return callee_restores.survival(rom, rom.at["f"], swis), rom.at["g"]
+
+    def test_the_bios_division_only_when_asked_and_then_named(self):
+        through, wrapper = "push {r4, lr}\nmovs r4, #1\nbl g\npop {r4}\npop {r1}\nbx r1", "svc #6\nadds r0, r1, #0\nbx lr"
+        answer, g = self.division(through, g=wrapper)
+        self.assertEqual(answer, (frozenset(), None, frozenset({(g, 6)})))
+        answer, g = self.division("push {lr}\nbl h\npop {r1}\nbx r1", g=wrapper, h=through)
+        self.assertEqual(answer.swis, {(g, 6)})
+        self.assertRegex(self.division(through, swis=(), g=wrapper)[0].reason or "proved", "SWI 6")
+        # What it leaves in R0-R3 is no entry value.
+        copied = "push {lr}\nadds r2, r5, #0\nmovs r5, #1\nbl g\nadds r5, r2, #0\npop {r1}\nbx r1"
+        self.assertEqual(self.division(copied, g=wrapper)[0].changed, {5})
+        # The premise is not used, and not named, where the proof without it succeeds.
+        self.assertEqual(self.division("movs r4, #1\nbx lr", g=wrapper)[0], ({4}, None, frozenset()))
+
+    def test_the_bios_division_only_in_a_pinned_wrapper(self):
+        through, wrapper = "push {lr}\nbl g\npop {r1}\nbx r1", "svc #6\nbx lr"
+        for answer in (self.division(through, g=wrapper, pinned=b"\x06\xdf\x70\x47\0\0")[0],
+                       self.division("svc #6\nbx lr", g=wrapper)[0],
+                       self.division("push {lr}\nsvc #6\nbl g\npop {r1}\nbx r1", g=wrapper)[0],
+                       self.division(through, g=wrapper, number=7)[0]):
+            self.assertEqual((answer.changed, answer.swis), (ALL, frozenset()))
+            self.assertRegex(answer.reason or "proved", "SWI 6")
+        self.assertRegex(self.division(through, g="svc #7\nbx lr", number=7)[0].reason or "proved", "SWI 7")
+        self.assertEqual({at: row[1:] for at, row in bios.WRAPPERS.items() if row[1] == 6},
+                         {0x08141870: (6, bytes.fromhex("06df7047")), 0x08141874: (6, bytes.fromhex("06df081c7047"))})
+
+    def test_no_other_swi_can_be_allowed(self):
+        rom = Rom(f="bx lr")
+        for swis in ((7,), (11,), (6, 11)):
+            with self.subTest(swis), self.assertRaisesRegex(ValueError, "only SWI 6"):
+                callee_restores.survival(rom, rom.at["f"], swis)
+
+    def test_recursion_and_deep_nesting_are_refused_not_followed(self):
+        through = "push {{lr}}\nbl {}\npop {{r1}}\nbx r1"
+        self.unproved("callee 0x08000000 is recursive", through.format("f"))
+        self.unproved("callee 0x08000000 is recursive", through.format("g"), g=through.format("h"), h=through.format("f"))
+        # One callee inside the other: the last depth that is followed, and the first that is not.
+        limit = callee_restores.MAX_CALLEES
+        for count in (limit, limit + 1, 4 * limit):
+            chain = {f"g{n}": through.format(f"g{n + 1}") for n in range(1, count - 1)}
+            answer = self.ask(through.format("g1"), **chain, **{f"g{count - 1}": "movs r4, #1\nbx lr"})
+            self.assertEqual((answer.changed, answer.reason),
+                             ({4}, None) if count <= limit else (ALL, "too many nested callees"), count)
 
     def test_an_address_outside_the_rom_is_asked_about_anew(self):
         rom, image, asked, resolved = Rom(f="bx lr"), 0x03000100, [], [False]

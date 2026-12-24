@@ -17,17 +17,27 @@ without a mapped span, a SWI (that the BIOS keeps R4-R11 is a GBATEK premise, no
 
 What the proof takes for granted: a store through an address that the callee received or read from memory does
 not reach the callee's own frame, as in every buffer walk (the frame premise).
+
+A callee that divides through the BIOS can be asked about with ``swis=(6,)``.  The proof without it comes first.
+Only if that refuses is SWI 6 followed, and only in a function whose bytes are those of a pinned division wrapper
+(``bios_wrapper_summary_profile.WRAPPERS``).  The answer then names each (function, SWI) it relied on in ``swis``,
+and the report must state SWI_PREMISE for them.
 """
 import collections
 import weakref
 
 import armv4t
+import bios_wrapper_summary_profile as bios
 import match
 import stack_index_frame_words_profile as frame_words
 
 REGISTERS = frozenset(range(4, 12))
-# changed: the numbers in 4-11 that may differ after the call; reason: why nothing is proved, or None.
-Survival = collections.namedtuple("Survival", "changed reason")
+# changed: the numbers in 4-11 that may differ after the call; reason: why nothing is proved, or None;
+# swis: the (function, SWI) pairs the answer relies on, none unless the question allowed the SWI.
+Survival = collections.namedtuple("Survival", "changed reason swis")
+DIVISION = 6
+SWI_PREMISE = ("unproved premise: the BIOS division (SWI 6) returns to its wrapper with R4-R11, SP and LR as they were "
+               "(GBATEK, BIOS Functions)")
 MAX_CALLEES, MAX_STEPS = 64, 16384
 _SCRATCH = frozenset({0, 1, 2, 3, 12, 14})
 _answers = weakref.WeakKeyDictionary()
@@ -37,28 +47,36 @@ class Unproved(ValueError):
     """The walk cannot follow the callee."""
 
 
-def survival(proof, target):
-    """What a call of ``target`` may do to R4-R11, in the ROM and mapping of ``proof`` (a BufferCallProof)."""
+def survival(proof, target, swis=()):
+    """What a call of ``target`` may do to R4-R11, in the ROM and mapping of ``proof`` (a BufferCallProof).
+    ``swis``: () or (6,), the BIOS division, followed only where the proof without it refuses."""
+    allowed = frozenset(swis)
+    if not allowed <= {DIVISION}:
+        raise ValueError("only SWI 6, the BIOS division, can be allowed")
+    if allowed:
+        plain = survival(proof, target)
+        if plain.reason is None:
+            return plain
     answers = _answers.setdefault(proof, {})
-    if target in answers:
-        return answers[target]
+    if (target, allowed) in answers:
+        return answers[target, allowed]
     # The base method: a proof's own span may count each function it is asked for as a dependency of the report.
     # The walk's budgets are its own too, so no answer depends on earlier questions.
-    walk = _Walk(lambda address: match.BufferCallProof.span(proof, address))
+    walk = _Walk(lambda address: match.BufferCallProof.span(proof, address), allowed)
     try:
-        answer = Survival(walk.callee(target)[0], None)
+        answer = Survival(walk.callee(target)[0], None, frozenset(walk.relied_on))
     except Unproved as refusal:
-        answer = Survival(REGISTERS, str(refusal))
+        answer = Survival(REGISTERS, str(refusal), frozenset())
     # An address outside the ROM has bytes only while the proof resolves it (iwram_image_profile): asked again.
     if walk.rom_only:
-        answers[target] = answer
+        answers[target, allowed] = answer
     return answer
 
 
 class _Walk:
-    def __init__(self, span):
+    def __init__(self, span, swis):
         self.span, self.known, self.active, self.steps = span, {}, set(), 0
-        self.rom_only = True
+        self.swis, self.relied_on, self.rom_only = swis, set(), True
 
     def callee(self, address):
         """(changed registers, bytes above its entry SP it may write through SP)."""
@@ -128,7 +146,10 @@ class _Walk:
                 words = {offset: value for offset, value in words.items() if offset >= reach - depth}
                 above = max(above, reach - depth)
             elif raw & 0xFF00 == 0xDF00:                        # swi
-                raise Unproved(f"{name} calls BIOS SWI {raw & 255}")
+                number = raw & 255
+                if number not in self.swis or bios.WRAPPERS.get(address, ())[1:] != (number, data):
+                    raise Unproved(f"{name} calls BIOS SWI {number}")
+                self.relied_on.add((address, number))           # the premise: R4-R11, SP and LR are as before
             elif raw & 0xF000 == 0xD000:                        # conditional branch
                 successors.append(site + 4 + 2 * ((raw & 255) - 2 * (raw & 128)))
             elif raw & 0xF800 == 0xE000:                        # b
