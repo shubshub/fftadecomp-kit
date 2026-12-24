@@ -543,6 +543,22 @@ class WalkTests(unittest.TestCase):
             with self.subTest(attribute=attribute), patch.object(proof, attribute, value), \
                     self.assertRaisesRegex(ValueError, 'excludes word-provenance'):
                 proof.check_call(HELPER, {R0: -16}, stack, constants={R2: 4}, site=OWNER + 8)
+        # The division leaf retry's own runtime summaries are the one summary context allowed beside it; the
+        # selectors' class, which it extends, is not.
+        import signed_remainder_leaf_profile as leaf
+        from runtime_summary_profile import RuntimeSummaries
+        snapshots = proof.rom, proof.copy_summaries.mapping, proof.copy_summaries.index
+        with leaf.activated():
+            summaries = leaf.summaries(*snapshots)
+        before = dict(proof.copy_summaries.observations)
+        with patch.object(proof, 'runtime_summaries', summaries):
+            result = proof.check_call(HELPER, {R0: -16}, stack, constants={R2: 4}, site=OWNER + 12)
+        self.assertEqual(dict(result), {R0: -16})
+        self.assertEqual(len(proof.copy_summaries.observations), len(before) + 1)
+        self.assertEqual(summaries.sites, {})
+        with patch.object(proof, 'runtime_summaries', RuntimeSummaries(*snapshots)), \
+                self.assertRaisesRegex(ValueError, 'excludes word-provenance'):
+            proof.check_call(HELPER, {R0: -16}, stack, constants={R2: 4}, site=OWNER + 8)
         with patch.object(proof, 'stack_arguments', False), self.assertRaisesRegex(ValueError, 'excludes word-provenance'):
             proof.copy_summaries.call(proof, {R0: -16}, stack, {}, frozenset(), constants={R2: 4},
                                       site=OWNER + 8, words={})

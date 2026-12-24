@@ -37,7 +37,11 @@ callee), at a direct `bl` to the helper with a tracked local alias in R0 or R1:
 6. a local source lies in allocated local words and holds no pointer-bearing
    word;
 7. a local source and a local destination are disjoint;
-8. the proof has no word-provenance, callee-frame or other summary context.
+8. the proof has no word-provenance, callee-frame or other summary context,
+   except that the default path's division leaf retry is allowed: its runtime
+   summaries (signed_remainder_leaf_profile) replace only calls of the pinned
+   division runtimes, so every other call keeps the walk's own rules, this one
+   included.
 
 Result: R0 is the destination alias, R3 is the alias src+n when the source is
 local (the helper leaves R3 one past the source), and an alias in R12 is kept.
@@ -451,13 +455,14 @@ class CopySummaries:
 
     def call(self, proof, arguments, stack, incoming, protected, *, constants, site, words):
         """Apply the summary inside BufferCallProof.check_call."""
+        import signed_remainder_leaf_profile as remainder_leaf
         try:
             require(proof.copy_summaries is self and proof.stack_arguments and not words and not (
                 proof.word_provenance or proof.callee_frames or proof.single_word_stores or
                 proof.forwarded_stack_arguments and not proof.default_forwarding or
                 proof.exact_alias_state_budget is not None or
                 proof.bios_fill_proof is not None or proof.discarded_exit_scratch is not None or
-                proof.runtime_summaries is not None),
+                proof.runtime_summaries is not None and not remainder_leaf.is_summaries(proof.runtime_summaries)),
                 'copy summary excludes word-provenance, callee-frame and other summary contexts')
             require(type(site) is int, 'copy summary requires an actual direct call site')
             import match
