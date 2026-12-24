@@ -443,6 +443,38 @@
           "who": "ship-1"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "7aea63f2f1b427a11b6874112e49e08e1841a62f05874de639d8194641e6fe8b",
+        "acknowledged_cursor": 8029907091,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "7aea63f2f1b427a11b6874112e49e08e1841a62f05874de639d8194641e6fe8b",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08119D74\",\"who\":\"ship-1\",\"note\":\"PR follows (X2)\"}",
+          "created_at": "2026-12-24T10:34:06Z",
+          "id": 8029907091,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-24T10:34:06Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "f76a43c044592745e9f10bac9785ac0d299c7bc7f62650cd82f441a324922e8f",
+        "result": {
+          "address": "0x08119D74",
+          "claim_id": 8029907091,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8029907091,
+          "status": "accepted",
+          "who": "ship-1"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
