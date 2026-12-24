@@ -356,6 +356,32 @@ int func_08000200(u16 value)""").replace("    return", "    func_08000500(func_0
         self.assertIsNone(report)
         self.assertNotIn(leaf.OPEN_RETRY, output)
 
+    def test_which_owners_open_the_run_for_a_refused_callee(self):
+        # The link refuses an addressed runtime before any walk could note a callee's division, so the condition
+        # is asked directly.
+        args = base.argparse.Namespace(mode="thumb", control_flow_profile="ordinary", label=None)
+        self.addCleanup(leaf.NOTES.clear)
+        for notes, names, opens in (
+                ([("refused", CALLEES, CALLEES + 4)], ("func_08000400",), True),
+                ([("refused", CALLEES, CALLEES + 4)], ("func_08000400", "__modsi3"), True),
+                ([("refused", CALLEES, CALLEES + 4)], ("func_08000400", "func_08142950"), False),
+                ([("refused", CALLEES, CALLEES + 4)], ("func_08142B28",), False),
+                ([("missing", CALLEES, None)], ("func_08000400",), False), ([], ("func_08000400",), False)):
+            with self.subTest(notes=notes, names=names), patch("library_units._selectors", return_value=[]):
+                leaf.NOTES.clear()
+                leaf.NOTES.update(notes)
+                original = {"symbols": [{"name": name, "section": None} for name in names]}
+                self.assertEqual(leaf.POLICY.applies_open(args, None, original), opens)
+
+    def test_a_structural_refusal_is_no_missing_record(self):
+        # The signed records turn such a refusal of the sign pass into "no record".  The open run asks the pass
+        # again before it marks the site.
+        root = self.fixture("structural", PLAIN_OWNER, (("func_08000400", SITES["signed_variable"]),))
+        self.assertEqual(base.cli(root)[0], 0)
+        with patch.object(leaf, "sign_guarded_sites", side_effect=ValueError("a structural refusal")):
+            status, output = base.cli(root)
+        self.assertIn("a structural refusal", str(status), output)
+
     def test_completion_needs_a_summarised_site(self):
         class Proof:
             stack_index_retry, callee_index_retries, store_bounds = None, set(), None
