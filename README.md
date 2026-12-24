@@ -5205,15 +5205,17 @@ address in any argument register (other than the query's R1 buffer) or stored
 anywhere, an unknown private index, sub-word private access, an unbalanced or
 unrestored frame, an uncovered instruction, or more than 65,536 abstract
 states. After any call only R0 is defined (the query's count or an ordinary
-result): reading R1-R3, R12 or LR before redefining it refuses, because the
-pinned collector leaves R2 at out+4n, which for n = 13 addresses the word after
-the buffer. Ordinary calls and external accesses keep the usual returning ABI
-and noninterference premises; an ordinary callee may read the caller frame only
-as its own stack-passed arguments (a premise). Because a callee may store into
-those slots, the initialized words from SP become unknown after each ordinary
-call; the report records how many there were. Direct calls to the pinned
-dependencies refuse. The report records the contract identities, each query
-site and buffer offset, the counts executed and the private reads and writes.
+result): reading R1-R3, R12 or LR before redefining it refuses, and so does
+pushing it, because the pinned collector leaves R2 at out+4n, which for n = 13
+addresses the word after the buffer. A private address in LR at the return
+refuses as it does in R0-R3 and R12. Ordinary calls and external accesses keep
+the usual returning ABI and noninterference premises; an ordinary callee may
+read the caller frame only as its own stack-passed arguments (a premise).
+Because a callee may store into those slots, the initialized words from SP
+become unknown after each ordinary call; the report records how many there
+were. Direct calls to the pinned dependencies refuse. The report records the
+contract identities, each query site and buffer offset, the counts executed and
+the private reads and writes.
 The list bound, physical memory permission and termination are not proved.
 
 ### Buffer owners that copy constant ROM tables to the stack

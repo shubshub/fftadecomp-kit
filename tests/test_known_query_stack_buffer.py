@@ -172,6 +172,35 @@ class KnownQueryStackBufferTests(unittest.TestCase):
             # mov r0,sp before the frame release; pop {r1}; bx r1
             owner.verify(**straight(post=(0x4668,), epilogue=(0xbc02, 0x4708)))
 
+    def test_private_address_in_lr_at_return_refuses(self):
+        epilogue = (0xbc02, 0x4708)               # pop {r1}; bx r1
+        owner.verify(**straight(post=(0x4686,), epilogue=epilogue))      # mov lr,r0: the count
+        with self.assertRaisesRegex(ValueError, 'escapes through a return register'):
+            owner.verify(**straight(post=(0x46ee,), epilogue=epilogue))  # mov lr,sp
+
+    def test_push_of_a_register_a_call_left_undefined_refuses(self):
+        # The query leaves a stack address in R2.  A push would carry it past the checks on every
+        # other use: `push {r2}; pop {r0}` returned it to the caller.
+        epilogue = (0xbc02, 0x4708)               # pop {r1}; bx r1
+        for name, post in (('r1', (0xb402, 0xbc01)),              # push {r1}; pop {r0}
+                           ('r2', (0xb404, 0xbc01)),
+                           ('r2 back into r2', (0xb404, 0xbc04)),
+                           ('r3', (0xb408, 0xbc01)),
+                           ('lr', (0xb500, 0xbc01)),
+                           ('r0 and r2', (0xb405, 0xbc09)),       # push {r0,r2}; pop {r0,r3}
+                           ('r2 after another call', (B, 0xb404, 0xbc01))):
+            with self.subTest(pushed=name), self.assertRaisesRegex(ValueError, 'push stores a register'):
+                owner.verify(**straight(post=post, epilogue=epilogue))
+        for name, post in (('the count', (0xb401, 0xbc08)),       # push {r0}; pop {r3}
+                           ('r2 written first', (0x2200, 0xb404, 0xbc01)),
+                           ('r4, never touched by a call', (0xb410, 0xbc10))):
+            with self.subTest(admitted=name):
+                owner.verify(**straight(post=post, epilogue=epilogue))
+
+    def test_push_before_the_query_is_admitted(self):
+        # push {r3}; pop {r3}; mov r1,sp: R3 holds the owner's own argument.
+        owner.verify(**straight(pre=(0xb408, 0xbc08, 0x4669)))
+
     def test_subword_private_access_refuses(self):
         for post in ((0x466b, 0x8818),            # mov r3,sp; ldrh r0,[r3]
                      (0x466b, 0x2000, 0x7018)):   # mov r3,sp; movs r0,#0; strb r0,[r3]
