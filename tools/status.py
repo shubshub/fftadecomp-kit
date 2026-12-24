@@ -58,6 +58,7 @@ import typed_switch_outgoing_frame as typed_switch_frame
 import switch_pool_outgoing_frame as pool_switch_frame
 import switch_data_thunks
 import divsi3_profile as divsi3
+import division_premise_profile as division_premise
 import resource_abort
 from rompath import rom_path
 
@@ -598,6 +599,7 @@ def collect(root, verify, quiet=False, write_reports=False, jobs=1, worker_proce
     # a unit in late ROM counts its verified late functions
     unit_problems, unit_summary = library_units.status_summary(root, fns, matched_main | late_matched, CODE_END)
     problems.extend(unit_problems)
+    problems.extend(division_premise.status_problems(root))
     if progress is not None and unit_summary is not None:
         progress["library_units"] = unit_summary
     return total_fns, len(matched_main), spans["total"], spans["matched"], problems, late_f, late_b

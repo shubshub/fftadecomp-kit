@@ -1677,7 +1677,11 @@ def _report_matches(report, root, address):
         # policy active; every other report replays with it off.
         if not remainder_leaf.replayable(report):
             return False
-        with remainder_leaf.activated(remainder_leaf.open_report(report)):
+        try:
+            run = remainder_leaf.premise.replay(report, root, address)
+        except (OSError, ValueError) as error:
+            return _refused("division premise", error)
+        with remainder_leaf.activated(remainder_leaf.open_report(report), run):
             return _report_matches(report, root, address)
     import library_units
     if not library_units.report_admitted(report, root, address):
