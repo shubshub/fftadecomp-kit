@@ -87,6 +87,12 @@ The same text from any other walk, another text from these branches, and
 any selector run keep the plain refusal.  ``RUNTIME_WALK.enabled = False``
 restores it everywhere.
 
+The same goes for the branches' refusals of a variable index into a local array
+(``INDEX_WALK_TEXTS``): on every other path they start the default stack-index
+retry, which needs the buffer proof these branches lack.  The division retry
+has one, and its walk runs the stack-index retry as usual.
+``INDEX_WALK.enabled = False`` restores them.
+
 An owner with function literals is verified on main's function-literal path:
 the frameless function-address proof, then the function-literal buffer
 proofs (``FunctionBufferCallProof``, through verify_function_buffers or the
@@ -146,6 +152,10 @@ QUOTIENT_SWITCH_EXCLUSION = "signed quotient beside a jump table requires a fram
 # The plain walk's refusal of a stack alias held across a call in R0-R3/R12 (verify_leaf_instructions), which
 # main marks when one of its four plain runtime branches raises it (RuntimeWalkRefusal).
 RUNTIME_WALK_TEXT = "stack aliases cannot cross calls in caller-clobbered registers"
+# Its refusals of a variable index into a local array: the default stack-index retry's triggers, which that walk, having
+# no buffer proof, cannot retry itself (default_stack_index_profile.TRIGGERS; a test holds the two equal).
+INDEX_WALK_TEXTS = ("unsupported stack-alias use or escape", "unsupported stack-address materialization",
+                    "stack-alias index is not a known constant")
 SIGNED = frozenset(("__divsi3", NAME))
 DIVISION_SUMMARY_SCHEMA = "thumb-compiler-division-numeric-leaf-summary-v1"
 DIVISION_FIELD = "* buffer division runtime"
@@ -252,6 +262,21 @@ class RuntimeWalkPolicy:
 RUNTIME_WALK = RuntimeWalkPolicy()
 
 
+class IndexWalkPolicy:
+    """The same for a plain runtime branch's refusal of a variable index into a local array (``INDEX_WALK_TEXTS``);
+    ``enabled = False`` keeps the plain refusal."""
+
+    enabled = True
+
+
+INDEX_WALK = IndexWalkPolicy()
+
+
+def runtime_walk_texts():
+    """The refusals of a plain runtime branch that start the retry."""
+    return ((RUNTIME_WALK_TEXT,) if RUNTIME_WALK.enabled else ()) + (INDEX_WALK_TEXTS if INDEX_WALK.enabled else ())
+
+
 class LiteralPolicy:
     """Function-literal owners on the function-literal buffer proofs (``hosts_literals``);
     ``enabled = False`` restores the exclusion of function literals."""
@@ -282,7 +307,7 @@ def direct_call(rom, site, target):
 
 
 class RuntimeWalkRefusal(ValueError):
-    """``RUNTIME_WALK_TEXT`` raised inside main's plain branch for ``runtime``; its text is unchanged."""
+    """One of ``runtime_walk_texts`` raised inside main's plain branch for ``runtime``; its text is unchanged."""
 
     def __init__(self, text, runtime):
         super().__init__(text)
@@ -290,9 +315,9 @@ class RuntimeWalkRefusal(ValueError):
 
 
 def runtime_walk(error, runtime):
-    """main's refusal ``error`` from its plain branch for compiler ``runtime``, marked when it is the
-    exact stack-alias refusal; any other refusal is returned unchanged."""
-    if not RUNTIME_WALK.enabled or type(error) is not ValueError or str(error) != RUNTIME_WALK_TEXT or \
+    """main's refusal ``error`` from its plain branch for compiler ``runtime``, marked when it is one of
+    ``runtime_walk_texts``; any other refusal is returned unchanged."""
+    if type(error) is not ValueError or str(error) not in runtime_walk_texts() or \
             runtime not in ENTRIES:
         return error
     return RuntimeWalkRefusal(str(error), runtime)
@@ -387,8 +412,8 @@ class Policy:
         quotient_switch = DIVISION.enabled and type(error) is ValueError and \
             str(error).startswith(f"{QUOTIENT_SWITCH_EXCLUSION}: ")
         # A plain runtime branch's marked stack-alias refusal, for a runtime the retry binds.
-        branch_walk = RUNTIME_WALK.enabled and type(error) is RuntimeWalkRefusal and \
-            str(error) == RUNTIME_WALK_TEXT and error.runtime in names()
+        branch_walk = type(error) is RuntimeWalkRefusal and str(error) in runtime_walk_texts() and \
+            error.runtime in names()
         if not self.enabled or _ACTIVE.get() or gate is not None or \
                 type(error) is not ValueError and not branch_walk or \
                 str(error) not in (EXCLUSION,) + (DIVISION_EXCLUSIONS if DIVISION.enabled else ()) and \

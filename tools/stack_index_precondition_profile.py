@@ -252,6 +252,7 @@ class Policy:
         self.owner, self.size = owner, size
         self.selector = selector
         self.owner_switch = None    # a complete, canonical call-free owner dispatch
+        self.tables = None          # the default path's owner with its own jump tables (OwnerSwitch), calls and all
         self.forwarding = None      # v2: the buffer proof whose forwarded-slot facts bind the owner
         self.callee_watch = None    # the buffer proof whose ROM and mapping check callees (#350)
         self.derivations = set()
@@ -328,7 +329,7 @@ class Policy:
                                                for register, offsets in found.items()}
                                         for site, found in self.returned.items()},
                               callee_watch=self.callee_watch, pass_partition=self.pass_partition,
-                              named_values=self.named_values,
+                              named_values=self.named_values, tables=self.tables,
                               far_jumps={instruction.address: instruction.far_jump_target
                                          for instruction in instructions
                                          if getattr(instruction, "far_jump_target", None) is not None})
@@ -692,6 +693,8 @@ class Analysis:
         self.naming = None
         self.switch_site = None
         self.switch_edges = ()
+        # {dispatch: successors} of an owner's own jump tables, authenticated by its OwnerSwitch; set by prove_words.
+        self.transfers = {}
         # The far jumps the core walk took (far_jump_profile), site -> target; set by prove_words.
         self.far_jumps = {}
         thresholds = {0, MASK}
@@ -1073,10 +1076,10 @@ class Analysis:
         state = state.copy()
         r = lambda n: n & 7
         follow = site + 2
-        if site == self.switch_site:
+        if site == self.switch_site or site in self.transfers:
             # The authenticated MOV PC,Rm preserves all general registers and flags.
             self.scalar_use(state, ((raw >> 3) & 15,), "a switch destination")
-            return [(target, state.copy()) for target in self.switch_edges]
+            return [(target, state.copy()) for target in self.successors(site)]
         if raw & 0xF800 == 0xF000:
             second = self.halfword(site + 2)
             if second & 0xF800 != 0xF800:
@@ -1376,6 +1379,8 @@ class Analysis:
     def successors(self, site):
         if site == self.switch_site:
             return self.switch_edges
+        if site in self.transfers:
+            return self.transfers[site]
         raw = self.halfword(site)
         if raw & 0xF800 == 0xF000:
             import far_jump_profile as far_jump
@@ -1495,7 +1500,7 @@ def forwarded_lines(evidence):
 
 def prove(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
           forwarding=None, spills=frozenset(), callee_span=None, returned=None, callee_watch=None,
-          carry_callee_saved=True, far_jumps=None, pass_partition=None, named_values=None):
+          carry_callee_saved=True, far_jumps=None, pass_partition=None, named_values=None, tables=None):
     import stack_index_frame_words_profile as frame_words
 
     def attempt(partitioned, naming=None):
@@ -1503,7 +1508,7 @@ def prove(data, address, verified_sites, derivations, accesses, copies, *, selec
         return frame_words.prove(functools.partial(prove_words, callee_watch=callee_watch,
                                                    carry_callee_saved=carry_callee_saved,
                                                    far_jumps=far_jumps, partitioned=partitioned,
-                                                   naming=naming),
+                                                   naming=naming, tables=tables),
                                  data, address, verified_sites, derivations, accesses, copies,
                                  selector=selector, forwarding=forwarding, spills=spills,
                                  callee_span=callee_span, returned=returned or {})
@@ -1516,11 +1521,12 @@ def prove(data, address, verified_sites, derivations, accesses, copies, *, selec
 
 def prove_words(data, address, verified_sites, derivations, accesses, copies, *, selector=SELECTOR,
                 forwarding=None, analysis_type=None, leaf_switch=None, callee_watch=None,
-                carry_callee_saved=True, far_jumps=None, partitioned=False, naming=None):
+                carry_callee_saved=True, far_jumps=None, partitioned=False, naming=None, tables=None):
     """One analysis; ``analysis_type`` (frame words) replaces the plain one when given.
 
     ``partitioned``: the pass-partition retry (stack_index_pass_partition_profile).
-    ``naming``: the named-values attempt's names, (site, register) (stack_index_named_values_profile)."""
+    ``naming``: the named-values attempt's names, (site, register) (stack_index_named_values_profile).
+    ``tables``: the bound OwnerSwitch of a default-path owner with its own jump tables."""
     from scroll_wave_table_index import OWNER, ScrollWaveAnalysis
     scroll_wave = address == OWNER and selector == SELECTOR and analysis_type is None
     factory = ScrollWaveAnalysis if scroll_wave else analysis_type or Analysis
@@ -1541,6 +1547,14 @@ def prove_words(data, address, verified_sites, derivations, accesses, copies, *,
             refuse("bounded-index switch requires its exact authenticated call-free owner")
         analysis.switch_site = leaf_switch.record["transfer"]
         analysis.switch_edges = tuple(leaf_switch.record["successors"])
+    if tables is not None:
+        # The dispatches, and the BLs inside the owner that its walk takes as jumps, from the authenticated record.
+        from owner_switch_buffer_profile import OwnerSwitch
+        if type(tables) is not OwnerSwitch or leaf_switch is not None or scroll_wave or \
+                tables.key[:2] != (bytes(data), address) or set(verified_sites) != tables.instructions:
+            refuse("a variable index beside a jump table requires the authenticated owner and its complete graph")
+        analysis.transfers = tables.transfers()
+        analysis.far_jumps = {**analysis.far_jumps, **tables.branches, **tables.far_jumps}
     sites = analysis.syntactic_sites()
     if sites - set(verified_sites) - {site + 2 for site in sites
                                        if analysis.halfword(site) & 0xF800 == 0xF000} or \

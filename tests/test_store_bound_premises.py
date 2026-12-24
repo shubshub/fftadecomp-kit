@@ -833,12 +833,16 @@ class OwnerSwitchTests(unittest.TestCase):
         self.assertEqual(self.refusal(f, store_bound_premises=self.entry(site, 2)), self.trigger(site))
 
     def test_the_passes_have_no_stack_index_retry(self):
-        # Alone, the variable index refuses on the owner switch walk, and the retry of the plain walk takes it.
+        # Alone, the variable index refuses on the owner switch walk, and that walk's own stack-index retry takes it.
         # Behind the trigger it keeps the trigger: the store-bound passes are the owner switch walk, no wider, and
         # an admitted owner's two passes never enter that retry either.
         import default_stack_index_profile as default_index
-        alone = self.refusal(self.fixture(case1=self.INDEXED), store_bound_premises=None)
+        import owner_switch_buffer_profile as owner_switch
+        indexed = self.fixture(case1=self.INDEXED)
+        with patch.object(owner_switch.OWNER_SWITCH_INDEX, "enabled", False):
+            alone = self.refusal(indexed, store_bound_premises=None)
         self.assertTrue(default_index.POLICY.triggered(ValueError(alone)), alone)
+        self.assertIsNotNone(self.prove(indexed, store_bound_premises=None)[1].stack_index_retry)
         f, site = self.owner(case1=self.INDEXED)
         with patch.object(default_index, "walk", side_effect=AssertionError("a stack-index retry")), \
                 patch.object(default_index, "retry", side_effect=AssertionError("a stack-index retry")):

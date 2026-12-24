@@ -385,8 +385,8 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
     dma_fills, a fresh dma_fill_profile.Fills, goes to the plain path's walk; the
     function-literal path has no DMA fill rule, so a DMA source store there stays refused.
     premises, the decomp's reviewed stack-index premise file, serves the default stack-index
-    retry (default_stack_index_profile) of the two plain walks below; the owner switch, the
-    menu list frame and the map record loader keep their own walks.
+    retry (default_stack_index_profile) of the two plain walks and of the owner switch walk below;
+    the menu list frame and the map record loader keep their own walks.
     store_bound_premises, the decomp's reviewed callee store-bound file (or None without one),
     serves the reviewed store-bound retry (store_bound_premise_profile) of the plain-path walk and
     of the plain proof's owner switch walk, whose passes keep that walk's own rules (no stack-index
@@ -489,13 +489,18 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
         try:
             instructions = run(proof)
         except ValueError as error:
-            if store_bound_premises is False or schema != SCHEMA:
-                raise
-            # The reviewed callee store bounds, the only retry of the plain proof's owner switch walk: each
-            # pass is that same walk, which has no stack-index retry.  Any other refusal is raised unchanged.
+            import default_stack_index_profile as default_index
             import store_bound_premise_profile as store_bound
-            instructions, proof = store_bound.retry(error, rebuild, run, data, address, premises,
-                                                    store_bound_premises, stack_index=False)
+            if store_bound_premises is not False and schema == SCHEMA and store_bound.triggered(error) is not None:
+                # The reviewed callee store bounds, for the plain proof only: each pass is that same walk,
+                # without the stack-index retry.
+                instructions, proof = store_bound.retry(error, rebuild, run, data, address, premises,
+                                                        store_bound_premises, stack_index=False)
+            elif rebuild is not None and owner_switch.OWNER_SWITCH_INDEX.enabled:
+                # A variable stack index, on either proof.  Any other refusal is raised unchanged.
+                instructions, proof = default_index.retry(error, run, rebuild, data, address, premises)
+            else:
+                raise
     elif schema == FUNCTION_SCHEMA:
         walk = lambda candidate: match.verify_leaf_instructions(
             data, address, True, calls, buffer_proof=candidate, menu_list_frame=frame)
