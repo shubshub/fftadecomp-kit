@@ -1671,6 +1671,15 @@ def _report_matches(report, root, address):
     """report_matches for a report whose standing frame premise line is already checked and removed."""
     if not valid_match_verdict(report):
         return False
+    import route_levels
+    try:
+        level = route_levels.selected(report)
+    except ValueError:
+        return False
+    if level != route_levels.active():
+        # A report a route level admitted replays with that level on, every other report with none.
+        with route_levels.switched(level):
+            return _report_matches(report, root, address)
     import signed_remainder_leaf_profile as remainder_leaf
     if remainder_leaf.selected(report) and not remainder_leaf.active():
         # A default-path signed remainder leaf report replays its plain buffer schema with the

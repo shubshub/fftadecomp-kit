@@ -44,6 +44,7 @@ import m4a_track_switch as music
 import modsi3_profile as modsi3
 import divsi3_profile as divsi3
 import division_switch_profile as division_switches
+import route_levels
 import signed_remainder_leaf_profile as remainder_leaf
 import division_premise_profile as division_premise
 import signed_divmod_profile as signed_divmod
@@ -6548,7 +6549,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                             # registers loaded with a certain one (certain_address)
         certain = lambda register: certain_address.certain(buffer_proof, dict(incoming_state[3]),
                                                            dict(incoming_state[2]), register)
-        if bounded_index is not None and (pointer_slots or words or any(
+        if bounded_index is not None and (pointer_slots and not bounded_index.hold(pointer_slots) or words or any(
                 saved_return and not saved_slot for saved_return, saved_slot, _ in stack)):
             raise ValueError(RETURN_WORD_INDEX)
         call_alternatives = None
@@ -9231,6 +9232,7 @@ def main():
                 report_text = standing_premise.carry(report_text, ROOT, addr)
             except (OSError, ValueError) as error:
                 sys.exit(f"standing frame premise not carried: {error}")
+            route_levels.require_named(report_text)
         if args.check_report:
             # what status.py --verify requires of a MATCH: the saved report is exactly the one this run
             # would write (a source that does not match keeps its verdict and compares nothing)
@@ -9267,7 +9269,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(route_levels.run(main))
     except resource_abort.ResourceAbort as abort:
         # Stopped for its memory use: neither a match nor a refusal (its own exit code; rerun).
         sys.exit(resource_abort.leave(abort))

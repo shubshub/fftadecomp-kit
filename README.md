@@ -5814,6 +5814,58 @@ The report lists the names, with the range proved for a named addend:
 ```
 `stack_index_named_values_profile.POLICY.enabled = False` takes the rule off.
 
+#### Route levels: a variable index that only loads, beside a held stack address
+
+While the retry's policy is attached, the walk refuses a local word that holds a
+stack address ("variable stack indices exclude pointer-bearing or
+return-carrying local words"): a store through the index could overwrite that
+word unseen. Frame words track such words in many functions, but refuse others,
+for example when a callee that addresses its own frame runs while the word is
+held. If the function never stores through a variable index, the reason for the
+refusal is gone.
+
+`tools/route_levels.py` runs the whole default route again after it has refused,
+once per level, with one more rule switched on:
+
+* A function the route admits is never run at a level, so its report does not
+  change. If no level admits, the route's own refusal is printed.
+* Each level has a trigger on the text of the route's own refusal. The levels run
+  in order, one at a time, never two together.
+* Only a refusal ("compile failed") leads to a level. A run that stops without a
+  verdict (exit status 79), an error and any other exit end the run at once.
+* A request to review premise rows ends the run too, and so does an entry that does
+  not hold or that nothing needs. If a level says so, its text is printed.
+
+Level 1 (`read-only-stack-index-v1`) runs when the default stack-index retry of
+the function itself has refused. The walk then keeps its held stack addresses, and the
+function is admitted only when, on the final access ranges (the hulls over the
+passes, where loops were analysed pass by pass):
+
+1. every variable stack access is a load, proved in range or under a reviewed
+   premise row as in the retry. A variable store refuses even where it cannot
+   reach a held word;
+2. no such load touches a word that held a stack address at any point of the
+   function, before or after the load. For a premised load the whole array counts;
+3. the plain analysis alone proves the accesses, without frame words and without a
+   premise row that names a value by the instruction that reads it.
+
+These refusals stay at level 1: a local word that carries the return address, a
+stack address stored through another stack address, an indexed address that was
+loaded back from a held word, and a variable index in a function whose caller
+forwards reserved words to it. A walked callee gets no level.
+
+The report of a function that level 1 admits has two more lines, which are bound
+like the other buffer proof lines. Replay runs at the level the report names, and
+a report that names an unknown level fails it. The retry admits nothing at a level
+that it admits without one, so replay also refuses a level that the retry does not
+need. `match.py` writes no report of a match that does not name the level it was
+made at:
+
+```
+* buffer route level: 1 `read-only-stack-index-v1`, tried after the whole default route refused
+* buffer stack index held words: local words that hold a stack address at some point: entry_SP-0x18; every variable stack access of the function is a load, and none of the ranges above touches them
+```
+
 #### On the default path: a call-free body refused over its own frame address in IP
 
 agbcc can hoist a local array's base into IP (R12) before a loop and never
