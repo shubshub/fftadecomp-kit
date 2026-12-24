@@ -218,6 +218,25 @@ class RuleTests(unittest.TestCase):
         with patch.object(retry_tests.default_index.IndexPolicy, 'clear_of_held', lambda *arguments: None):
             self.assertIn('R1@0x', self.refusal(body(0x9406, *HOLD, *index, *load(8)), 1) or 'admitted')
 
+    def test_an_address_that_only_one_path_has_counts_as_one(self):
+        def maybe(register, word):                  # register = r4 (heap); if (r5) register = sp + 4 * word
+            return 0x1c20 | register, 0x2d00, 0xd000, 0xa800 | register << 8 | word
+        clear = (0x2000, 0x2100, 0x2300)
+        # sp+20 holds an address, and a number is stored over it on one path only
+        overwritten = (*HOLD, *maybe(3, 5), 0x601d, *clear)
+        self.assert_level_one_only(body(*overwritten, *load(8)))
+        self.assert_never(body(*overwritten, *load(20)), 'which held a stack address')
+        # the address reaches sp+20 on one path only
+        possible = (0x9305, *maybe(1, 4), 0x9105, CALLEE, *clear)
+        self.assert_level_one_only(body(*possible, *load(8)))
+        self.assert_never(body(*possible, *load(20)), 'which held a stack address')
+        # an address stored through such an address, and a variable load from one
+        self.assert_never(body(0xa904, *maybe(3, 5), 0x6019, CALLEE, *clear, *load(8)),
+                          'stack aliases cannot be stored or spilled')
+        self.assert_never(body(*HOLD, *maybe(3, 2), 0x5d58, 0x6020), 'lacks one stack-derived base')
+        # sp+24 is written only through one: it does not count as initialised
+        self.assert_never(body(*HOLD, *maybe(3, 6), 0x601d, *clear, *load(24)), 'uninitialised')
+
     def test_a_proved_range_of_a_call_result_counts_as_the_analysis_s_own(self):
         # stack_index_call_results_profile: a leaf that returns R0 & 3 bounds the index; no premise, no name.
         leaf = 0x08014200
