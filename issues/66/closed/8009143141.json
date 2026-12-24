@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "cb05bd2114cbd8d188938f4da7338e9f15e0b9f90e9fa8191938ce705f897ea3",
+    "acknowledged_cursor": 8009153883,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "cb05bd2114cbd8d188938f4da7338e9f15e0b9f90e9fa8191938ce705f897ea3",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0809CAF4\",\"who\":\"match24\",\"note\":\"hand match in progress\"}",
+      "created_at": "2026-12-23T21:16:23Z",
+      "id": 8009143141,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-23T21:16:23Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "1222576749b5ec960f5e6b10ce877ad767a37f0fbe069ce6d251a4e840be0dc6",
+    "result": {
+      "address": "0x0809CAF4",
+      "claim_id": 8009143141,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8009143141,
+      "status": "accepted",
+      "who": "match24"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "e8cca754d0ecc992284e01e8c7ada4264f6f339e2469f9622cab1de0007614be",
+    "acknowledged_cursor": 8021455721,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "e8cca754d0ecc992284e01e8c7ada4264f6f339e2469f9622cab1de0007614be",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0809CAF4\",\"who\":\"match24\",\"claim_id\":8009143141,\"reason\":\"matched; merged in shubshub/fftadecomp#449\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-24T05:08:11Z",
+      "id": 8021455721,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-24T05:08:11Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "57f8fa8cfc30eb0fd832fac2ddb4572a643c1bf4580becbac9ed3767090ee19f",
+    "result": {
+      "address": "0x0809CAF4",
+      "claim_id": 8009143141,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8021455721,
+      "status": "accepted",
+      "who": "match24"
+    }
+  }
+}
