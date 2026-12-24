@@ -1,9 +1,1 @@
-[
-  {
-    "address": "0x0814860C",
-    "reason": "ROM contains a dead u16 load (ldrh r0,[r3], overwritten two instructions later). It is what pushes h into r3 and forces the frame; agbcc deletes any unused load, so no plausible C reproduces it. Only inert if/else does, which plausible.py rejects. Same mechanism as 0x0814862C - see Parked/0814860C/README.md.",
-    "released_at": "2026-10-18T08:38:51Z",
-    "who": "opencode",
-    "tried": "~20 spellings for a dead load (all compile to nothing); corrected struct layout gives exact store instructions; inert if/else reaches 22/32 bytes but is rejected"
-  }
-]
+[]
