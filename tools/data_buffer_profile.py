@@ -777,6 +777,7 @@ FIELDS = ("* source", "* verification", "* source SHA-256", "* stack frame", "* 
           "* buffer stack index named values",
           "* buffer stack index premise", "* buffer stack index premise rests on",
           "* buffer stack index frame words",
+          "* buffer stack index held words", "* buffer route level",
           # callee_stack_index_profile.FIELDS (callee_stack_index_profile.lines)
           "* buffer callee stack index", "* buffer callee stack index access",
           "* buffer callee stack index initialisation", "* buffer callee stack index pass partition",

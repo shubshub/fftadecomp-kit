@@ -295,6 +295,11 @@ class Policy:
         self.accesses.add(instruction.address)
         return True
 
+    def hold(self, slots):
+        """Whether the walk may go on while these local words hold stack addresses: never, except where a
+        route level says so (default_stack_index_profile.IndexPolicy)."""
+        return False
+
     def defer_spill(self, instruction):
         """`str Rd,[sp,#k]` of an exact stack address: frame words track the word instead."""
         import stack_index_frame_words_profile as frame_words

@@ -56,6 +56,7 @@ from pathlib import Path
 
 import match
 import reviewed_rows
+import route_levels
 import stack_index_call_results_profile as call_results
 import stack_index_named_values_profile as named_values
 import stack_index_pass_partition_profile as pass_partition
@@ -84,6 +85,7 @@ class RetryPolicy:
 
 
 POLICY = RetryPolicy(True)
+READ_ONLY = route_levels.READ_ONLY_INDEX.number     # the route level of a variable index that only loads beside a held stack address
 
 
 class IndexPolicy(stack_index.Policy):
@@ -104,13 +106,47 @@ class IndexPolicy(stack_index.Policy):
             lambda callee: None if self.callee_span is None else self.callee_span(callee),
             leaf.entries() if leaf.is_summaries(getattr(proof, "runtime_summaries", None)) else (), self.pass_partition)
         self.named_values = named_values.Retry()
+        self.read_only = False      # set by retry below: the owner only, never a walked callee
+        self.held = set()           # entry-SP offsets of the local words that ever held a stack address
 
     def applies(self, address, data):
         return address == self.owner and bytes(data) == self.data
 
+    def hold(self, slots):
+        """At the read-only level the core keeps its pointer slots; every word that ever is one counts (R2)."""
+        if self.read_only:
+            self.held.update(slots)
+        return self.read_only
+
+    def defer_spill(self, instruction):
+        return not self.read_only and super().defer_spill(instruction)
+
+    def clear_of_held(self, evidence):
+        """The read-only level's condition, on the final accesses: only loads, none over a word that ever held a
+        stack address, and no help from the frame-words analysis or from named values."""
+        if not self.held:
+            stack_index.refuse("read-only index: no local word holds a stack address")
+        if "frame_words" in evidence:
+            stack_index.refuse("read-only index: the frame-words analysis takes part, which this level excludes")
+        if "named_values" in evidence:
+            # The analysis takes an address reloaded from a held word for a number, so a name could stand for one.
+            stack_index.refuse("read-only index: a premise row names a value, which this level excludes")
+        reads = [(self.owner + site, kind, low, high + width)
+                 for site, kind, width, low, high, _ in evidence["accesses"]]
+        reads += [(row["site"], row["kind"], *row["array_entry_sp"]) for row in evidence["preconditions"]]
+        for site, kind, low, high in reads:
+            if kind != "load":
+                stack_index.refuse(f"read-only index: the variable {kind} at 0x{site:08X} is not a load")
+            for word in sorted(self.held):
+                if low < word + 4 and word < high:
+                    stack_index.refuse(f"read-only index: the load at 0x{site:08X} may read the local word at "
+                                       f"entry-SP{word:+d}, which held a stack address")
+
     def finish(self, data, address, instructions, copies):
         evidence = super().finish(data, address, instructions, copies)
         with self.replaced_refusal():
+            if self.read_only:
+                self.clear_of_held(evidence)
             self.admit_loads_only(evidence)
         premises = stack_index.parse_premises(self.premises)    # a malformed file is an error of its own
         with self.replaced_refusal():
@@ -178,6 +214,7 @@ def retry(error, walk, make_proof, data, address, premises):
     if proof.index_policy is not None or proof.stack_index_retry is not None or not proof.stack_arguments:
         raise ValueError("default stack-index retry requires a fresh stack-argument buffer proof")
     proof.index_policy = IndexPolicy(address, data, premises, proof)
+    proof.index_policy.read_only = route_levels.active() == READ_ONLY
     # The #350 callee walk, with this proof's ROM and mapping, checks every call made while R4-R11
     # hold a ranged address; without it IndexPolicy refuses such a call.
     proof.index_policy.callee_watch = proof
@@ -194,7 +231,22 @@ def retry(error, walk, make_proof, data, address, premises):
         "copies": sorted([site, destination, count]
                          for site, (destination, count) in copies(proof).items()),
         "evidence": json.loads(json.dumps(proof.index_policy.evidence, sort_keys=True))}
+    if proof.index_policy.read_only:
+        proof.stack_index_retry["read_only_beside"] = sorted(proof.index_policy.held)
+    if route_levels.active():
+        refused_without_level(error, walk, make_proof, data, address, premises)
     return instructions, proof
+
+
+def refused_without_level(error, walk, make_proof, data, address, premises):
+    """A report that names a route level says that the route refused without it.  Replay runs at the named level
+    only, so the retry itself makes sure: the same retry without the level must refuse."""
+    with route_levels.switched(0):
+        try:
+            retry(error, walk, make_proof, data, address, premises)
+        except ValueError:
+            return
+    raise ValueError(f"{error}; default stack-index retry: admitted without route level {route_levels.active()}")
 
 
 def lines(record):
@@ -217,6 +269,11 @@ def lines(record):
     out.extend(call_results.lines(evidence))
     out.extend(named_values.lines(evidence))
     out.extend("* buffer " + line[2:] for line in stack_index.precondition_lines(evidence))
+    if "read_only_beside" in record:
+        words = ", ".join(f"entry_SP{word:+#x}" for word in record["read_only_beside"])
+        out += [route_levels.line(READ_ONLY), "* buffer stack index held words: local words that hold a stack address at "
+                f"some point: {words}; every variable stack access of the function is a load, and none of the ranges "
+                "above touches them"]
     return out
 
 
