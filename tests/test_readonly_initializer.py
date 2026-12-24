@@ -95,6 +95,43 @@ void func_08000200(u16 value)
 """
 # The struct copy's callee writes two halfwords and leaves no frame address in R1 at its return.
 STRUCT_STORES = "strh r0, [r1]\nstrh r0, [r1, #6]\nmovs r1, #0\nbx lr"
+# The same two copies in one case of an owner with its own jump table (0x0807D240's struct assignment and
+# 0x0803197C's initialisers), and the second beside a function literal, which takes the relinked route.
+SWITCH = """    switch (value) {
+    case 0:
+        data_02000000[1]%(member)s = 3;
+        break;
+    case 1: {
+%(body)s
+        break;
+    }
+    case 2:
+        data_02000000[1]%(member)s = 5;
+        break;
+    case 3:
+        data_02000000[2]%(member)s = 6;
+        break;
+    case 4:
+        data_02000000[2]%(member)s = 7;
+        break;
+    }
+}
+"""
+SWITCH_STRUCT = STRUCT_COPY[:STRUCT_COPY.index("    Record copy;")] + SWITCH % dict(member=".second", body="""\
+        Record copy;
+
+        copy = data_02000000[1];
+        func_08000400(value, &copy);
+        data_02000000[0].second = copy.second;""")
+SWITCH_INITIALISER = HEADER + """extern void func_08000400(u16 value, u16 *out);
+void func_08000200(u16 value)
+{
+""" + SWITCH % dict(member="", body="""\
+        u16 ticks[4] = {58, 82, 270, 270};
+
+        func_08000400(value, ticks);
+        data_02000000[0] = ticks[0];""")
+SWITCH_LITERAL = SWITCH_INITIALISER.replace("data_02000000[1] = 5;", "*(void **)data_02000000 = (void *)func_08000400;")
 # No typed object: the plain stack-buffer route, which carries no binding.
 PLAIN = """typedef unsigned short u16;
 extern void func_08000400(u16 value, u16 *out);
@@ -147,6 +184,10 @@ def targets_of(original):
             name = item["name"]
             targets[name] = HELPER if name == "memcpy" else objects[name] if name in objects else int(name[5:], 16)
     return targets
+
+
+def targets_of_names(original):
+    return [item["name"] for item in original["symbols"] if item["name"] and not item["section"]]
 
 
 def build(root, source, callee=data_calls.STORES, table=TABLE):
@@ -390,6 +431,64 @@ class NativeTests(unittest.TestCase):
         patch_rom(root, {HELPER + 40: bytes([rom[HELPER - BASE + 40] ^ 1])})
         self.assertFalse(self.replays(report, root))
         self.refused(root, "compiler memcpy requires the canonical pinned copy helper at 0x081443FC")
+
+    def test_the_copy_is_bound_beside_the_owner_s_jump_table(self):
+        import owner_switch_literal_profile as owner_literals
+        for name, source, callee, initialised in (
+                ("switch-struct", SWITCH_STRUCT, STRUCT_STORES, False),
+                ("switch-initialiser", SWITCH_INITIALISER, data_calls.STORES, True),
+                ("switch-literal", SWITCH_LITERAL, data_calls.STORES, True)):
+            with self.subTest(name=name):
+                root = build(self.base / name, source, callee)
+                runner = match.Runner(match.DEFAULT_CC, root=root, wsl_path=match.DEFAULT_WSL_PATH, timeout=120)
+                with runner.workspace() as workspace:
+                    original = compiled(root, workspace, runner)
+                self.assertIn("memcpy", [item["name"] for item in original["symbols"] if not item["section"]])
+                code, output, report = data_calls.run(root)
+                self.assertEqual(code, 0, output)
+                self.assertIn("verdict MATCH - byte identical", output)
+                found = manifest(report)
+                self.assertEqual(readonly.MANIFEST_KEY in found, initialised)
+                self.assertIn(f"func_{HELPER:08X}", [called for _, called in found["calls"]])
+                self.assertTrue(any(line.startswith("* buffer owner switch: ") for line in report.splitlines()))
+                self.assertEqual(owner_literals.MANIFEST_KEY in found, name == "switch-literal")
+                self.assertTrue(self.replays(report, root))
+                rom = (root / "baserom.bin").read_bytes()
+                patch_rom(root, {HELPER + 40: bytes([rom[HELPER - BASE + 40] ^ 1])})
+                self.assertFalse(self.replays(report, root))
+                self.refused(root, "compiler memcpy requires the canonical pinned copy helper at 0x081443FC")
+
+    def test_a_switch_link_that_does_not_opt_in_keeps_the_memcpy_refusal(self):
+        root = build(self.base / "switch-unopted", SWITCH_STRUCT, STRUCT_STORES)
+        runner = match.Runner(match.DEFAULT_CC, root=root, wsl_path=match.DEFAULT_WSL_PATH, timeout=120)
+        rom, mapping, objects = [(root / name).read_bytes() for name in
+                                 ("baserom.bin", "config/functions.json", "config/data_symbols.json")]
+        with runner.workspace() as workspace:
+            original = compiled(root, workspace, runner)
+
+            def link(**options):
+                return match.link_calls(runner, workspace, arguments(), original, A, mapping, len(rom), rom, objects, {},
+                                        switch_relocations={}, allow_switch_data=True, **options)
+            with self.assertRaisesRegex(ValueError, "call target must be an undefined addressed function"):
+                link()
+            _, calls, _ = link(readonly_initializer={})
+        self.assertIn(HELPER, calls.values())
+
+    def test_only_the_compiler_s_memcpy_gets_the_binding_beside_a_jump_table(self):
+        # agbcc's own memset for a zero initialiser has no pinned routine here
+        cleared = SWITCH_INITIALISER.replace("u16 ticks[4] = {58, 82, 270, 270};", "unsigned char ticks[7] = {0};").replace(
+            "func_08000400(value, ticks);", "func_08000400(value, (u16 *)ticks);")
+        root = Path(self.base / "switch-memset")
+        for folder in ("src", "include", "config", "symbols", "build"):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        for path in ("config/data_symbols.json", "config/functions.json", "symbols/functions.txt", "baserom.bin",
+                     "include/types.h"):
+            (root / path).write_bytes((self.copied / path).read_bytes())
+        (root / "src/08000200.c").write_text(cleared)
+        runner = match.Runner(match.DEFAULT_CC, root=root, wsl_path=match.DEFAULT_WSL_PATH, timeout=120)
+        with runner.workspace() as workspace:
+            self.assertIn("memset", targets_of_names(compiled(root, workspace, runner)))
+        self.refused(root, "call target must be an undefined addressed function")
 
     def test_pointer_initialisers_and_second_sections_refuse(self):
         for name, source, message in (
