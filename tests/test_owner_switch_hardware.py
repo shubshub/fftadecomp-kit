@@ -218,6 +218,38 @@ class Assembled(unittest.TestCase):
             data_buffer.numeric_hardware(**arguments, branches_expected=dict(far.far_jumps),
                                          owner_switch=self.forged(far, far_jumps={}))
 
+    def test_the_other_word_classes_beside_far_jumps(self):
+        # bios_controls and bios_fill_value_words ask for the same graph, so they now run beside far jumps.  Both
+        # follow straight code only, so a use behind a far jump is not found.  A far jump to the very next
+        # instruction is an edge like straight code to the control class, and it changes no register but LR.
+        import types
+        import bios_fill_value_words as fill_values
+        fill = 0x03FF03FF
+        away = 'bl over\nskip: movs r0, #3\nb done\nover: '
+        for name, first, second, controls, values in (
+                ('straight', '', '', 1, 1), ('the call behind a far jump', '', away, 0, 0),
+                ('the store before one', away, '', 1, 0),
+                ('the call behind a jump to the next instruction', '', 'bl over\nover: ', 1, 0)):
+            f = self.fixture(
+                case0='movs r0, #0\nbl done', case2=('beq skip\n' if away in (first, second) else '') + 'movs r0, #2\nbl default',
+                case1=f'ldr r0, value\nstr r0, [sp]\n{first}ldr r2, control\nmov r0, sp\n{second}bl child\nmovs r0, #0',
+                extra=f'.balign 4, 0\nvalue: .word 0x{fill:08X}\ncontrol: .word 0x{CONTROL:08X}\n')
+            switch, arguments = self.walked(f)
+            self.assertEqual(len(switch.far_jumps), 3 if first or second else 2)
+            calls, words = self.cpuset(arguments['calls']), arguments['words']
+            site, = [at for at, target in calls.items() if target == CPUSET]
+            # sp+0 of `push {r4, lr}; sub sp, #8`, from the entry SP.
+            record = dict(site=site, target=CPUSET, control=[CONTROL, 0xFFFFFFFF ^ CONTROL], source=[-16, 4])
+            proof = types.SimpleNamespace(bios_summaries=types.SimpleNamespace(memory={0: record}))
+            for classify, value, taken in ((data_buffer.bios_controls, CONTROL, controls), (fill_values.classify, fill, values)):
+                offset = self.offset(f, value)
+                with self.subTest(name, value=hex(value)):
+                    ask = lambda: [row[:2] for row in classify(f['data'], A, f['mapping'], arguments['instructions'], calls,
+                                                               words, [offset], proof, owner_switch=switch)]
+                    self.assertEqual(ask(), [[offset, value]] * taken)
+                    with patch.object(data_buffer.FAR_JUMP_HARDWARE, 'enabled', False):
+                        self.assertEqual(ask(), [])
+
     def test_a_bl_that_is_no_far_jump_still_refuses(self):
         # Refused before any word is classified: LR read after the jump, and a target inside an instruction.
         for name, case, message in (
