@@ -77,6 +77,7 @@ import split_join_profile as split_join
 import conflicted_word_profile as conflicted
 import callee_stack_index_profile as callee_index
 import released_scratch_profile as released_scratch
+import certain_address
 from frame_access import FrameAccess
 import iwram_image_profile as iwram_image
 import fresh_block_profile as fresh_block
@@ -3791,9 +3792,16 @@ def thumb_incoming_narrow_read(instruction, data, address, depth):
     return ARM_REG_R0 + register, offset, width
 
 
+# A word that may hold the return address counts here, also one stored through an address that only some paths have.
+RETURN_WORD_INDEX = "variable stack indices exclude pointer-bearing or return-carrying local words"
+
+
 def stack_alias_store(stack, pointer_slots, aliases, return_registers,
-                      offset, width, register, *, pointer_proof=None):
-    """Apply an existing scalar store's bounded stack/provenance effects."""
+                      offset, width, register, *, pointer_proof=None, certain=True):
+    """Apply an existing scalar store's bounded stack/provenance effects.
+
+    ``certain``: the address holds on every path here (certain_address).  Otherwise the store may miss the word: a
+    pointer-bearing word stays one, and the word does not come to hold the return address."""
     if width not in (1, 2, 4) or offset % width or \
             not -4 * len(stack) <= offset or offset + width > 0:
         raise FrameAccess("stack-alias access is unaligned or outside the tracked frame")
@@ -3806,6 +3814,8 @@ def stack_alias_store(stack, pointer_slots, aliases, return_registers,
         if type(pointer_proof) is not ConditionalLocalBufferProof or \
                 pointer_proof.policy not in PAYLOAD_FIELDS or width != 4:
             raise ValueError("stack aliases cannot be stored or spilled")
+        if not certain:
+            raise ValueError(certain_address.STORED)
         value = aliases[register]
         if value % 4 or register in return_registers:
             raise ValueError("payload pointer store requires aligned local-pointer provenance")
@@ -3816,9 +3826,10 @@ def stack_alias_store(stack, pointer_slots, aliases, return_registers,
         return True
     if not stack[slot][2]:
         raise FrameAccess("stack-alias store overlaps a saved register or return-address word")
-    stack[slot] = (width == 4 and register in return_registers,
+    stack[slot] = (certain and width == 4 and register in return_registers,
                    stack[slot][1], stack[slot][2])
-    pointer_slots.pop(pointer_word, None)
+    if certain:
+        pointer_slots.pop(pointer_word, None)
 
 
 def thumb_stack_alias_stm(instruction, aliases, depth):
@@ -4504,7 +4515,9 @@ class BufferCallProof:
     def argument_constants(self, constants):
         # The default path's exact call-via targets (call_via_target_profile): only the plain and
         # function-literal proofs carry their callers' call-target facts into a walked callee.
-        return call_via.argument_constants(constants) if call_via.active(self) else {}
+        facts = call_via.argument_constants(constants) if call_via.active(self) else {}
+        # Only a walk of exact frame words asks in a callee which addresses are certain.
+        return {**facts, **certain_address.arguments(constants)} if self.word_provenance else facts
 
     def extra_constant(self, instruction, data, address, constants):
         # getattr: a proof a profile builds without this constructor has no entries (fresh_block_profile).
@@ -4919,6 +4932,8 @@ class BufferCallProof:
                 depth = states[current][1]
                 constants = dict(states[current][2])
                 words = dict(states[current][3])
+                formed = reloaded = ()      # (register, source) of an address made from another one; registers
+                                            # loaded with a certain one (certain_address)
                 if bounded:
                     next_counts = states[current][6]
                     if current in bounded:
@@ -5056,7 +5071,7 @@ class BufferCallProof:
                         context={'address':address, 'call_site':site, 'frame_base':frame_base,
                             'arguments':sorted(arguments.items()), 'incoming':sorted(incoming.items()),
                             'protected':sorted(protected), 'watched':sorted(watched)}):
-                    pass
+                    formed = tuple((register, register) for register in written)      # the written-back base
                 else:
                     assignment = register_alias_assignment(instruction, aliases)
                     if self.callee_frames:
@@ -5087,6 +5102,8 @@ class BufferCallProof:
                         loaded, word_constant, word_load, pointer_store = self.word_memory(
                             instruction, aliases, constants, stack, words,
                             frame_base-4*depth, protected, root_frame=root_frame)
+                        if loaded is not None and certain_address.through(self, constants, aliases, instruction):
+                            reloaded = (loaded[0],)
                     if self.callee_frames and pointer_store:
                         allowed.add(operands[0].reg)
                     for operand in operands:
@@ -5165,6 +5182,7 @@ class BufferCallProof:
                         if assignment[0] in (ARM_REG_SP, ARM_REG_PC, ARM_REG_LR):
                             raise ValueError("buffer pointer cannot overwrite a control register")
                         aliases[assignment[0]] = assignment[1]
+                        formed = ((assignment[0], assignment[2]),)
                     if loaded is not None:
                         aliases[loaded[0]] = loaded[1]
                 if current in finite_transfers:
@@ -5210,6 +5228,9 @@ class BufferCallProof:
                 else:
                     # A far jump the callee's walk took goes to its target (far_jump_profile).
                     successors = far_jump.successors(instruction)
+                if self.word_provenance and certain_address.joined(self):
+                    certain_address.step(constants, aliases, (states[current][0], states[current][2]),
+                                         certain_address.changed(instruction, written), formed, reloaded)
                 if self.callee_frames:
                     if len(stack) * 4 > 4096 or frame_base - 4 * depth != -4 * len(stack):
                         raise ValueError("callee live stack exceeds its exact bounded frame")
@@ -6515,9 +6536,13 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
         if cursor is not None and current == cursor.store:
             cursor.check_store(iteration, aliases, stack, constants, pointer_slots, return_registers)
         word_mode = buffer_proof is not None and buffer_proof.word_provenance
+        formed = reloaded = ()              # (register, source) of an address made from SP or from another one;
+                                            # registers loaded with a certain one (certain_address)
+        certain = lambda register: certain_address.certain(buffer_proof, dict(incoming_state[3]),
+                                                           dict(incoming_state[2]), register)
         if bounded_index is not None and (pointer_slots or words or any(
                 saved_return and not saved_slot for saved_return, saved_slot, _ in stack)):
-            raise ValueError("variable stack indices exclude pointer-bearing or return-carrying local words")
+            raise ValueError(RETURN_WORD_INDEX)
         call_alternatives = None
         operands = instruction.operands
         registers = tuple(operand.reg for operand in operands if operand.type == ARM_OP_REG)
@@ -6874,6 +6899,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 context={'address':address, 'frame_base':-4*len(stack),
                     'protected':sorted(pointer_slots), 'return_registers':sorted(return_registers)}):
             return_registers.difference_update(instruction.regs_access()[1])
+            formed = tuple((register, register) for register in instruction.regs_access()[1])   # the written-back base
             successors = (current + instruction.size,)
         else:
             if CS_GRP_JUMP in instruction.groups:
@@ -6886,6 +6912,8 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 if word_mode:
                     loaded_alias, word_constant, _, _ = buffer_proof.word_memory(
                         instruction, aliases, constants, stack, words, -4*len(stack), frozenset(pointer_slots), root_frame=address)
+                    if loaded_alias is not None and certain_address.through(buffer_proof, constants, aliases, instruction):
+                        reloaded = (loaded_alias[0],)
                 if ARM_REG_PC in written:
                     raise ValueError("unresolved program-counter write")
                 if ARM_REG_SP in written:
@@ -6931,8 +6959,10 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     for index, register in enumerate(stored_registers):
                         if guarded_live_aliases:
                             buffer_proof.access(offset + 4 * index, 4, stack)
+                        if bounded_index is not None and register in return_registers and not certain(base):
+                            raise ValueError(RETURN_WORD_INDEX)     # the word may carry it
                         stack_alias_store(stack, pointer_slots, aliases, return_registers,
-                                          offset + 4 * index, 4, register)
+                                          offset + 4 * index, 4, register, certain=certain(base))
                     allowed_aliases.add(base)
                     assignment = (base, offset + 4 * len(stored_registers), base)
                 ldm = thumb_stack_alias_ldm(instruction, aliases, len(stack)) if thumb else None
@@ -6956,13 +6986,14 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                         if kind == 'pointer':
                             buffer_proof.validate_pointer_value(value, stack)
                             loaded_alias = (destination, value)
+                            reloaded = (destination,) if certain(base) else ()
                         elif kind == 'constant':
-                            loaded_constant = value
+                            loaded_constant = value if certain(base) else None
                         else:
                             raise ValueError("descriptor LDM reload has unsupported word provenance")
                     elif offset in pointer_slots:
                         loaded_alias = (destination, pointer_slots[offset])
-                    if stack[slot][0]:
+                    if stack[slot][0] and certain(base):
                         assigned_return = destination
                     allowed_aliases.add(base)
                     assignment = (base, offset + 4, base)
@@ -7031,11 +7062,15 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                             if instruction.mnemonic.startswith("ldr"):
                                 loaded_alias = (registers[0], pointer_slots[pointer_word])
                         if instruction.mnemonic.startswith("str"):
+                            if bounded_index is not None and width == 4 and registers[0] in return_registers and \
+                                    not certain(operand.mem.base):
+                                raise ValueError(RETURN_WORD_INDEX)     # the word may carry it
                             stored_pointer = stack_alias_store(stack, pointer_slots, aliases, return_registers,
-                                              offset, width, registers[0], pointer_proof=buffer_proof)
+                                              offset, width, registers[0], pointer_proof=buffer_proof,
+                                              certain=certain(operand.mem.base))
                             if stored_pointer:
                                 allowed_aliases.add(registers[0])
-                        elif width == 4 and stack[slot][0]:
+                        elif width == 4 and stack[slot][0] and certain(operand.mem.base):
                             assigned_return = registers[0]
                     if operand.mem.base == ARM_REG_PC:
                         if instruction.mnemonic != "ldr" or operand.mem.index:
@@ -7123,6 +7158,7 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                     constants[ldm[2]] = loaded_constant
                 if assignment is not None:
                     aliases[assignment[0]] = assignment[1]
+                    formed = ((assignment[0], assignment[2]),)
                 if loaded_alias is not None:
                     aliases[loaded_alias[0]] = loaded_alias[1]
                 if assigned_return is not None:
@@ -7131,6 +7167,9 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                 raise ValueError("unproven program-counter stack return")
             successors = (current + instruction.size,)
         edges[current] = successors
+        if certain_address.joined(buffer_proof):
+            certain_address.step(constants, aliases, (incoming_state[2], incoming_state[3]),
+                                 certain_address.changed(instruction, instruction.regs_access()[1]), formed, reloaded)
         outgoing = (frozenset(return_registers), tuple(stack), tuple(sorted(aliases.items())),
                     tuple(sorted(constants.items())), tuple(sorted(pointer_slots.items())), tuple(sorted(words.items())))
         if call_alternatives is not None:

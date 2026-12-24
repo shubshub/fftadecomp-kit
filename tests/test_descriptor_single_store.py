@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+import certain_address
 import match
 import report_fixtures
 import match_evidence
@@ -83,7 +84,8 @@ class NativeTests(unittest.TestCase):
 
     def leaf(self,proof,**changes):
         values=dict(arguments={match.ARM_REG_R0:-16},stack=[(False,False,True)]*4,
-            incoming={},protected=frozenset(),words={-16:('pointer',-8)},constants={},
+            incoming={},protected=frozenset(),words={-16:('pointer',-8)},
+            constants={certain_address.KEY+match.ARM_REG_R0:-16},
             frame_base=-16,root_frame=A,site=A+8)
         values.update(changes)
         return proof.check_arguments(C,**values)
@@ -105,14 +107,43 @@ class NativeTests(unittest.TestCase):
         proof=self.proof();stm=instruction('01c2') # stm r2!,{r0}, generic fixture
         for source,constant,expected in ((-4,None,('pointer',-4)),(None,9,('constant',9)),(None,None,None)):
             with self.subTest(expected=expected):
-                aliases={match.ARM_REG_R2:-8};constants={};facts={-8:('constant',3),-4:('constant',1)}
+                aliases={match.ARM_REG_R2:-8};facts={-8:('constant',3),-4:('constant',1)}
                 slots={-8:-4};stack=[(False,False,True)]*2
                 if source is not None:aliases[match.ARM_REG_R0]=source
+                constants={certain_address.KEY+register:offset for register,offset in aliases.items()}
                 if constant is not None:constants[match.ARM_REG_R0]=constant
                 proof.apply_single_store(stm,aliases,constants,stack,facts,pointer_slots=slots,root_frame=A)
                 self.assertEqual(aliases[match.ARM_REG_R2],-4)
                 self.assertEqual(facts.get(-8),expected);self.assertEqual(facts[-4],('constant',1))
                 self.assertEqual(slots,{-8:-4} if source is not None else {})
+
+    def test_a_base_only_some_paths_have_ends_and_sets_no_fact(self):
+        # The store may miss the word: the pointer-bearing word stays one, and no path-dependent value is recorded.
+        proof=self.proof();stm=instruction('01c2')
+        aliases={match.ARM_REG_R2:-8};facts={-8:('constant',3),-4:('constant',1)};slots={-8:-4}
+        proof.apply_single_store(stm,aliases,{match.ARM_REG_R0:9},[(False,False,True)]*2,facts,pointer_slots=slots,root_frame=A)
+        self.assertEqual((facts,slots,aliases[match.ARM_REG_R2]),({-4:('constant',1)},{-8:-4},-4))
+        for known in ((),(match.ARM_REG_R0,),(match.ARM_REG_R2,)):
+            aliases={match.ARM_REG_R2:-8,match.ARM_REG_R0:-4}
+            with self.subTest(known=known),self.assertRaisesRegex(ValueError,certain_address.STORED):
+                proof.apply_single_store(stm,aliases,{certain_address.KEY+register:aliases[register] for register in known},
+                    [(False,False,True)]*2,{},pointer_slots={},root_frame=A)
+
+    def test_the_written_back_base_stays_certain(self):
+        # push {lr}; sub sp, #8; mov r2, sp; movs r0, #7; stmia r2!, {r0}; stmia r2!, {r0}; movs r2, #0; add sp, #8; pop {r1}; bx r1
+        proof=self.proof();data=bytes.fromhex('00b582b06a46072001c201c2002202b002bc0847')
+        notes,real=[],certain_address.step
+        def step(constants,aliases,*rest):
+            real(constants,aliases,*rest);notes.append(constants.get(certain_address.KEY+match.ARM_REG_R2))
+        with patch.object(certain_address,'step',step):
+            match.verify_leaf_instructions(data,A,True,buffer_proof=proof)
+        self.assertEqual([note for note in notes if note is not None],[-12,-12,-8,-4])
+
+    def test_a_record_shows_no_note(self):
+        stores=self.result[1]['proof']['buffers']['single_word_stores']
+        numbers=[number for row in stores for number,_ in row['before']['constants']]
+        self.assertTrue(stores)
+        self.assertFalse([number for number in numbers if certain_address.is_note(number)])
 
     def test_bounds_control_stale_and_unknown_base_refuse(self):
         proof=self.proof();stm=instruction('01c2')

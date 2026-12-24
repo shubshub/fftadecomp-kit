@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
+import test_certain_address as certain
 import match
 import match_evidence
 import owner_admission_profile as owner
@@ -179,6 +180,12 @@ class NativeTests(unittest.TestCase):
             watched=(watched,), site=A+8)
         values.update(changes)
         return proof.check_arguments(D, **values)
+
+    def test_no_record_shows_a_note(self):
+        # The walk keeps the notes of certain_address in its constants map; no evidence may show one.
+        buffers=self.result[1]['proof']['buffers']
+        self.assertTrue(buffers['switch_contexts'])
+        self.assertEqual(certain.shown(buffers),[])
 
     def test_natural_original_elf_and_every_finite_case(self):
         self.assertEqual(self.result[8], self.original)

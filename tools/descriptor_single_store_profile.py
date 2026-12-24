@@ -1,6 +1,7 @@
 """One exact Thumb STMIA word with bounded stack provenance and writeback."""
 import json
 
+import certain_address
 import match
 import descriptor_output_alias_profile as output
 
@@ -45,14 +46,16 @@ class _SingleStoreEffects:
         _, offset, registers = match.thumb_stack_alias_stm(instruction,{base:aliases[base]},len(stack))
         self.access(offset,4,stack)
         source = registers[0]
+        certain = certain_address.certain(self, constants, aliases, base)
         value = None
         if source in aliases:
             self.validate_pointer_value(aliases[source],stack)
+            certain_address.check_stored(self, constants, aliases, source, base)
             value = ('pointer',aliases[source])
-        elif source in constants:
+        elif source in constants and certain:
             value = ('constant',constants[source])
         before = {'aliases':[list(pair) for pair in sorted(aliases.items())],
-                  'constants':[list(pair) for pair in sorted(constants.items())],
+                  'constants':[list(pair) for pair in sorted(certain_address.plain(constants).items())],
                   'words':[[slot,list(fact)] for slot,fact in sorted(words.items())]}
         for slot in tuple(words):
             if offset < slot+4 and offset+4 > slot:
@@ -60,7 +63,8 @@ class _SingleStoreEffects:
         if value is not None:
             words[offset] = value
         if pointer_slots is not None:
-            pointer_slots.pop(offset,None)
+            if certain:             # else the store may miss the word, which stays pointer-bearing
+                pointer_slots.pop(offset,None)
             if value is not None and value[0]=='pointer':
                 pointer_slots[offset] = value[1]
         slot = (offset+4*len(stack))//4

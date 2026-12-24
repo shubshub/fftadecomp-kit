@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+import certain_address
 import match
 import report_fixtures
 import match_evidence
@@ -95,8 +96,9 @@ class NativeTests(unittest.TestCase):
 
     def test_two_contexts_different_stored_callback_cannot_share_effects(self):
         proof=self.proof();stack=[(False,False,True)]*3
+        # The caller's walk has the descriptor's address on every path (certain_address).
         kwargs=dict(arguments={match.ARM_REG_R0:-12},stack=stack,incoming={},protected=frozenset({-12}),
-                    frame_base=-12,root_frame=A,constants={})
+                    frame_base=-12,root_frame=A,constants={certain_address.KEY+match.ARM_REG_R0:-12})
         proof.check_arguments(B,words={-12:('pointer',-4),-8:('constant',C+1)},**kwargs)
         with self.assertRaisesRegex(ValueError,'outside allocated local words'):
             proof.check_arguments(B,words={-12:('pointer',-4),-8:('constant',D+1)},**kwargs)

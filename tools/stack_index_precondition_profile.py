@@ -1072,7 +1072,8 @@ class Analysis:
         floor = -4 * depth(state)
         if destination < floor or destination + count > 0:
             refuse("ROM copy destination leaves the frame")
-        self.mark(state, destination, count)
+        if state.regs[0] == exact_alias(destination):
+            self.mark(state, destination, count)        # else only some paths copy there (certain_address)
         return exact_alias(destination)
 
     def step(self, state, site):

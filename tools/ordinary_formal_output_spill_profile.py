@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import certain_address
 import match
 import owner_graph_profile as graph
 import function_thunk_profile as thunk
@@ -50,11 +51,12 @@ class FormalOutputSpillProof(frames.DescriptorOutputAliasProof):
                            instructions=len(instructions), partition=partition))
         return list(instructions.values()), {}
 
-    def check_call(self, address, aliases, stack, slots=None, *, site=None, words=None, **kwargs):
+    def check_call(self, address, aliases, stack, slots=None, *, constants=None, site=None, words=None, **kwargs):
         arguments = {reg:offset for reg,offset in aliases.items() if reg in match.CALLER_CLOBBERED}
         if set(arguments) != {match.ARM_REG_R2} or slots or words:
             raise ValueError('formal output requires only one register R2 local output, no descriptor words')
-        return super().check_call(address, aliases, stack, site=site)
+        # No constant of the caller is used in the callee, only that every path here passes this address.
+        return super().check_call(address, aliases, stack, constants=certain_address.arguments(constants or {}), site=site)
 
     def check_arguments(self, address, arguments, stack, incoming, protected, *, constants=None,
                         site=None, words=None, frame_base=None, root_frame=None, watched=()):

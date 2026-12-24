@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import certain_address
 import match
 import report_fixtures
 import owner_admission_profile as owner
@@ -121,7 +122,8 @@ class SpillTests(unittest.TestCase):
         proof=Proof(rom,mapping,index,b'{}')
         with self.assertRaisesRegex(ValueError,'result register|scratch'):
             proof.check_arguments(H,{match.ARM_REG_R2:-4},[(False,False,True)]*2,{},frozenset(),
-                                  frame_base=-8,root_frame=A,site=A+10)
+                                  frame_base=-8,root_frame=A,site=A+10,
+                                  constants={certain_address.KEY+match.ARM_REG_R2:-4})   # as the owner's walk passes it
 
     def test_one_branch_missing_output_write_refuses(self):
         helper=HELPER[:10]+bytes.fromhex('002800d0')+HELPER[10:]

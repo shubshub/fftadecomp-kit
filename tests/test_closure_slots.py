@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import match
 import match_evidence as evidence
 import call_via_target_profile as call_via
+import certain_address
 import closure_slot_profile as closure
 import standing_premise
 from test_data_buffer_calls import A, STORES, build, run, tools_present
@@ -399,6 +400,11 @@ class ClosureUnitTests(unittest.TestCase):
         closure.activate(proof, self.OWNER_SPAN, bytes(0x40), closure.TRIGGER)
         return proof
 
+    @staticmethod
+    def certain(aliases, constants):
+        """The (aliases, constants) of a walk in which every path has these addresses."""
+        return aliases, {**constants, **{certain_address.KEY + register: offset for register, offset in aliases.items()}}
+
     def instruction(self, code, address):
         decoder = match.Cs(match.CS_ARCH_ARM, match.CS_MODE_THUMB)
         decoder.detail = True
@@ -428,23 +434,23 @@ class ClosureUnitTests(unittest.TestCase):
         proof, stack = self.proof(), [(False, False, True)] * 4
         store = self.instruction(b"\x08\x60", 0x08000400)        # str r0, [r1]: a walked callee
         words = {}
-        closure.word_memory(proof, store, {match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 5}, stack, words,
+        closure.word_memory(proof, store, *self.certain({match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 5}), stack, words,
                             -16, frozenset())
         self.assertEqual(words, {})
         words = {-8: ("pointer", -16)}
-        closure.word_memory(proof, store, {match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 5}, stack, words,
+        closure.word_memory(proof, store, *self.certain({match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 5}), stack, words,
                             -16, frozenset({-8}))
         self.assertEqual(words, {})                   # a constant over a pointer word: removed (a slot reload refuses)
         words = {-8: ("constant", 5)}
         with self.assertRaisesRegex(ValueError, "^buffer pointers cannot be stored or spilled$"):
-            closure.word_memory(proof, store, {match.ARM_REG_R1: -8, match.ARM_REG_R0: -16}, {}, stack, words,
+            closure.word_memory(proof, store, *self.certain({match.ARM_REG_R1: -8, match.ARM_REG_R0: -16}, {}), stack, words,
                                 -16, frozenset())       # an alias stored by a callee: the plain refusal (CF-1)
         words = {}
         with self.assertRaisesRegex(ValueError, "^buffer pointers cannot be stored or spilled$"):
-            closure.word_memory(proof, store, {match.ARM_REG_R1: -8, match.ARM_REG_R0: -16}, {}, stack, words,
+            closure.word_memory(proof, store, *self.certain({match.ARM_REG_R1: -8, match.ARM_REG_R0: -16}, {}), stack, words,
                                 -16, frozenset())       # into a plain local word too
         words = {-8: ("constant", 5)}
-        closure.word_memory(proof, store, {match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 7}, stack, words,
+        closure.word_memory(proof, store, *self.certain({match.ARM_REG_R1: -8}, {match.ARM_REG_R0: 7}), stack, words,
                             -16, frozenset())
         self.assertEqual(words, {-8: ("constant", 7)})  # same kind: the new value
 
@@ -455,10 +461,10 @@ class ClosureUnitTests(unittest.TestCase):
         aliases = {match.ARM_REG_R1: -8, match.ARM_REG_R0: -12}
         words = {-8: ("pointer", -16)}
         with self.assertRaisesRegex(ValueError, "^buffer pointers cannot be stored or spilled$"):
-            closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000400), aliases, {}, stack, words,
+            closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000400), *self.certain(aliases, {}), stack, words,
                                 -16, frozenset({-8}))
         words = {-8: ("pointer", -16)}
-        closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000210), aliases, {}, stack, words,
+        closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000210), *self.certain(aliases, {}), stack, words,
                             -16, frozenset({-8}))
         self.assertEqual(words, {-8: ("pointer", -12)})
 
@@ -539,8 +545,8 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual((words, proof.closure_slots.kept), ({-8: ("pointer", -16), -12: ("constant", 9)}, set()))
         # str r0, [r1] with r1 = sp-12: placed through an alias, same.
         words = dict(live)
-        closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000400), {match.ARM_REG_R1: -12},
-                            {match.ARM_REG_R0: 9}, stack, words, -16, frozenset({-8}))
+        closure.word_memory(proof, self.instruction(b"\x08\x60", 0x08000400),
+                            *self.certain({match.ARM_REG_R1: -12}, {match.ARM_REG_R0: 9}), stack, words, -16, frozenset({-8}))
         self.assertEqual((words, proof.closure_slots.kept), ({-8: ("pointer", -16), -12: ("constant", 9)}, set()))
 
     def test_k6_refuses_frame_addresses_in_a_store_the_walk_cannot_place(self):
@@ -563,7 +569,7 @@ class ClosureUnitTests(unittest.TestCase):
         stored = call_via.CallTarget(0x08000701, {("pool", 0x08000230)}, {(0x08000300, 0x08000700, 4)})
         load = self.instruction(b"\x0a\x68", 0x08000500)         # ldr r2, [r1]
         loaded, constant, word_load, _ = closure.word_memory(
-            proof, load, {match.ARM_REG_R1: -12}, {}, stack, {-12: ("constant", stored)}, -16, frozenset())
+            proof, load, *self.certain({match.ARM_REG_R1: -12}, {}), stack, {-12: ("constant", stored)}, -16, frozenset())
         self.assertTrue(word_load)
         self.assertIsNone(loaded)
         self.assertIsInstance(constant, call_via.CallTarget)
@@ -579,7 +585,7 @@ class ClosureUnitTests(unittest.TestCase):
         stored = call_via.TableAddress(0x0836D4B8, {("pool", 0x08000230)}, {(0x08000300, 0x08000700, 4)})
         load = self.instruction(b"\x0a\x68", 0x08000500)         # ldr r2, [r1]
         _, constant, word_load, _ = closure.word_memory(
-            proof, load, {match.ARM_REG_R1: -12}, {}, stack, {-12: ("constant", stored)}, -16, frozenset())
+            proof, load, *self.certain({match.ARM_REG_R1: -12}, {}), stack, {-12: ("constant", stored)}, -16, frozenset())
         self.assertTrue(word_load)
         self.assertIs(type(constant), call_via.TableAddress)
         self.assertEqual((int(constant), constant.origins, constant.crossed),
@@ -603,7 +609,7 @@ class ClosureUnitTests(unittest.TestCase):
         self.assertEqual(proof.closure_slots.kept, {0x08000400})
         load = self.instruction(b"\x0a\x68", 0x08000500)         # ldr r2, [r1], r1 = sp-12
         _, constant, word_load, _ = closure.word_memory(
-            proof, load, {match.ARM_REG_R1: -12}, {}, stack, words, -16, frozenset({-8}))
+            proof, load, *self.certain({match.ARM_REG_R1: -12}, {}), stack, words, -16, frozenset({-8}))
         self.assertTrue(word_load)
         self.assertIs(type(constant), call_via.TableAddress)
         self.assertEqual((int(constant), constant.origins, constant.crossed),

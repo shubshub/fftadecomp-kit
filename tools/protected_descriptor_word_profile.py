@@ -2,6 +2,7 @@
 import far_jump_profile as far_jump
 import json
 
+import certain_address
 import match
 import static_callback_buffer_profile as callback
 
@@ -114,6 +115,8 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
                 words.clear()
             return None, None, False, False
         offset = base + memory.disp + (constants[memory.index] if memory.index else 0)
+        # Through an address that only some paths have, a load may read, and a store may hit, another place.
+        certain = certain_address.certain(self, constants, aliases, memory.base)
         overlapping = {slot for slot in words.keys() | set(protected)
                        if offset < slot+4 and offset+width > slot}
         if reading:
@@ -131,8 +134,11 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
             kind, number = value
             if kind == 'pointer':
                 self.validate_pointer_value(number, stack)
+            elif not certain:
+                return None, None, False, False         # not the word's value on every path
             key = (instruction.address, offset, value, tuple(sorted(words.items())), sp_offset,
-                   tuple(stack), tuple(sorted(aliases.items())), tuple(sorted(constants.items())),
+                   tuple(stack), tuple(sorted(aliases.items())),
+                   tuple(sorted(certain_address.plain(constants).items())),
                    tuple(sorted(protected)), root_frame)
             self.word_reads[key] = {'site':instruction.address, 'offset':offset,
                 'kind':kind, 'value':number, 'sp_offset':sp_offset,
@@ -165,9 +171,10 @@ class ProtectedDescriptorWordProof(callback.StaticCallbackBufferProof):
             return None, None, False, False
         if register in aliases:
             self.validate_pointer_value(aliases[register], stack)
+            certain_address.check_stored(self, constants, aliases, register, memory.base)
             words[offset] = ('pointer', aliases[register])
             return None, None, False, True
-        if register in constants:
+        if register in constants and certain:
             words[offset] = ('constant', constants[register])
         return None, None, False, False
 

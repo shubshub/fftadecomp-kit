@@ -3,6 +3,7 @@ import hashlib
 import json
 import struct
 
+import certain_address
 import match
 import function_thunk_profile as thunk
 import named_data_buffer_profile as named
@@ -53,7 +54,7 @@ class StaticCallbackBufferProof(named.NamedDataBufferProof):
         constants = constants or {}
         context = (address, tuple(sorted(arguments.items())), tuple(stack),
                    tuple(sorted(incoming.items())), tuple(sorted(protected)),
-                   tuple(sorted(constants.items())), site)
+                   tuple(sorted(certain_address.plain(constants).items())), site)
         if word_context:
             context += (tuple(sorted(word_context["words"].items())), word_context["frame_base"], word_context["root_frame"], tuple(word_context.get("watched", ())))
         self.contexts.add(context)
@@ -86,7 +87,7 @@ class StaticCallbackBufferProof(named.NamedDataBufferProof):
             'target': target, 'arguments': [list(pair) for pair in sorted(arguments.items())],
             'incoming': [list(pair) for pair in sorted(incoming.items())],
             'protected': sorted(protected), 'stack': [list(word) for word in stack],
-            'constants': [list(pair) for pair in sorted(constants.items())]}
+            'constants': [list(pair) for pair in sorted(certain_address.plain(constants).items())]}
         if word_context:
             self.callbacks[context].update(words=[[slot,list(value)] for slot,value in sorted(word_context['words'].items())],
                 frame_base=word_context['frame_base'], root_frame=word_context['root_frame'],
