@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "25a8933d5559cb8b2145f9c4054e2fad21994095b838f89b7bc9fe776f90e51b",
+    "acknowledged_cursor": 8009410797,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "25a8933d5559cb8b2145f9c4054e2fad21994095b838f89b7bc9fe776f90e51b",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x0808A268\",\"who\":\"match24\",\"note\":\"hand match in progress\"}",
+      "created_at": "2026-12-23T21:25:15Z",
+      "id": 8009410378,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-23T21:25:15Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "5b2df4f1df88ede77dfba1526636635890808586f0b12cb241dbd0a5de972ca5",
+    "result": {
+      "address": "0x0808A268",
+      "claim_id": 8009410378,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8009410378,
+      "status": "accepted",
+      "who": "match24"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "673e6584d5e8144bfe2688cac562f462a0423cdb0c6c5d91e8c7547f6a5cbdc1",
+    "acknowledged_cursor": 8019342988,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "673e6584d5e8144bfe2688cac562f462a0423cdb0c6c5d91e8c7547f6a5cbdc1",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x0808A268\",\"who\":\"match24\",\"claim_id\":8009410378,\"reason\":\"matched; merged in shubshub/fftadecomp#437\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-24T03:38:53Z",
+      "id": 8019342988,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-24T03:38:53Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "6125c7b303a9f407ed8687b6fd6d7362f6224f0ec11ca2693b71510a9422a4e1",
+    "result": {
+      "address": "0x0808A268",
+      "claim_id": 8009410378,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8019342988,
+      "status": "accepted",
+      "who": "match24"
+    }
+  }
+}
