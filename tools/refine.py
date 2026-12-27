@@ -181,10 +181,13 @@ def verified_extents(repo):
 def stand_in(funcs, a, end):
     """the nearest indexed Thumb function outside [a, end) that overlaps no other row, or None"""
     rows = sorted((int(f["rom"], 16), int(f["end"], 16), f.get("mode")) for f in funcs)
-    clear = [start for k, (start, stop, mode) in enumerate(rows)
-             if mode == "thumb" and (stop <= a or start >= end) and
-             (k == 0 or max(e for _, e, _ in rows[max(0, k - 8):k]) <= start) and
-             (k + 1 == len(rows) or rows[k + 1][0] >= stop)]
+    clear, prior_end = [], None
+    for k, (start, stop, mode) in enumerate(rows):
+        if (mode == "thumb" and (stop <= a or start >= end) and
+                (prior_end is None or prior_end <= start) and
+                (k + 1 == len(rows) or rows[k + 1][0] >= stop)):
+            clear.append(start)
+        prior_end = stop if prior_end is None else max(prior_end, stop)
     return min(clear, key=lambda start: abs(start - a), default=None)
 
 
