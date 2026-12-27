@@ -203,9 +203,9 @@ class WalkTests(unittest.TestCase):
 ODD = (0x2101, 0x4021, 0x2900, 0xd100)                      # movs r1, #1; ands r1, r4; cmp r1, #0; bne over the next
 
 
-def copied(sure):
+def copied(sure, count=8, after=()):
     to = (0x4668,) if sure else (0x2002, 0x0600, *ODD, 0x4668)                  # mov r0, sp; before it: movs r0, #2; lsls r0, #24
-    return [*stack_index.PROLOGUE, *stack_index.SAVE_ARGUMENT, *to, 0x2108, 0x0609, 0x2208, copies.HELPER, 0x2300,
+    return [*stack_index.PROLOGUE, *stack_index.SAVE_ARGUMENT, *to, 0x2108, 0x0609, 0x2200 | count, copies.HELPER, 0x2300, *after,
             *stack_index.MASK7, *stack_index.INDEX, *stack_index.LOAD, *stack_index.EPILOGUE]
 
 
@@ -215,6 +215,17 @@ class CopyTests(unittest.TestCase):
         self.assertEqual(len(proof.stack_index_retry["copies"]), 1)
         with self.assertRaisesRegex(ValueError, "reads uninitialised local bytes"):
             stack_index.walk(copied(False))
+
+    def test_the_address_the_routine_hands_back_is_no_more_certain_than_the_one_it_got(self):
+        # The routine copies 4 bytes, or all 8 on a second call; the array is written whole through the r0 it hands back.
+        for name, count, after in (
+                ("two words through r0", 4, (0x2100, 0x6001, 0x6041)),                 # movs r1, #0; str r1, [r0]; str r1, [r0, #4]
+                ("through a copy of r0", 4, (0x1c03, 0x2100, 0x6019, 0x6059, 0x2300)),  # adds r3, r0, #0; the same by r3; movs r3, #0
+                ("by a second call", 4, (0x2108, 0x0609, 0x2208, copies.HELPER, 0x2300))):
+            with self.subTest(name):
+                stack_index.walk(copied(True, count, after))
+                with self.assertRaisesRegex(ValueError, "reads uninitialised local bytes"):
+                    stack_index.walk(copied(False, count, after))
 
 
 # push {r4, lr}; sub sp, #8, all written; the return address, or 0, goes to sp+4; then sp[argument & 3] is read.
