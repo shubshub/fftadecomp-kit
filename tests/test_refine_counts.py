@@ -120,6 +120,20 @@ class RefineCountTests(unittest.TestCase):
             self.assertIsNone(count)
             self.assertIn("no instruction count: invalid local long branch", why)
 
+    def test_stand_in_checks_a_long_span_before_many_nested_rows(self):
+        source = dict(rom="0x08002000", end="0x08002008", mode="thumb")
+        enclosing = dict(rom="0x08001000", end="0x08001200", mode="thumb")
+        clear = dict(rom="0x08001200", end="0x08001202", mode="thumb")
+        for count in (8, 9, 24):
+            nested = [dict(rom=f"0x{0x08001010 + 0x10*k:08X}",
+                           end=f"0x{0x08001012 + 0x10*k:08X}", mode="thumb")
+                      for k in range(count)]
+            with self.subTest(nested_rows=count):
+                rows = [source, enclosing, *nested]
+                self.assertIsNone(refine.stand_in(rows, 0x08002000, 0x08002008))
+                self.assertEqual(refine.stand_in(rows + [clear], 0x08002000, 0x08002008),
+                                 0x08001200)
+
     def test_a_call_to_a_function_without_a_row_still_gives_no_answer(self):
         self.build((CALLER, POOL))
         funcs = json.loads(self.config.read_text())
