@@ -382,6 +382,67 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(self.run_levels([SystemExit(wanted), 0, 0]), (wanted, [0]))
         self.assertEqual(self.run_levels([self.REFUSED[0], SystemExit(wanted), 0]), (wanted, [0, 1]))
 
+    def test_invalid_premise_files_are_named_and_stop_at_the_level_that_reads_them(self):
+        # The future F4 row from the source-context probe uses arrays, which this schema excludes.
+        future = {'site': '0x080F4D44', 'expression': '(u32)((0 + u8[entry_R2]@0x080F4D3C) + 0)',
+                  'bound': 4, 'arrays': [[-68, -64], [-64, -60]]}
+        snapshots = {
+            'future row': json.dumps({'0x080F4C6C': {'review': 'fixture', 'rows': [future]}}),
+            'duplicate key': '{"0x080F4C6C": {}, "0x080F4C6C": {}}',
+            'malformed JSON': '{',
+            'noncanonical key': '{"0x080f4c6c": {}}',
+            'unreviewed entry': '{"0x080F4C6C": {"review": "", "rows": []}}',
+        }
+        for name, snapshot in snapshots.items():
+            with self.subTest(input=name), self.assertRaises(ValueError) as caught:
+                stack_index.parse_premises(snapshot)
+            diagnostic = str(caught.exception)
+            self.assertTrue(diagnostic.startswith('config/stack_index_premises.json: '), diagnostic)
+            if name == 'future row':
+                self.assertIn('stack index premise rows of 0x080F4C6C are exactly site, expression, bound', diagnostic)
+            for at in (0, 1):
+                seen = []
+
+                def route():
+                    seen.append(route_levels.active())
+                    if route_levels.active() != at:
+                        raise self.REFUSED[0]
+                    try:
+                        stack_index.parse_premises(snapshot)
+                    except ValueError as error:
+                        raise SystemExit(route_levels.REFUSED + str(error)) from error
+                    return 0
+
+                levels = (route_levels.Level(1, 'fixture', lambda text: True),)
+                with self.subTest(input=name, level=at), patch.object(route_levels, 'LEVELS', levels), \
+                        self.assertRaises(SystemExit) as stopped:
+                    route_levels.run(route)
+                self.assertEqual(stopped.exception.code, route_levels.REFUSED + diagnostic)
+                self.assertEqual(seen, list(range(at + 1)))
+                self.assertEqual(route_levels.active(), 0)
+
+    def test_valid_and_unrelated_premise_rows_keep_their_parsed_values(self):
+        row = {'site': '0x080F9B84', 'expression': '(u32)entry_R0', 'bound': 4}
+        entry = {'review': 'fixture', 'rows': [row]}
+        self.assertEqual(stack_index.parse_premises(None), {})
+        self.assertEqual(stack_index.parse_premises(b'{}'), {})
+        self.assertEqual(stack_index.parse_premises(json.dumps({'0x080F9B14': entry})), {0x080F9B14: entry})
+        other = {'review': 'another reviewed fixture', 'rows': [dict(row, site='0x08000210')]}
+        self.assertEqual(stack_index.parse_premises(json.dumps({'0x080F9B14': entry, '0x08000200': other})),
+                         {0x080F9B14: entry, 0x08000200: other})
+        # An ordinary analysis refusal mentioning premises still allows a later level to prove the bound.
+        ordinary = SystemExit('compile failed:\nstack index premise bound is not proved by this route')
+        self.assertEqual(self.run_levels([self.REFUSED[0], ordinary, 0]), (0, [0, 1, 2]))
+        self.assertEqual(self.run_levels([self.REFUSED[0], ordinary, self.REFUSED[2]]),
+                         ('compile failed:\nfirst', [0, 1, 2]))
+
+    def test_premise_parser_does_not_relabel_non_validation_errors(self):
+        for error in (TypeError('parser bug'), resource_abort.ResourceAbort('no verdict')):
+            with self.subTest(error=type(error).__name__), patch.object(stack_index.json, 'loads', side_effect=error), \
+                    self.assertRaises(type(error)) as caught:
+                stack_index.parse_premises(b'{}')
+            self.assertIs(caught.exception, error)
+
     def test_what_the_kit_says_about_reviewed_rows_is_never_hidden(self):
         owner, functions, rom = 0x08000200, {0x08000200: 0x08000240}, bytes(0x400)
         row = {'site': 0x08000210, 'expression': '(u32)(entry_R0 & 15)', 'bound': 8}

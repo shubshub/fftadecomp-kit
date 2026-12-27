@@ -21,7 +21,8 @@ from typing import Callable, NamedTuple
 REFUSED = "compile failed:\n"
 # What a refusal says about reviewed rows: none repeat what is needed, the entry does not hold, or nothing needs it.
 ROWS = re.compile(r"reviewed entry in config/|config/\w+\.json (?:entry (?:of )?|lists premises )0x|"
-                  r"; division premise: the (?:row|division) at 0x")
+                  r"; division premise: the (?:row|division) at 0x|"
+                  r"config/stack_index_premises\.json: ")
 FIELD = "* buffer route level: "
 
 _active = ContextVar("route_level", default=0)

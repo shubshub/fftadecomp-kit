@@ -379,6 +379,14 @@ def suggested_entry(evidence):
 
 
 def parse_premises(snapshot):
+    """Parse reviewed rows, identifying invalid file input before a route can hide its refusal."""
+    try:
+        return _parse_premises(snapshot)
+    except ValueError as error:
+        raise ValueError(f"{PREMISES_PATH}: {error}") from error
+
+
+def _parse_premises(snapshot):
     """Parse the decomp's reviewed premise file: {"0xADDRESS": {"review": str, "rows": [...]}}."""
     if snapshot is None:
         return {}
