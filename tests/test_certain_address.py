@@ -22,6 +22,7 @@ import test_closure_slots as closures
 import test_copy_helper_summary as copies
 import test_data_buffer_calls as data_calls
 import test_default_stack_index as stack_index
+import stack_index_precondition_profile as stack_values
 import test_static_callback_buffer as callbacks
 from test_call_via_targets import index_thunks
 
@@ -226,6 +227,36 @@ class CopyTests(unittest.TestCase):
                 stack_index.walk(copied(True, count, after))
                 with self.assertRaisesRegex(ValueError, "reads uninitialised local bytes"):
                     stack_index.walk(copied(False, count, after))
+
+
+    def test_the_cores_returned_address_still_protects_a_word_after_a_scalar_copy_result(self):
+        # The helper returns sp on one path and work RAM on the other. R3 keeps that result.
+        # The variable load makes the core defer the later SP spill to the frame-words analysis.
+        # At sp+4 that spill holds sp. Reading it through R3 can recover sp, and a store at
+        # offset 12 then overwrites the owner's saved LR. The byte load from sp+0 is harmless.
+        def program(unsafe):
+            access = (0x6859, 0x2201, 0x60ca) if unsafe else (0x7819, 0x2100)
+            return [*stack_index.PROLOGUE, *stack_index.ZERO_FRAME, *stack_index.SAVE_ARGUMENT,
+                    0x2002, 0x0600, *ODD, 0x4668, 0x2108, 0x0609, 0x2204, copies.HELPER,
+                    0x1c03, 0x2203, 0x4022, *stack_index.INDEX, *stack_index.LOAD,
+                    0x9101, 0x2100, *access, 0x2300, *stack_index.EPILOGUE]
+
+        original = stack_values.Analysis.copy_site
+
+        def scalar_result(analysis, state, site):
+            result = original(analysis, state, site)
+            return stack_values.TOP if result[0] == "O" else result
+
+        # The original single-line mutant changed a possible copy result into TOP. The frame-words
+        # step restores every alias the core retained at that call, so both versions must check it.
+        for name, copy_site in (("possible result", original), ("scalar result", scalar_result)):
+            with self.subTest(result=name), patch.object(stack_values.Analysis, "copy_site", copy_site):
+                _, proof, _ = stack_index.walk(program(False))
+                self.assertEqual(len(proof.stack_index_retry["copies"]), 1)
+                self.assertEqual(proof.stack_index_retry["evidence"]["frame_words"]["pointer_words"], [-12])
+                with self.assertRaisesRegex(ValueError,
+                        "load through a possible stack address may reach the pointer-bearing local word at entry-SP-12"):
+                    stack_index.walk(program(True))
 
 
 # push {r4, lr}; sub sp, #8, all written; the return address, or 0, goes to sp+4; then sp[argument & 3] is read.
