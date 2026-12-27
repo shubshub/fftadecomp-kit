@@ -1072,8 +1072,11 @@ class Analysis:
         floor = -4 * depth(state)
         if destination < floor or destination + count > 0:
             refuse("ROM copy destination leaves the frame")
-        if state.regs[0] == exact_alias(destination):
-            self.mark(state, destination, count)        # else only some paths copy there (certain_address)
+        # The helper hands R0 back as it came.  Where only some paths copy there (certain_address), nothing is marked, and
+        # R0 stays an address that may be the local, so that a store through it marks nothing either.
+        if state.regs[0] != exact_alias(destination):
+            return state.regs[0] if state.regs[0][0] == "O" else OPAQUE
+        self.mark(state, destination, count)
         return exact_alias(destination)
 
     def step(self, state, site):
