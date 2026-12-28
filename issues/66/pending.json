@@ -90,7 +90,35 @@
           "who": "codex-D3024"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "96fdd9787fae5e4b738970f4ae72ce84a3f4c280872d5549629dbfb08d8f6e8c",
+        "acknowledged_cursor": 8145337625,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "96fdd9787fae5e4b738970f4ae72ce84a3f4c280872d5549629dbfb08d8f6e8c",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080D3024\",\"who\":\"codex-D3024\",\"claim_id\":8138399925,\"reason\":\"Merged PR471 at050c962c6e4e62f1173616a338eea97d721fe427 after actual native5535-source gate, exact remote audit and GitHub matching/status checks. Installed-IWRAM and callee/frame assumptions remain explicit.\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-28T09:12:02Z",
+          "id": 8145337625,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T09:12:02Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "59be6f1ff9cec8aa79f72b84832e7c2dae2c1e468b4b8eef280c693c73df00ba",
+        "result": {
+          "address": "0x080D3024",
+          "claim_id": 8138399925,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 8145337625,
+          "status": "accepted",
+          "who": "codex-D3024"
+        }
+      }
     },
     {
       "claim": {
