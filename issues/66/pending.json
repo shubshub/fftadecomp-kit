@@ -123,6 +123,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "22b60bce8ddfc3ac3d9d382f86b7f0c7d063ff4f794b94b91951cffcfd9623bb",
+        "acknowledged_cursor": 8146079677,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "22b60bce8ddfc3ac3d9d382f86b7f0c7d063ff4f794b94b91951cffcfd9623bb",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080F4DFC\",\"who\":\"codex-F4DFC-trace\",\"note\":\"Reclaim unchanged1034-byte caller for observational inner-attempt tracing alongside synthetic context tests. No C changes, forced checker or invented premise; frozen be1d and nine witnessed mappings, current default refusal retained.\"}",
+          "created_at": "2026-12-28T09:41:07Z",
+          "id": 8146079677,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T09:41:07Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "4bb8ade53f24b912e3cfd11405907dca6f410043c1b3f9c003997600b0c78515",
+        "result": {
+          "address": "0x080F4DFC",
+          "claim_id": 8146079677,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8146079677,
+          "status": "accepted",
+          "who": "codex-F4DFC-trace"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
