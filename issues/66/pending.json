@@ -126,7 +126,35 @@
           "who": "codex-DAAC4"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "d77ddf56e164548864c51f21cac42cfabd1e68a3cd2dfe78cc3fca479119bafc",
+        "acknowledged_cursor": 8156711258,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "d77ddf56e164548864c51f21cac42cfabd1e68a3cd2dfe78cc3fca479119bafc",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080DAAC4\",\"who\":\"codex-DAAC4\",\"claim_id\":8156572501,\"reason\":\"Unchanged accepted source refused at 080DA338 forwarded-buffer reg+reg indexed address during nested loop replay; preserved Parked, no source/kit edits or current byte-equality claim\",\"unmatchable\":true,\"tried\":\"default normal route on kit59a59ca\"}",
+          "created_at": "2026-12-28T16:22:20Z",
+          "id": 8156711258,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T16:22:20Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "7f487212f67f358974577feada5ed43a66b928b21b63087f5e9432f8b74b417c",
+        "result": {
+          "address": "0x080DAAC4",
+          "claim_id": 8156572501,
+          "code": 0,
+          "message": "release accepted; unmatchable evidence requires maintainer review",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 8156711258,
+          "status": "accepted",
+          "who": "codex-DAAC4"
+        }
+      }
     },
     {
       "claim": {
