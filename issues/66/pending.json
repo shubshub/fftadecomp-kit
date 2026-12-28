@@ -219,6 +219,38 @@
           "who": "codex-104AEC"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "de957d3daeedf9f1e851ee180cb8c446f2dbafd88e55e3134f87fffb0a82136e",
+        "acknowledged_cursor": 8138399925,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "de957d3daeedf9f1e851ee180cb8c446f2dbafd88e55e3134f87fffb0a82136e",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080D3024\",\"who\":\"codex-D3024\",\"note\":\"Prepare the accepted484-byte W6 source for the next decomp PR; isolated background worker is resolving its concrete second-IWRAM blocker, no C respelling or new game metadata planned\"}",
+          "created_at": "2026-12-28T03:53:06Z",
+          "id": 8138399925,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T03:53:06Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "0f3ee20877a92d2cdf727da829446259664a3f30561f7be63458f474b7047ce5",
+        "result": {
+          "address": "0x080D3024",
+          "claim_id": 8138399925,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8138399925,
+          "status": "accepted",
+          "who": "codex-D3024"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
