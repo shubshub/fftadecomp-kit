@@ -75,6 +75,7 @@ import library_units
 import rom_mirror
 import counted_stack_cursor_loop as counted_cursor
 import split_join_profile as split_join
+import stored_address_profile as stored_address
 import conflicted_word_profile as conflicted
 import callee_stack_index_profile as callee_index
 import released_scratch_profile as released_scratch
@@ -5618,6 +5619,7 @@ class BufferCallProof:
         lines.extend(split_join.lines(self.split_joins))
         lines.extend(conflicted.lines(self))
         lines.extend(callee_index.lines(self))
+        lines.extend(stored_address.lines(self))
         lines.extend(call_via.lines(self))
         lines.extend(closure.lines(self))
         lines.extend(function_exit.lines(self))
@@ -7109,7 +7111,16 @@ def verify_leaf_instructions(data, address, thumb, validated_calls=None,
                                 raise ValueError("partial access to a pointer-bearing local word")
                             if instruction.mnemonic.startswith("ldr"):
                                 loaded_alias = (registers[0], pointer_slots[pointer_word])
-                        if instruction.mnemonic.startswith("str"):
+                        if instruction.mnemonic == "str" and registers[0] in aliases and \
+                                bounded_index is not None and stored_address.defers(instruction) and \
+                                bounded_index.defer_spill(instruction):
+                            # An exact address stored through an exact alias: the stack-index analysis tracks the
+                            # word (stored_address_profile), as it does one stored by `str Rd,[sp,#k]`.
+                            if not stack[slot][2]:
+                                raise FrameAccess("stack-alias store overlaps a saved register or return-address word")
+                            stack[slot] = (False, stack[slot][1], stack[slot][2])
+                            allowed_aliases.add(registers[0])
+                        elif instruction.mnemonic.startswith("str"):
                             if bounded_index is not None and width == 4 and registers[0] in return_registers and \
                                     not certain(operand.mem.base):
                                 raise ValueError(RETURN_WORD_INDEX)     # the word may carry it

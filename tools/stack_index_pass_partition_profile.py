@@ -56,6 +56,7 @@ import functools
 import os
 
 import stack_index_precondition_profile as sip
+import stored_address_profile as stored_address
 from resource_abort import ResourceAbort
 
 NAME = "default-stack-index-pass-partition-v1"
@@ -303,8 +304,8 @@ class Partition:
             rows = [item for item in found if type(item) is dict]
             if not rows:
                 analysis.records[site] = functools.reduce(self.hull, found)
-            elif len(rows) == len(found) and all(row == rows[0] for row in rows):
-                analysis.premises[site] = rows[0]
+            elif len(rows) == len(found) and (row := stored_address.merge_rows(rows)) is not None:
+                analysis.premises[site] = row
             else:
                 sip.refuse(f"passes do not all state one premise row at 0x{site:08X}")
         if not self.seen:

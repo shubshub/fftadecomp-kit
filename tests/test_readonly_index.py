@@ -383,9 +383,9 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(self.run_levels([self.REFUSED[0], SystemExit(wanted), 0]), (wanted, [0, 1]))
 
     def test_invalid_premise_files_are_named_and_stop_at_the_level_that_reads_them(self):
-        # The future F4 row from the source-context probe uses arrays, which this schema excludes.
+        # An unknown row field remains invalid when the supported schema gains multi-array rows.
         future = {'site': '0x080F4D44', 'expression': '(u32)((0 + u8[entry_R2]@0x080F4D3C) + 0)',
-                  'bound': 4, 'arrays': [[-68, -64], [-64, -60]]}
+                  'bound': 4, 'array_bounds': [[-68, -64], [-64, -60]]}
         snapshots = {
             'future row': json.dumps({'0x080F4C6C': {'review': 'fixture', 'rows': [future]}}),
             'duplicate key': '{"0x080F4C6C": {}, "0x080F4C6C": {}}',
@@ -430,6 +430,10 @@ class LevelTests(unittest.TestCase):
         other = {'review': 'another reviewed fixture', 'rows': [dict(row, site='0x08000210')]}
         self.assertEqual(stack_index.parse_premises(json.dumps({'0x080F9B14': entry, '0x08000200': other})),
                          {0x080F9B14: entry, 0x08000200: other})
+        arrays = {'review': 'multi-array fixture', 'rows': [
+            dict(row, arrays=[[-68, -64], [-64, -60]])]}
+        self.assertEqual(stack_index.parse_premises(json.dumps({'0x080F9B14': arrays})),
+                         {0x080F9B14: arrays})
         # An ordinary analysis refusal mentioning premises still allows a later level to prove the bound.
         ordinary = SystemExit('compile failed:\nstack index premise bound is not proved by this route')
         self.assertEqual(self.run_levels([self.REFUSED[0], ordinary, 0]), (0, [0, 1, 2]))

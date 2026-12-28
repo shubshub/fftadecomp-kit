@@ -89,7 +89,9 @@ from capstone.arm import (ARM_INS_BL, ARM_OP_IMM, ARM_REG_CPSR, ARM_REG_LR, ARM_
                           ARM_REG_R0, ARM_REG_SP)
 
 import armv4t
+import helper_effects_profile as helper_effects
 import stack_index_precondition_profile as sip
+import stored_address_profile as stored_address
 
 SCHEMA = "stack-index-frame-words-v1"
 MAX_CALLEES = 64
@@ -411,14 +413,18 @@ def word_entry(state, offset):
 
 
 class FrameWordsAnalysis(sip.Analysis):
-    def __init__(self, *args, spills=frozenset(), reach=None, returned=None, **kwargs):
+    def __init__(self, *args, spills=frozenset(), reach=None, returned=None, asked=None, **kwargs):
         super().__init__(*args, **kwargs)
+        # The calls the buffer proof admitted beside stored addresses (stored_address_profile.question), and all answers.
+        self.asked, self.answers = set() if asked is None else asked, {}
         self.spills, self.reach = spills, reach
         self.returned = returned or {}
         self.initialised = False
         self.pointer_words, self.spilled, self.identity_loads = set(), set(), set()
         self.other_loads = set()    # loads checked without an identity fact, in some state
         self.calls, self.swis, self.call_sites = {}, set(), set()
+        self.stored = False         # a step of stored_address_profile was used: the report names its route level
+        self.reloads = set()        # (site, word, address) of the reloads through a ranged address (stored_address_profile)
 
     # ---- words --------------------------------------------------------------------
     def put(self, state, offset, value, ident):
@@ -541,6 +547,16 @@ class FrameWordsAnalysis(sip.Analysis):
         index = None if index_register is None else self.read(state, index_register)
         constant = index is None or index[0] == "S" and index[1] == index[2]
         deferred = site in self.accesses
+        if not load and site in self.spills and not (
+                constant and stored_address.exact(base) and stored_address.exact(self.read(state, value_register))):
+            # The core deferred the store of one exact address through another: so must every state have them.
+            self.fail(f"deferred stack-address store at 0x{site:08X} is not of an exact address through an exact one")
+        self.stored |= self.check and not load and site in self.spills
+        if load and width == 4 and stored_address.active() and base[0] == "A" and (deferred or base[4]) and constant:
+            at = base[1] + displacement + (0 if index is None else index[1])
+            entry = word_entry(state, at) if base[1] == base[2] else None
+            if entry is not None and stored_address.pinned(entry[0]):
+                return self.reload(state, site, at, entry, value_register)
         if base[0] == "A" and not base[4] and constant and not deferred:
             offset = base[1] + displacement + (0 if index is None else index[1])
             if load and self.check:
@@ -573,6 +589,24 @@ class FrameWordsAnalysis(sip.Analysis):
                             scalars_only=True)
                 if ident is not None and disp is not None:
                     state.facts = state.facts | {(ident, disp, width)}
+
+    def reload(self, state, site, word, entry, register):
+        """A load of the one address a local word holds, through a ranged address that is that word on this pass."""
+        value, ident = entry
+        self.origins.add(word)
+        self.write(state, register, owned(value))
+        state.ids[register] = ident
+        if not self.check:
+            return
+        record = ["reload", 4, word, word, 32]
+        if self.partition is not None:
+            self.partition.accesses[site] = self.partition.accesses.get(site, 0) + 1
+            self.partition.outcome(site, record)
+        elif self.records.setdefault(site, record) != record:
+            sip.refuse("inconsistent bounded access evidence")
+        self.checked_accesses.add(site)
+        self.reloads.add((site, word, value[1]))
+        self.stored = True
 
     def copy_site(self, state, site):
         destination, count = self.copies[site]
@@ -616,6 +650,9 @@ class FrameWordsAnalysis(sip.Analysis):
             return []
         if state.released:
             self.fail("call after a pointer-bearing local word was released")
+        if helper_effects.known(self, state, site, target):
+            self.stored |= self.check
+            return []               # its writes are the copy's destination, which copy_site checks
         try:
             reach, reads, swis, writes = self.reach(target)
         except sip.Refusal as refusal:
@@ -629,8 +666,11 @@ class FrameWordsAnalysis(sip.Analysis):
                       f"local word holds one")
         for word, value, _ in state.words:
             if is_pointer(value) and (reach is None or word < floor + reach):
+                refused = self.ask_proof(state, site, target)
+                if refused is None:
+                    return []
                 self.fail(f"callee 0x{target:08X} may reach the pointer-bearing local word at "
-                          f"entry-SP{word:+d}" + ("" if reach is not None else f" ({reason})"))
+                          f"entry-SP{word:+d}" + ("" if reach is not None else f" ({reason})") + refused)
         self.forget(state, floor, 0 if reach is None or receives else floor + reach)
         # A mirror of a register the callee may return changed ends here (F10): the word keeps its
         # range, but a later compare of the register says nothing about it.  A refused walk proves
@@ -656,6 +696,29 @@ class FrameWordsAnalysis(sip.Analysis):
         for register in lost:
             state.ids[register] = None
         return lost
+
+    def ask_proof(self, state, site, target):
+        """None where the buffer proof admits the call beside the stored addresses (stored_address_profile.question);
+        otherwise what the refusal adds.  A register that holds a stack address at the call, or a word that may hold
+        more than one, is not asked."""
+        if not stored_address.active() or self.callee_watch is None:
+            return ""
+        held = {word: value for word, value, _ in state.words if is_pointer(value)}
+        if not all(map(stored_address.pinned, held.values())):
+            return "; a local word may hold more than one stack address"
+        if any(state.regs[register][0] != "S" for register in (*range(4), 12)):
+            return "; a stack address may be in R0-R3 or R12"
+        call = site, target, tuple(sorted((word, value[1]) for word, value in held.items())), tuple(state.kinds)
+        if call not in self.answers:
+            self.answers[call] = stored_address.refusal(self.callee_watch, call)
+        if self.answers[call] is not None:
+            return f"; asked with the stored addresses, the buffer proof refuses: {self.answers[call]}"
+        # The callee may write through a stored address: no scalar word keeps its value, and no register mirrors one.
+        self.forget(state, -4 * sip.depth(state), 0, scalars_only=True)
+        if self.check:
+            self.asked.add(call)
+            self.stored = True
+        return None
 
     # ---- transfer -----------------------------------------------------------------
     def step(self, state, site):
@@ -799,13 +862,16 @@ class FrameWordsAnalysis(sip.Analysis):
                 "identity_loads": sorted(self.identity_loads - self.other_loads),
                 "calls": [[site, target, reach, reads, dead]
                           for site, (target, reach, reads, dead) in sorted(self.calls.items())],
-                "unwalked": sorted(self.call_sites - set(self.calls)),
+                "unwalked": sorted(self.call_sites - set(self.calls) - {call[0] for call in self.asked}),
                 "swis": sorted(self.swis), "premise": SWI_PREMISE if self.swis else None,
-                "premise_proved": False}
+                "premise_proved": False,
+                **({"reloads": [list(row) for row in sorted(self.reloads)]} if self.reloads else {}),
+                **({"asked": sorted({call[:2] for call in self.asked})} if self.asked else {}),
+                **({"route_level": stored_address.LEVEL} if self.stored else {})}
 
 
 def prove(prove_words, data, address, verified_sites, derivations, accesses, copies, *,
-          selector, forwarding, spills, callee_span, returned):
+          selector, forwarding, spills, callee_span, returned, proof=None):
     """The plain analysis where it may be used; frame words where it refuses or must not."""
     arguments = (data, address, verified_sites, derivations, accesses, copies)
     first = None
@@ -816,15 +882,18 @@ def prove(prove_words, data, address, verified_sites, derivations, accesses, cop
             if not POLICY.enabled:
                 raise
             first = refusal
-    analysis_type = functools.partial(FrameWordsAnalysis, spills=spills, returned=returned,
+    asked = set()
+    analysis_type = functools.partial(FrameWordsAnalysis, spills=spills, returned=returned, asked=asked,
                                       reach=CalleeReach(callee_span, POLICY.swis))
     try:
-        return prove_words(*arguments, selector=selector, forwarding=forwarding,
-                           analysis_type=analysis_type)
+        evidence = prove_words(*arguments, selector=selector, forwarding=forwarding,
+                               analysis_type=analysis_type)
     except sip.Refusal:
         if first is not None:
             raise first
         raise
+    stored_address.record(proof, asked)
+    return evidence
 
 
 def lines(found):
@@ -844,4 +913,11 @@ def lines(found):
                  f"core trusts every callee it does not walk, to hold no address into this frame")
     if found["premise"] is not None:
         line += f"; {found['premise']}"
+    if found.get("reloads"):
+        line += "; stored addresses read back through a ranged address: " + ", ".join(
+            f"0x{site:08X} entry_SP{word:+#x} holds entry_SP{address:+#x}" for site, word, address in found["reloads"])
+    if found.get("asked"):
+        line += "; calls the buffer proof admits with the stored addresses as words of the caller's frame, by callees " \
+            "proved to hand back R4-R11 as they were: " + \
+            ", ".join(f"0x{target:08X} at 0x{site:08X}" for site, target in found["asked"])
     return [line]

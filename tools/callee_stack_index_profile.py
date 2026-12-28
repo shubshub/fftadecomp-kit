@@ -45,6 +45,8 @@ the dead-register rule.  A proof that retried no callee keeps its fingerprint an
 import json
 import re
 
+import stored_address_profile as stored_address
+
 NAME = "default-callee-stack-index-retry-v1"
 BUFFER = "* buffer "              # every default_stack_index_profile.lines line starts with it
 PREFIX = "* buffer callee "
@@ -82,7 +84,8 @@ def _default_index():
 
 def triggered(proof, error):
     """Whether an inspection refused by ``error`` is this rule's to retry."""
-    return applies(proof) and isinstance(error, ValueError) and str(error) in _default_index().TRIGGERS
+    return applies(proof) and isinstance(error, ValueError) and \
+        str(error) in _default_index().TRIGGERS + stored_address.triggers()
 
 
 def inspect_context(proof, arguments):
