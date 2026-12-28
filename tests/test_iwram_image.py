@@ -21,6 +21,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import match
+import callee_restores
 import iwram_image_profile as iwram
 import call_via_target_profile as call_via
 
@@ -403,6 +404,43 @@ class IwramImageTests(unittest.TestCase):
         with patch.object(iwram, "watch_target", lambda proof: None), \
                 self.assertRaisesRegex(ValueError, "receives an owner stack address in R3"):
             self.prove()
+
+    def test_callee_restores_follows_the_image_only_when_asked_and_then_names_it(self):
+        def ask(image, kind=match.BufferCallProof, before=lambda proof: None):
+            proof = kind(bytes(self.rom), json.dumps(self.entries).encode())
+            before(proof)
+            answer = callee_restores.survival(proof, self.symbols["func_f"], image=image)
+            self.assertEqual(callee_restores.survival(proof, self.symbols["func_f"], image=image), answer)
+            self.assertEqual(proof.iwram_image_calls, set())         # the caller records what it relies on
+            return answer
+
+        def refused(answer):
+            self.assertEqual((answer.changed, answer.swis, answer.image), (callee_restores.REGISTERS, frozenset(), frozenset()))
+            self.assertRegex(answer.reason, "which is not in the ROM")
+
+        for entry, changed in (("img_clear", ()), ("img_quiet", ()), ("img_r4", (4,))):
+            with self.subTest(entry=entry):
+                site = self.with_inner_call(entry)
+                routine = DESTINATION + self.symbols[entry] - SOURCE
+                refused(ask(False))
+                expected = callee_restores.Survival(frozenset(changed), None, frozenset(), frozenset({(site, routine)}))
+                self.assertEqual(ask(True), expected)
+                # Neither answer depends on the other having been asked for first.
+                asked = lambda image: lambda proof: callee_restores.survival(proof, self.symbols["func_f"], image=image)
+                self.assertEqual(ask(True, before=asked(False)), expected)
+                refused(ask(False, before=asked(True)))
+        # A function that never calls into the image does not name it.
+        self.with_inner_call("img_clear", fetch=f"ldr r2, =0x{self.symbols['leaf'] | 1:08X}")
+        self.assertEqual(ask(True), callee_restores.Survival(frozenset(), None, frozenset()))
+        # Outside the image, and where the proof, the policy or the boot code gives none.
+        self.with_inner_call("img_clear", fetch=f"ldr r2, =0x{DESTINATION + 0x1001:08X}")
+        refused(ask(True))
+        self.with_inner_call("img_clear")
+        refused(ask(True, kind=type("Other", (match.BufferCallProof,), {})))
+        with patch.object(iwram.POLICY, "enabled", False):
+            refused(ask(True))
+        self.rom[0] ^= 1
+        refused(ask(True))
 
     def crossed_image_call(self, callee="img_clear"):
         """The call-via target rule's crossing check: the callback's fact in R4 crosses an image call
