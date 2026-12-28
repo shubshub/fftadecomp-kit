@@ -2,66 +2,6 @@
   "generations": [
     {
       "claim": {
-        "acceptance_body_sha256": "b9e02973e8b267ac9c97c7c30a1f1979d4dc336eb8519ee0a0f7ddde9ba013d7",
-        "acknowledged_cursor": 8129120377,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "b9e02973e8b267ac9c97c7c30a1f1979d4dc336eb8519ee0a0f7ddde9ba013d7",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080F9B14\",\"who\":\"codex-F9B14\",\"note\":\"Prepare the reviewed read-only-index source and approved F9 premise for publication; normal main-context match and replay confirmed\"}",
-          "created_at": "2026-12-27T19:56:02Z",
-          "id": 8129120377,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-27T19:56:02Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "ada7bd812274771b05bc782ed8c60093a4fae6140d32465ad25f487a6226e8f1",
-        "result": {
-          "address": "0x080F9B14",
-          "claim_id": 8129120377,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8129120377,
-          "status": "accepted",
-          "who": "codex-F9B14"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "9c698fd1974ffde81d80e1ea86988b5e4b1a3fc3ffb53d2ec88c7590346956a4",
-        "acknowledged_cursor": 8142047274,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "9c698fd1974ffde81d80e1ea86988b5e4b1a3fc3ffb53d2ec88c7590346956a4",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080F9B14\",\"who\":\"codex-F9B14\",\"claim_id\":8129120377,\"reason\":\"Exact reviewed source and report published through native gate; decomp PR470 contains this address and protects concurrent work. Matching is complete.\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-28T06:52:04Z",
-          "id": 8142047274,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-28T06:52:04Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "2ebec78164245c39b76745189b76e26e272015caa8cb8b5ea91554530b6fcf47",
-        "result": {
-          "address": "0x080F9B14",
-          "claim_id": 8129120377,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8142047274,
-          "status": "accepted",
-          "who": "codex-F9B14"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "4bcdfa5c54b6f71656f52db76925b4eb63b0fe36ca33573c17309420a0fcc59c",
         "acknowledged_cursor": 8131517301,
         "body_provenance": "acceptance-time",
