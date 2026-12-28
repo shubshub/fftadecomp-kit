@@ -158,7 +158,7 @@ class Rule(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual((issued.pop(name), replayed.pop(name)), (here, there))
         self.assertEqual(issued, replayed)
-        self.assertEqual(set(issued), {'premises', 'fresh_blocks', 'call_via_premises', 'root'})
+        self.assertEqual(set(issued), {'premises', 'fresh_blocks', 'call_via_premises', 'watch_bounds', 'root'})
 
     def test_the_owner_switch_retry_takes_literals_only_from_the_relink(self):
         manifest = dict(calls=[], switch=dict(bound=2), data=[])

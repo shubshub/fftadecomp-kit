@@ -823,6 +823,10 @@ class Checker:
         # resolved (set by attach_image), rolled back with the premises when a check is repeated.
         self.walk_images = False
         self._other_caches = None
+        # watch_bound_profile: the decomp's reviewed bounds (set by checker_for), and True while a check that
+        # refused without them is made once more with them.
+        self.bounds = None
+        self.use_bounds = False
         self.image_calls = None
         # closure_slot_profile: the exact targets the buffer walk resolved through a closure word in
         # the checked call's own subtree, {(chain of call sites from the callee, site): target}, for
@@ -974,8 +978,38 @@ class Checker:
         result behind, so a later check of the same callee computes it again with its records.  A
         check the first mode admits is unchanged.  A top-level destination in the image keeps its
         call premise in both modes: the first mode cannot refuse such a call, so it is never
-        repeated."""
+        repeated.
+
+        Where the decomp states reviewed bounds (watch_bound_profile), a check that both modes refuse is made
+        once more with them, as one transaction again; the first refusal stands if that refuses."""
         arguments = dict(caller=caller, site=site, known=known, slot_targets=slot_targets)
+        if self.bounds is None or not self.bounds.entries or self.use_bounds:
+            return self._modes(target, watched, constants, arguments)
+        saved = self._snapshot()
+        try:
+            return self._modes(target, watched, constants, arguments)
+        except WatchRefusal as refusal:
+            first = refusal
+        self._rollback(saved)
+        repeated = self._snapshot()
+        self.use_bounds = True
+        try:
+            result = self._modes(target, watched, constants, arguments)
+            missed = self.bounds.unmet({record[1:] for record in self.premises if record[0] == "bound"})
+            if missed is not None:
+                refuse(missed[0], f"the check never reached the reviewed bound of R{missed[2]} at 0x{missed[1]:08X}")
+            return result
+        except WatchRefusal:
+            self._rollback(repeated)
+            raise first
+        except BaseException:                    # a bad entry, say: the attempt leaves nothing behind either
+            self._rollback(repeated)
+            raise
+        finally:
+            self.use_bounds = False
+
+    def _modes(self, target, watched, constants, arguments):
+        """``call`` with and, where that refuses, without the image calls left unresolved."""
         if self.image_target is None or self.walk_images:
             return self._call(target, watched, constants, **arguments)
         # One transaction per attempt: a refused attempt leaves nothing behind, neither a record a
@@ -2990,6 +3024,24 @@ class Checker:
                     return []               # a callee that never returns, followed by data
                 return [after]
 
+            if self.use_bounds and mode in (ROOT, CONT):
+                for number, bound in self.bounds.rows(function).get(site, {}).items():
+                    # A reviewed bound (watch_bound_profile): the register's value here is below it.
+                    import stack_index_precondition_profile as bounds_
+                    before = range_of(number)
+                    if before is None:
+                        refuse(function, f"R{number} at 0x{site:08X} has a reviewed bound but may hold an address or a "
+                                         f"watched value")
+                    if before[1] >= bound:
+                        refuse(function, f"R{number} at 0x{site:08X} is never below its reviewed bound")
+                    cut = bounds_.norm("S", before[1], min(before[2], bound - 1), before[3])
+                    for key in (number, RANGES - number, WIDE - number):
+                        constants.pop(key, None)
+                    if cut[1] == cut[2]:
+                        constants[number] = cut[1]
+                    else:
+                        constants[RANGES - number] = cut
+                    self.premises.add(("bound", function, site, number))
             if mnemonic == "push":
                 listed = [register(operand) for operand in operands]
                 sp -= 4 * len(listed)
@@ -3686,8 +3738,8 @@ class Context:
     """The ROM and function mapping of a walk that has no buffer proof (a report replay that
     repeats the check its issuance made with one)."""
 
-    def __init__(self, rom, entries):
-        self.rom, self.entries = rom, entries
+    def __init__(self, rom, entries, watch_bounds=None):
+        self.rom, self.entries, self.watch_bounds = rom, entries, watch_bounds
 
 
 _PARENTS = weakref.WeakKeyDictionary()
@@ -3706,6 +3758,9 @@ def checker_for(proof):
     checker = _CHECKERS.get(proof)
     if checker is None or checker.rom is not proof.rom:
         checker = _CHECKERS[proof] = Checker(proof.rom, proof.entries)
+        if getattr(proof, "watch_bounds", None) is not None:
+            import watch_bound_profile
+            checker.bounds = watch_bound_profile.Bounds(proof.watch_bounds, proof.rom, proof.entries)
         attach_image(checker, proof)
     return checker
 
@@ -3738,7 +3793,7 @@ def merged_premises(records):
     """One record per site: the registers and words a site relies on in any context."""
     sites = {}
     for record in records:
-        if record[0] in ("dangling", "unread"):
+        if record[0] in ("dangling", "unread", "bound"):
             sites[record] = ()
             continue
         cut = 3 if record[0] in ("stale", "stale+", "rebuilt", "rebuilt+", "bytes", "bytes+",
@@ -3786,6 +3841,9 @@ def premise_lines(proof):
                 lines.append(f"{PREMISE_PREFIX} SWI 0x{number:02X} ({name}, inputs {', '.join(inputs).upper()}) at "
                              f"0x{site:08X} in 0x{function:08X} with R3 depending on owner stack addresses or on a frame "
                              f"address a callee returned; unproved premise: {volatile_semantics.BIOS_PREMISE}")
+                continue
+            if record[0] == "bound":
+                lines.append(f"{PREMISE_PREFIX} {checker.bounds.line(*record[1:])}")
                 continue
             if record[0] == "args":
                 _, function, site, words = record

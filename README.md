@@ -1065,6 +1065,18 @@ is handed back as one the caller may not use, other than in a comparison. The mo
   the head's range the join of those paths, proved while every path stays inside it, and
   the first pass's lines are dropped. So a compare-bounded loop that overruns its array is
   checked word by word and refuses.
+* **Reviewed bounds.** Where a check refuses because a callee indexes an array of its own
+  with a value the walk cannot bound, the decomp can state the bound in
+  `config/callee_watch_bounds.json` (`watch_bound_profile`). An entry is keyed by the
+  function that holds the instruction and holds for every caller of it: a review, rows of
+  a site, `R7@0x0812FFC2` and a bound, and the ROM functions and tables the review rests
+  on, with their SHA-256. The refused check is made once more, and at each row's site the
+  register's range is cut to the bound. A register that may hold an address or a watched
+  value takes no bound, a range that never lies below it refuses, and an entry that is used
+  must have every row reached. If the repeated check refuses too, the first refusal stands.
+  Each row used is one `* callee-saved premise:` line with the review and the ROM items.
+  The bound is not proved. An entry whose ROM bytes differ, or whose instruction does not
+  read the register, is an error.
 * **Stale words.** A word below the checked call's SP that the walk has not written holds
   whatever earlier code left there, perhaps any frame address. After an unresolved call or
   a SWI, every word below SP is stale again, except that a word holding a watched value
