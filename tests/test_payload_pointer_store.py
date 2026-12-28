@@ -107,9 +107,25 @@ class PayloadPointerStoreTests(unittest.TestCase):
             self.assertEqual(slots, {-32: -40})
 
     def test_complete_raw_thumb_frame_reaches_exact_payload_contract(self):
+        import json
+        import callee_restores
+
         data, calls = body()
         self.assertEqual(data[8:10], bytes.fromhex('5060'))
-        _, context = self.verify(data, calls)
+        rom = bytearray(BASE - match.ROM_BASE + len(data))
+        rom[BASE - match.ROM_BASE:] = data
+        mapping = json.dumps([dict(rom=hex(BASE), end=hex(BASE + len(data)), mode='thumb',
+                                   instrs=len(data)//2 - 1, kind='call')]).encode()
+        index = f'{BASE:08X} {BASE + len(data):08X} {len(data)} {len(data)//2 - 1} return\n'.encode()
+        context = local.ConditionalLocalBufferProof(bytes(rom), mapping, index, b'{}',
+                                                    policy=local.SCHEDULER_PAYLOAD)
+        context.calls, context.environment, context.runtime_dependencies = calls, {}, []
+        self.assertEqual(context.span(BASE), data)
+        # This tests the conditional interface, not an authenticated scheduler body.
+        answer = callee_restores.survival(context, CALLEE)
+        self.assertIsNotNone(answer.reason)
+        self.assertEqual(answer.changed, callee_restores.REGISTERS)
+        match.verify_leaf_instructions(data, BASE, True, calls, buffer_proof=context)
         observation = context.contract_manifest()['observations'][0]
         self.assertEqual(observation['pointer_words'], [(-32, -40)])
         self.assertEqual((observation['local_offset'], observation['payload_offset'],

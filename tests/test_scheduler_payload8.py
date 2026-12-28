@@ -89,7 +89,22 @@ class Payload8Tests(unittest.TestCase):
         with self.assertRaises(ValueError):p.check_call(CALLEE+2,{R0+2:-52},[LOCAL]*11+[SAVED]*2,{-44:-24},site=100)
 
     def test_native_frame_records_alias_addressed_full_word_store(self):
-        data,calls=body();p=context(calls)
+        import json
+        import callee_restores
+
+        data,calls=body()
+        rom=bytearray(BASE-match.ROM_BASE+len(data))
+        rom[BASE-match.ROM_BASE:]=data
+        mapping=json.dumps([dict(rom=hex(BASE),end=hex(BASE+len(data)),mode='thumb',
+                                 instrs=len(data)//2-1,kind='call')]).encode()
+        index=f'{BASE:08X} {BASE+len(data):08X} {len(data)} {len(data)//2-1} return\n'.encode()
+        p=local.ConditionalLocalBufferProof(bytes(rom),mapping,index,b'{}',policy=local.SCHEDULER_PAYLOAD8)
+        p.calls,p.environment,p.runtime_dependencies=calls,{},[]
+        self.assertEqual(p.span(BASE),data)
+        # The scheduler remains unmapped: only its explicit conditional interface is used.
+        answer=callee_restores.survival(p,CALLEE)
+        self.assertIsNotNone(answer.reason)
+        self.assertEqual(answer.changed,callee_restores.REGISTERS)
         match.verify_leaf_instructions(data,BASE,True,calls,buffer_proof=p)
         self.assertEqual(p.contract_manifest()['observations'][0]['pointer_words'],[(-44,-24)])
 
