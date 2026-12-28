@@ -59,6 +59,38 @@
           "who": "codex-F4DFC-trace"
         }
       }
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "c0c505b81eaf0563029ed7dee92e508598938f3ab03180ea8d54328a02945f6e",
+        "acknowledged_cursor": 8163211385,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "c0c505b81eaf0563029ed7dee92e508598938f3ab03180ea8d54328a02945f6e",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080DAAC4\",\"who\":\"codex-DAAC4-offset\",\"note\":\"Unchanged-source pilot for bounded forwarded-buffer register offset support; base kit053a/gameee15; root coordinates one source worker\"}",
+          "created_at": "2026-12-28T20:23:35Z",
+          "id": 8163211385,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T20:23:35Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "9df380e186aa9afc59b26966fad0da0d59cd9fdf5dc9791541c699d45dfb17fb",
+        "result": {
+          "address": "0x080DAAC4",
+          "claim_id": 8163211385,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8163211385,
+          "status": "accepted",
+          "who": "codex-DAAC4-offset"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
