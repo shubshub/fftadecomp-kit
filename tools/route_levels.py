@@ -37,7 +37,10 @@ class Level(NamedTuple):
 
 
 READ_ONLY_INDEX = Level(1, "read-only-stack-index-v1", lambda refusal: "default stack-index retry: " in refusal)
-LEVELS = (READ_ONLY_INDEX,)
+# stored_address_profile's own refusal text, written out here: importing it would close an import cycle.
+STORED_ADDRESS = Level(2, "stored-local-address-v1",
+                       lambda refusal: "stack aliases cannot be stored or spilled" in refusal)
+LEVELS = (READ_ONLY_INDEX, STORED_ADDRESS)
 
 
 def active():

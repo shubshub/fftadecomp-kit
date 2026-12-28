@@ -5866,6 +5866,59 @@ The report lists the names, with the range proved for a named addend:
 ```
 `stack_index_named_values_profile.POLICY.enabled = False` takes the rule off.
 
+#### Local arrays of stored addresses
+
+agbcc keeps `s8 *tables[2] = {a, b}` in the frame and reads `tables[i][n]` in a
+counted loop. The default path refuses such a function, on its own or as a
+walked callee:
+
+```
+stack aliases cannot be stored or spilled
+```
+
+`stored_address_profile` adds these steps to the frame-words analysis, in a second
+run of the whole route after the route has refused. A function that any part of
+today's route admits never sees them.
+
+* **Store.** `str Rd,[Ra,#k]` of an exact stack address through an exact one, into
+  a whole allocated local word, is tracked like `str Rd,[sp,#k]`. The register
+  form, a byte or halfword store and STM refuse.
+* **Reload.** A word load through a ranged address reads a stored address when the
+  range is that one word. With the pass partition above, each pass of the loop
+  reads one word. The site must do so on every pass. Two words in range refuse:
+  no set of addresses is ever formed.
+* **Calls.** While a local word holds an address, a callee must leave it alone. For
+  the pinned copy helper `0x081443FC`, `helper_effects_profile` applies the
+  contract its summary proved to the analysis's own register values, and only
+  where the core recorded the same call. Any other callee needs the frame-words
+  walk's own proof, as before. Where that walk cannot follow the callee, for
+  example because it addresses its own frame, the buffer proof is asked about the
+  call with every stored address as a word of the caller's frame. The analysis
+  carries numbers in R4-R11 over the call, so `callee_restores` must also prove
+  that the callee hands back all eight as they were. If either refuses, so does
+  the call, with that reason. After an admitted call no scalar local word keeps its
+  value. The report names these calls. If the register proof followed a routine
+  of the boot IWRAM image, the report states the image premise for it.
+* **Premise rows.** On two passes one load can index two arrays. Rows that differ
+  only in the array are one row, and the reviewed entry lists every array:
+
+```
+"rows": [{"site": "0x080F4D44", "expression": "...", "bound": 4, "arrays": [[-68, -64], [-64, -60]]}]
+```
+
+The compiler may walk the array with a moving pointer instead of an index
+(`ldmia Ra!,{Rd}`, typical for an `int` counter that is used for nothing else).
+That form still refuses.
+
+An entry that lists one of them, or another one, refuses. A row with one array
+keeps its form in the entry and in the report. The rule words no premise of its
+own. An access proved in range may leave its table while it stays in allocated
+local words, as everywhere in this analysis: the report says where in the frame
+an access lands, not which C object it belongs to.
+
+The report's frame-words line names each reload with its word and the address it
+gave. `POLICY` turns the rule off; boundaries are in `tests/test_stored_local_addresses.py`.
+
 #### Route levels: a variable index that only loads, beside a held stack address
 
 While the retry's policy is attached, the walk refuses a local word that holds a

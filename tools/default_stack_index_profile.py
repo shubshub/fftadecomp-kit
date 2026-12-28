@@ -61,6 +61,7 @@ import stack_index_call_results_profile as call_results
 import stack_index_named_values_profile as named_values
 import stack_index_pass_partition_profile as pass_partition
 import stack_index_precondition_profile as stack_index
+import stored_address_profile as stored_address
 
 NAME = "default-stack-index-retry-v1"
 TRIGGERS = ("unsupported stack-alias use or escape",
@@ -81,7 +82,7 @@ class RetryPolicy:
         self.enabled = enabled
 
     def triggered(self, error):
-        return self.enabled and isinstance(error, ValueError) and str(error) in TRIGGERS
+        return self.enabled and isinstance(error, ValueError) and str(error) in TRIGGERS + stored_address.triggers()
 
 
 POLICY = RetryPolicy(True)
@@ -147,6 +148,10 @@ class IndexPolicy(stack_index.Policy):
         with self.replaced_refusal():
             if self.read_only:
                 self.clear_of_held(evidence)
+            if stored_address.active() and "named_values" in evidence:
+                # Nothing needs both.  That attempt keeps one state for all passes, so a loop's reload is no single
+                # word there, and it was not shown that a name never stands for an address read back from a word.
+                stack_index.refuse("stored local addresses: a premise row names a value, which this level excludes")
             self.admit_loads_only(evidence)
         premises = stack_index.parse_premises(self.premises)    # a malformed file is an error of its own
         with self.replaced_refusal():
@@ -281,6 +286,17 @@ def walk(make_proof, run, data, address, premises):
     """``run(make_proof())``, and on a trigger the one retry; returns (instructions, proof)."""
     proof = make_proof()
     try:
-        return run(proof), proof
+        instructions = run(proof)
     except ValueError as error:
-        return retry(error, run, make_proof, data, address, premises)
+        instructions, proof = retry(error, run, make_proof, data, address, premises)
+    if stored_address.lines(proof):
+        # The proof names its route level.  As in ``refused_without_level``: without the level all of this, the retry
+        # included, must refuse.  Today's dead-register rule can admit a call over the refusal of a callee that only
+        # the level admits, and the walk then goes on differently.
+        with route_levels.switched(0):
+            try:
+                walk(make_proof, run, data, address, premises)
+            except ValueError:
+                return instructions, proof
+        raise ValueError(f"admitted without route level {route_levels.active()}")
+    return instructions, proof

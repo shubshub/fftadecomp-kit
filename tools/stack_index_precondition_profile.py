@@ -101,6 +101,7 @@ import named_data_buffer_profile as named
 from frame_access import FrameAccess
 import reviewed_rows
 import rom_table_copy_profile as rom_copy
+import stored_address_profile as stored_address
 
 SELECTOR = named.STACK_INDEX_SELECTOR
 SCHEMA = named.STACK_INDEX_SCHEMA
@@ -303,7 +304,8 @@ class Policy:
     def defer_spill(self, instruction):
         """`str Rd,[sp,#k]` of an exact stack address: frame words track the word instead."""
         import stack_index_frame_words_profile as frame_words
-        if not frame_words.POLICY.defers(instruction):
+        if not frame_words.POLICY.defers(instruction) and not (
+                frame_words.POLICY.enabled and stored_address.defers(instruction)):
             return False
         self.spills.add(instruction.address)
         return True
@@ -356,7 +358,8 @@ def precondition_lines(evidence):
         entry_low, entry_high = row["array_entry_sp"]
         lines.append(f"* stack index premise: site 0x{row['site']:08X} index {row['expression']} < "
                      f"{row['bound']}, array sp{low:+#x}..{high:+#x} "
-                     f"(entry_SP{entry_low:+#x}..{entry_high:+#x}) s={row['scale']}, {row['kind']} "
+                     f"(entry_SP{entry_low:+#x}..{entry_high:+#x}){stored_address.array_text(row)} "
+                     f"s={row['scale']}, {row['kind']} "
                      f"width {row['width']}, unproved runtime premise"
                      f"{', may be owner-written' if row['may_be_owner_written'] else ''}, "
                      f"accepted by {row['discharged_by']}")
@@ -372,7 +375,8 @@ def suggested_entry(evidence):
     """The config entry a reviewer copies once every row has been checked against the callers."""
     entry = {"review": "<why every execution of each site keeps its index below the bound>",
              "rows": [{"site": f"0x{row['site']:08X}", "expression": row["expression"],
-                       "bound": row["bound"]} for row in evidence["preconditions"]]}
+                       "bound": row["bound"], **stored_address.entry_arrays(row)}
+                      for row in evidence["preconditions"]]}
     if "named_values" in evidence:
         entry["rests_on"] = ["<the functions and tables the review relies on (python tools/reviewed_rows.py)>"]
     return entry
@@ -414,10 +418,13 @@ def _parse_premises(snapshot):
                 not isinstance(entry["rows"], list) or not entry["rows"]:
             raise ValueError(f"stack index premise entry {key} needs a written review and its rows")
         for row in entry["rows"]:
-            if not isinstance(row, dict) or set(row) != set(ROW_KEYS) or \
+            if not isinstance(row, dict) or set(row) - {"arrays"} != set(ROW_KEYS) or \
                     not isinstance(row["site"], str) or not isinstance(row["expression"], str) or \
                     type(row["bound"]) is not int:
                 raise ValueError(f"stack index premise rows of {key} are exactly site, expression, bound")
+            if "arrays" in row and not (isinstance(row["arrays"], list) and len(row["arrays"]) > 1 and all(
+                    isinstance(array, list) and [type(end) for end in array] == [int, int] for array in row["arrays"])):
+                raise ValueError(f"stack index premise rows of {key} list arrays only when a site indexes several")
         reviewed_rows.rests_on(entry, f"stack index premise entry {key}")
         entries[int(key, 16)] = entry
     return entries
@@ -1553,7 +1560,7 @@ def prove(data, address, verified_sites, derivations, accesses, copies, *, selec
                                                    naming=naming, results=results, tables=tables),
                                  data, address, verified_sites, derivations, accesses, copies,
                                  selector=selector, forwarding=forwarding, spills=spills,
-                                 callee_span=callee_span, returned=returned or {})
+                                 callee_span=callee_span, returned=returned or {}, proof=callee_watch)
 
     def ranged(results):
         run = functools.partial(attempt, results=results)
