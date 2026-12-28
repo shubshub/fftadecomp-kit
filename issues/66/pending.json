@@ -95,6 +95,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "36f3a0ad4adc899f194f23d8d2cc42af4c8bae78340fd6e23260e6ffe5ee1a38",
+        "acknowledged_cursor": 8156572501,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "36f3a0ad4adc899f194f23d8d2cc42af4c8bae78340fd6e23260e6ffe5ee1a38",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080DAAC4\",\"who\":\"codex-DAAC4\",\"note\":\"Probe unchanged reviewed 192-byte source against public tested kit59a shared frame/call effects; separate from frozen 5538-source publication\"}",
+          "created_at": "2026-12-28T16:17:20Z",
+          "id": 8156572501,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T16:17:20Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "dee15aa960f3875f313ad9185815cb7d45b708cff583dcdb0259d3d8c2a1e314",
+        "result": {
+          "address": "0x080DAAC4",
+          "claim_id": 8156572501,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8156572501,
+          "status": "accepted",
+          "who": "codex-DAAC4"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
