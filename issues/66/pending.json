@@ -2,66 +2,6 @@
   "generations": [
     {
       "claim": {
-        "acceptance_body_sha256": "4b9e23bb032e7ef5eeb7c03c141445d77885862f212c2ee457f797fc3d8dbfc3",
-        "acknowledged_cursor": 8144100716,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "4b9e23bb032e7ef5eeb7c03c141445d77885862f212c2ee457f797fc3d8dbfc3",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080F4C6C\",\"who\":\"codex-F4C6C\",\"note\":\"Use unchanged accepted400-byte C as concrete stored-local-pointer and shared-call-effect composition pilot; preserve reviewed index<4 assumptions, no C steering or speculative metadata\"}",
-          "created_at": "2026-12-28T08:21:03Z",
-          "id": 8144100716,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-28T08:21:03Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "88f6b38c0a0e798192eda8fb84f7bd421ab9730fc46da1aa5d2971f4dce23f94",
-        "result": {
-          "address": "0x080F4C6C",
-          "claim_id": 8144100716,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8144100716,
-          "status": "accepted",
-          "who": "codex-F4C6C"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "1287eb3595cc63baf66b1b112c4cd054d348d913c8a428e771bd8472d14fd590",
-        "acknowledged_cursor": 8162893121,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "1287eb3595cc63baf66b1b112c4cd054d348d913c8a428e771bd8472d14fd590",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080F4C6C\",\"who\":\"codex-F4C6C\",\"claim_id\":8144100716,\"reason\":\"Merged byte-identical 400-byte placement task in fftadecomp PR472; full5538 verification, native push and PR CI passed\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-28T20:11:20Z",
-          "id": 8162893121,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-28T20:11:20Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "1ef56b9ce7c9ffcb172f6424f5b31bea7b68bdd0ad9063a24a88b229414b4504",
-        "result": {
-          "address": "0x080F4C6C",
-          "claim_id": 8144100716,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8162893121,
-          "status": "accepted",
-          "who": "codex-F4C6C"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "22b60bce8ddfc3ac3d9d382f86b7f0c7d063ff4f794b94b91951cffcfd9623bb",
         "acknowledged_cursor": 8146079677,
         "body_provenance": "acceptance-time",
