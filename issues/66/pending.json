@@ -95,6 +95,38 @@
         }
       },
       "release": null
+    },
+    {
+      "claim": {
+        "acceptance_body_sha256": "4b9e23bb032e7ef5eeb7c03c141445d77885862f212c2ee457f797fc3d8dbfc3",
+        "acknowledged_cursor": 8144100716,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "4b9e23bb032e7ef5eeb7c03c141445d77885862f212c2ee457f797fc3d8dbfc3",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080F4C6C\",\"who\":\"codex-F4C6C\",\"note\":\"Use unchanged accepted400-byte C as concrete stored-local-pointer and shared-call-effect composition pilot; preserve reviewed index<4 assumptions, no C steering or speculative metadata\"}",
+          "created_at": "2026-12-28T08:21:03Z",
+          "id": 8144100716,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T08:21:03Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "88f6b38c0a0e798192eda8fb84f7bd421ab9730fc46da1aa5d2971f4dce23f94",
+        "result": {
+          "address": "0x080F4C6C",
+          "claim_id": 8144100716,
+          "code": 0,
+          "message": "claim accepted",
+          "operation": "claim",
+          "owner_id": 31369,
+          "request_id": 8144100716,
+          "status": "accepted",
+          "who": "codex-F4C6C"
+        }
+      },
+      "release": null
     }
   ],
   "issue": 66,
