@@ -423,6 +423,10 @@ class FrameWordsAnalysis(sip.Analysis):
         self.pointer_words, self.spilled, self.identity_loads = set(), set(), set()
         self.other_loads = set()    # loads checked without an identity fact, in some state
         self.calls, self.swis, self.call_sites = {}, set(), set()
+        # (site, callee, preserved registers or None) only while one BL's transfer runs. The
+        # mask stays None until a stored-address question proves all R4-R11 restored, including
+        # any stated image premise. The scalar query consumes this one-transfer fact.
+        self._call_preservation = None
         self.stored = False         # a step of stored_address_profile was used: the report names its route level
         self.reloads = set()        # (site, word, address) of the reloads through a ranged address (stored_address_profile)
 
@@ -715,6 +719,8 @@ class FrameWordsAnalysis(sip.Analysis):
             return f"; asked with the stored addresses, the buffer proof refuses: {self.answers[call]}"
         # The callee may write through a stored address: no scalar word keeps its value, and no register mirrors one.
         self.forget(state, -4 * sip.depth(state), 0, scalars_only=True)
+        if self._call_preservation is not None and self._call_preservation[:2] == (site, target):
+            self._call_preservation = (site, target, CALLEE_SAVED)
         if self.check:
             self.asked.add(call)
             self.stored = True
@@ -741,8 +747,13 @@ class FrameWordsAnalysis(sip.Analysis):
                     after.ids[14] = None
                     after.mirrors = tuple(pair for pair in after.mirrors if pair[0] != 14)
                 return outgoing
-            surviving = self.callee(state, site, target) if not self.address <= target < self.end else []
-            outgoing = super().step(state, site)
+            previous = self._call_preservation
+            self._call_preservation = (site, target, None)
+            try:
+                surviving = self.callee(state, site, target) if not self.address <= target < self.end else []
+                outgoing = super().step(state, site)
+            finally:
+                self._call_preservation = previous
             for _, after in outgoing:
                 for register in surviving:
                     # The callee may leave it untouched: still a stack address, now unusable.
