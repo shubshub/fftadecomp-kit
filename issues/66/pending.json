@@ -90,7 +90,35 @@
           "who": "codex-F4DFC-trace"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "c7199318a2345f5381ce29862d025f3e9ae988f8ec5aae39499ca2d12fb24761",
+        "acknowledged_cursor": 8162912335,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "c7199318a2345f5381ce29862d025f3e9ae988f8ec5aae39499ca2d12fb24761",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080F4DFC\",\"who\":\"codex-F4DFC-trace\",\"claim_id\":8146079677,\"reason\":\"Merged byte-identical 1034-byte effect controller in fftadecomp PR472; full5538 verification, all native publication gates and CI passed\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-28T20:12:05Z",
+          "id": 8162912335,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T20:12:05Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "98014594893b33247c89508ed6ec0e6c9e67f53ccdbaa83fbb07ac9d2107482d",
+        "result": {
+          "address": "0x080F4DFC",
+          "claim_id": 8146079677,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 8162912335,
+          "status": "accepted",
+          "who": "codex-F4DFC-trace"
+        }
+      }
     }
   ],
   "issue": 66,
