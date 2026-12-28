@@ -30,7 +30,35 @@
           "who": "codex-130454"
         }
       },
-      "release": null
+      "release": {
+        "acceptance_body_sha256": "c6df222c7afbc91a30510a766bb51b82c443e07864141f2dc66841794bd0c997",
+        "acknowledged_cursor": 8145300436,
+        "body_provenance": "acceptance-time",
+        "body_sha256": "c6df222c7afbc91a30510a766bb51b82c443e07864141f2dc66841794bd0c997",
+        "comment": {
+          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08130454\",\"who\":\"codex-130454\",\"claim_id\":8138014968,\"reason\":\"Merged PR471 at050c962c6e4e62f1173616a338eea97d721fe427 after actual native5535-source gate, independent remote audit and GitHub matching/status CI. Conditional P1-P4 equipment-domain facts retained.\",\"unmatchable\":false,\"tried\":\"\"}",
+          "created_at": "2026-12-28T09:10:38Z",
+          "id": 8145300436,
+          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+          "updated_at": "2026-12-28T09:10:38Z",
+          "user": {
+            "id": 31369,
+            "type": "User"
+          }
+        },
+        "ledger_body_sha256": "d72f955ccc76d98c7f835917bd7103bc1ac3c8e6e84cf4ea744e054918e56d98",
+        "result": {
+          "address": "0x08130454",
+          "claim_id": 8138014968,
+          "code": 0,
+          "message": "release accepted",
+          "operation": "release",
+          "owner_id": 31369,
+          "request_id": 8145300436,
+          "status": "accepted",
+          "who": "codex-130454"
+        }
+      }
     },
     {
       "claim": {
