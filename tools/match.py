@@ -83,6 +83,7 @@ from frame_access import FrameAccess
 import iwram_image_profile as iwram_image
 import fresh_block_profile as fresh_block
 import call_via_premise_profile as call_via_premise
+import watch_bound_profile as watch_bound
 import readonly_initializer_profile as readonly
 import standing_premise
 import stack_pointer_compare_profile as sp_compare
@@ -2718,10 +2719,11 @@ def verify_function_addresses(data, address, rom, mapping, data_mapping, manifes
 
 
 def verify_function_buffers(data, address, rom, mapping, manifest, premises=None, fresh_blocks=None,
-                            call_via_premises=None, leaf_index=None, *, root=None):
+                            call_via_premises=None, leaf_index=None, *, watch_bounds=None, root=None):
     """``premises``: the decomp's reviewed stack-index premise file, for the default retry;
     ``fresh_blocks``: its reviewed fresh-block premise file (fresh_block_profile);
-    ``call_via_premises``: its reviewed call-via premise file (call_via_premise_profile); ``leaf_index``: the
+    ``call_via_premises``: its reviewed call-via premise file (call_via_premise_profile);
+    ``watch_bounds``: its reviewed callee-saved bounds (watch_bound_profile); ``leaf_index``: the
     function index snapshot, inside the division leaf retry only, for its runtime summaries; ``root``: the decomp
     root the report is for, which the closure-slot retry's K6 requires (closure_slot_profile)."""
     import default_stack_index_profile as default_index
@@ -2734,7 +2736,7 @@ def verify_function_buffers(data, address, rom, mapping, manifest, premises=None
     make_proof = lambda: FunctionBufferCallProof(
         rom, mapping, stack_arguments=True, loop_replay=True, dead_registers=True, call_via_targets=True,
         forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises,
-        call_via_premises=call_via_premises, leaf_index=leaf_index if hosted else None)
+        call_via_premises=call_via_premises, watch_bounds=watch_bounds, leaf_index=leaf_index if hosted else None)
     if make_proof().span(address) != data:
         raise ValueError("function-buffer caller requires an exact complete mapped span")
     # The default retries: a variable stack index (default_stack_index_profile) or closure words
@@ -4311,7 +4313,8 @@ class BufferCallProof:
     def __init__(self, rom, mapping, stack_arguments=False, *, discarded_exit_scratch=None, bios_fill_proof=None,
                  loop_replay=False, bios_wrappers=False, copy_helper_index=None,
                  switch_callee_index=None, dead_registers=False, call_via_targets=False, forward_slots=False,
-                 fresh_blocks=None, stack_index_premises=None, call_via_premises=None, leaf_index=None):
+                 fresh_blocks=None, stack_index_premises=None, call_via_premises=None, leaf_index=None,
+                 watch_bounds=None):
         # Exact call-via targets (call_via_target_profile) on the default route only: its
         # constructors and their replays opt in; every other route keeps the thunk refusal.
         self.call_via_targets = call_via_targets is True
@@ -4409,6 +4412,9 @@ class BufferCallProof:
                 raise ValueError("call-via premises require the plain or function-literal stack-argument proof "
                                  "with call-via targets")
         self.call_via_premises = call_via_premises
+        # watch_bound_profile: the decomp's reviewed config/callee_watch_bounds.json bytes, for this proof's
+        # callee-saved check (callee_saved_watch.checker_for).
+        self.watch_bounds = watch_bounds
         self.call_via_premise_entries = call_via_premise.parse(call_via_premises)
         self.call_via_premise_checked = {}
         self.call_via_premise_uses = set()
@@ -8696,6 +8702,7 @@ def main():
                                           premises=default_index.snapshot(ROOT),
                                           fresh_blocks=fresh_block.snapshot(ROOT),
                                           call_via_premises=call_via_premise.snapshot(ROOT),
+                                          watch_bounds=watch_bound.snapshot(ROOT),
                                           switch_relocations=switch_relocations,
                                           readonly_initializer=readonly_binding or None,
                                           owner_switch_literals=True, root=ROOT)
@@ -8725,6 +8732,7 @@ def main():
                                                   premises=default_index.snapshot(ROOT),
                                                   store_bound_premises=store_bound.snapshot(ROOT),
                                                   call_via_premises=call_via_premise.snapshot(ROOT),
+                                                  watch_bounds=watch_bound.snapshot(ROOT),
                                                   switch_relocations=switch_relocations,
                                                   readonly_initializer=readonly_binding or None,
                                                   frame_thunks=frame_thunks_link is not None, root=ROOT)
@@ -8772,6 +8780,7 @@ def main():
                                                   index=empty_index, premises=default_index.snapshot(ROOT),
                                                   fresh_blocks=fresh_block.snapshot(ROOT),
                                                   call_via_premises=call_via_premise.snapshot(ROOT),
+                                                  watch_bounds=watch_bound.snapshot(ROOT),
                                                   readonly_initializer=readonly_binding or None, root=ROOT)
                         else:
                             # The buffer proof binds a call-via call by its canonical thunk name (T1);
@@ -8786,6 +8795,7 @@ def main():
                             verified_instructions, buffer_proof = verify_function_buffers(
                                 got, addr, rom, mapping, buffer_manifest, default_index.snapshot(ROOT),
                                 fresh_block.snapshot(ROOT), call_via_premise.snapshot(ROOT),
+                                watch_bounds=watch_bound.snapshot(ROOT),
                                 leaf_index=empty_index if remainder_leaf.hosts_literals() else None, root=ROOT)
                             address_manifest = buffer_manifest
                     except ValueError as buffer_error:
@@ -8832,7 +8842,8 @@ def main():
                         call_via_targets=default_route, forward_slots=True,
                         fresh_blocks=fresh_block.snapshot(ROOT) if default_route else None,
                         stack_index_premises=default_index.snapshot(ROOT),
-                        call_via_premises=call_via_premise.snapshot(ROOT) if default_route else None)
+                        call_via_premises=call_via_premise.snapshot(ROOT) if default_route else None,
+                        watch_bounds=watch_bound.snapshot(ROOT) if default_route else None)
                     # A frame-buffer owner's R2/R3 exit scratch (function_literal_exit_scratch_profile).
                     stack_buffer_walk = lambda proof: function_exit.walk(
                         proof, got, addr, mapping, lambda: verify_leaf_instructions(
@@ -8867,6 +8878,7 @@ def main():
                                           store_bound_premises=store_bound.snapshot(ROOT),
                                           fresh_blocks=fresh_block.snapshot(ROOT),
                                           call_via_premises=call_via_premise.snapshot(ROOT),
+                                          watch_bounds=watch_bound.snapshot(ROOT),
                                           readonly_initializer=readonly_binding or None, root=ROOT)
             if readonly_binding and data_buffer_evidence is None:
                 raise ValueError("a read-only initialiser is admitted only with data-buffer evidence")

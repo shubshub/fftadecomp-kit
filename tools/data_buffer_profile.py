@@ -370,7 +370,7 @@ def bios_controls(data, address, mapping, instructions, calls, words, untyped, p
 
 def prove(data, address, rom, mapping, objects, calls, data_relocations, function_relocations=None, *,
           index=None, switch_relocations=None, dma_fills=None, premises=None, store_bound_premises=False,
-          fresh_blocks=None, call_via_premises=None, readonly_initializer=None, frame_thunks=False, root=None,
+          fresh_blocks=None, call_via_premises=None, watch_bounds=None, readonly_initializer=None, frame_thunks=False, root=None,
           owner_switch_literals=False):
     """The composed proof for linked bytes; returns (instructions, buffer proof, schema, manifest).
 
@@ -446,7 +446,7 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
                 rom, mapping, stack_arguments=True, loop_replay=True, bios_wrappers=True,
                 copy_helper_index=index, switch_callee_index=index, dead_registers=True,
                 call_via_targets=True, forward_slots=True, fresh_blocks=fresh_blocks,
-                stack_index_premises=premises, call_via_premises=call_via_premises)
+                stack_index_premises=premises, call_via_premises=call_via_premises, watch_bounds=watch_bounds)
             proof = rebuild()
     else:
         # The plain path's call rules: direct calls and the canonical _call_via_rN
@@ -472,7 +472,7 @@ def prove(data, address, rom, mapping, objects, calls, data_relocations, functio
             rom, mapping, stack_arguments=True, loop_replay=True, bios_wrappers=True,
             copy_helper_index=index, switch_callee_index=index, dead_registers=True, call_via_targets=True,
             forward_slots=True, fresh_blocks=fresh_blocks, stack_index_premises=premises,
-            call_via_premises=call_via_premises)
+            call_via_premises=call_via_premises, watch_bounds=watch_bounds)
         proof = rebuild()
     if proof.span(address) != data:
         raise ValueError("data-buffer caller requires an exact complete mapped span")
@@ -707,12 +707,14 @@ def verify_source(root, address, data, rom, mapping, objects, source_digest, dma
             import store_bound_premise_profile as store_bound
             import fresh_block_profile as fresh_block
             import call_via_premise_profile as call_via_premise
+            import watch_bound_profile as watch_bound
             result = prove(got, address, rom, mapping, objects, calls, literals, functions, index=index,
                            switch_relocations=switches, dma_fills=dma_fills,
                            premises=default_index.snapshot(root),
                            store_bound_premises=store_bound.snapshot(root),
                            fresh_blocks=fresh_block.snapshot(root),
-                           call_via_premises=call_via_premise.snapshot(root), readonly_initializer=binding or None,
+                           call_via_premises=call_via_premise.snapshot(root),
+                           watch_bounds=watch_bound.snapshot(root), readonly_initializer=binding or None,
                            frame_thunks=frame_thunks, root=root, owner_switch_literals=owner_switch_literals)
             checker = Path(__file__).with_name("plausible.py")
             checked = _run_replay_process([sys.executable, str(checker), "--quiet", "--addr",

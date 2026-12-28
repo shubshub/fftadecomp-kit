@@ -548,6 +548,7 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
         import default_stack_index_profile as default_index
         import fresh_block_profile as fresh_block
         import call_via_premise_profile as call_via_premise
+        import watch_bound_profile as watch_bound
         # Without a function index nothing is summarised or delegated, and the walk refuses as before.
         indexed = stack_arguments and (Path(root) / "symbols/functions.txt").is_file()
 
@@ -559,7 +560,8 @@ def buffer_report_matches(lines, root, address, mapping, stack_arguments=False, 
             forward_slots=stack_arguments is True,
             fresh_blocks=fresh_block.snapshot(root) if stack_arguments is True else None,
             stack_index_premises=default_index.snapshot(root) if stack_arguments is True else None,
-            call_via_premises=call_via_premise.snapshot(root) if stack_arguments is True else None)
+            call_via_premises=call_via_premise.snapshot(root) if stack_arguments is True else None,
+            watch_bounds=watch_bound.snapshot(root) if stack_arguments is True else None)
         proof = make_proof()
         if proof.span(address) != data:
             return False
@@ -714,12 +716,14 @@ def function_address_report_matches(lines, root, address, buffer_profile=False, 
             import default_stack_index_profile as default_index
             import fresh_block_profile as fresh_block
             import call_via_premise_profile as call_via_premise
+            import watch_bound_profile as watch_bound
             import signed_remainder_leaf_profile as remainder_leaf
             from inert_spin_profile import index_snapshot
             instructions, proof = verify_function_buffers(data, address, rom, functions, manifest,
                                                           default_index.snapshot(root),
                                                           fresh_block.snapshot(root),
                                                           call_via_premise.snapshot(root),
+                                                          watch_bounds=watch_bound.snapshot(root),
                                                           leaf_index=index_snapshot(root)
                                                           if remainder_leaf.hosts_literals() else None, root=root)
             if single("* buffer calls: ") != STACK_BUFFER_SUMMARY or \

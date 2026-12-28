@@ -22,7 +22,9 @@ REFUSED = "compile failed:\n"
 # What a refusal says about reviewed rows: none repeat what is needed, the entry does not hold, or nothing needs it.
 ROWS = re.compile(r"reviewed entry in config/|config/\w+\.json (?:entry (?:of )?|lists premises )0x|"
                   r"; division premise: the (?:row|division) at 0x|"
-                  r"config/stack_index_premises\.json: ")
+                  r"config/stack_index_premises\.json: |"
+                  r"config/callee_watch_bounds\.json(?:: | is not an object keyed by function address|"
+                  r" repeats the key | key )")
 FIELD = "* buffer route level: "
 
 _active = ContextVar("route_level", default=0)
