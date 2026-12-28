@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "a1852d9e6a82b547d005886d9c3e9ad3a7f27e119ea371438040d0871a6b0aea",
+    "acknowledged_cursor": 8138134182,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "a1852d9e6a82b547d005886d9c3e9ad3a7f27e119ea371438040d0871a6b0aea",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08104AEC\",\"who\":\"codex-104AEC\",\"note\":\"Prepare the unchanged independently reviewed1366-byte source with its already-published conditional-party-effect-scheduler-v1 selector; current source/header strict, saved report and replay before next decomp PR\"}",
+      "created_at": "2026-12-28T03:39:18Z",
+      "id": 8138134182,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-28T03:39:18Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "c35425928d6bf7c908822feb99dc0a8b3bb7dded5857ff25969bea3b8212bd9b",
+    "result": {
+      "address": "0x08104AEC",
+      "claim_id": 8138134182,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8138134182,
+      "status": "accepted",
+      "who": "codex-104AEC"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "b9415e6d697a5eb949e7264716f03f5889b0169c8e63cb9518a989ec955fd23a",
+    "acknowledged_cursor": 8138282270,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "b9415e6d697a5eb949e7264716f03f5889b0169c8e63cb9518a989ec955fd23a",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08104AEC\",\"who\":\"codex-104AEC\",\"claim_id\":8138134182,\"reason\":\"Unchanged byte-identical source remains Parked. Published conditional-party-effect-scheduler-v1 refuses nested08021004/0802100E frame provenance; no C or tool iteration is active. Current refusal and source hashes preserved in coordination evidence.\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-28T03:46:59Z",
+      "id": 8138282270,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-28T03:46:59Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "2c379b05fe921e2a9cfd75843d3fa4c28870e687c1a30b63f3abff3dc420605b",
+    "result": {
+      "address": "0x08104AEC",
+      "claim_id": 8138134182,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8138282270,
+      "status": "accepted",
+      "who": "codex-104AEC"
+    }
+  }
+}
