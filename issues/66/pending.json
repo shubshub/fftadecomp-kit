@@ -155,66 +155,6 @@
         }
       },
       "release": null
-    },
-    {
-      "claim": {
-        "acceptance_body_sha256": "4de3f8cdfc46878e735ec634ab96e073e38684d439ca05d53249ce2f369b1a63",
-        "acknowledged_cursor": 8144499924,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "4de3f8cdfc46878e735ec634ab96e073e38684d439ca05d53249ce2f369b1a63",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080F4DFC\",\"who\":\"codex-F4DFC\",\"note\":\"Test unchanged accepted1034-byte caller using same frozen shared-pointer/call-effect enhancement that admitted080F4C6C; review exact typed data literals, no C steering or new toolkit scope\"}",
-          "created_at": "2026-12-28T08:37:48Z",
-          "id": 8144499924,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-28T08:37:48Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "42c299e9e81c347516de92e7e3ed94a45a9b60849051baee988adaebf5c10127",
-        "result": {
-          "address": "0x080F4DFC",
-          "claim_id": 8144499924,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8144499924,
-          "status": "accepted",
-          "who": "codex-F4DFC"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "012d6fa1e13da07ab1a927185f28b93dde4a08a69c56dcf818fd94eb8a3ad2e6",
-        "acknowledged_cursor": 8144731274,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "012d6fa1e13da07ab1a927185f28b93dde4a08a69c56dcf818fd94eb8a3ad2e6",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080F4DFC\",\"who\":\"codex-F4DFC\",\"claim_id\":8144499924,\"reason\":\"Parked unchanged accepted C after actual d553 default refusal. Observed level2 reaches contextual pointer-bearing word entry-SP-48 with index of undefined source; no premise may be stated. No C steering or extra toolkit extension; exact diagnostics retained for shared provenance work.\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-28T08:47:27Z",
-          "id": 8144731274,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-28T08:47:27Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "208d2df36b8cab033dd61e3c0ba1c5b0c171bf7581ab81a135a2455a0ab6db06",
-        "result": {
-          "address": "0x080F4DFC",
-          "claim_id": 8144499924,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8144731274,
-          "status": "accepted",
-          "who": "codex-F4DFC"
-        }
-      }
     }
   ],
   "issue": 66,
