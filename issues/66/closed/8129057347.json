@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "51a5d1e59c45ccb1a3fe7b715dded6014fae39a294b0e86732b8fa6a4b5427e8",
+    "acknowledged_cursor": 8129057347,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "51a5d1e59c45ccb1a3fe7b715dded6014fae39a294b0e86732b8fa6a4b5427e8",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080DF31C\",\"who\":\"codex-DF31C\",\"note\":\"Prepare the reviewed read-only-index source for publication; normal main-context match and replay confirmed\"}",
+      "created_at": "2026-12-27T19:52:42Z",
+      "id": 8129057347,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-27T19:52:42Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "73e3f9124dbd1e4c1d421704c48a65a3638a036a2160e038e443ff37f0c1f54a",
+    "result": {
+      "address": "0x080DF31C",
+      "claim_id": 8129057347,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8129057347,
+      "status": "accepted",
+      "who": "codex-DF31C"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "1f45861639232b1a799987b0f0a7bf499139b32887821e9c59a29de105011632",
+    "acknowledged_cursor": 8142034544,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "1f45861639232b1a799987b0f0a7bf499139b32887821e9c59a29de105011632",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080DF31C\",\"who\":\"codex-DF31C\",\"claim_id\":8129057347,\"reason\":\"Exact reviewed source and report published through native gate; decomp PR470 contains this address and protects concurrent work. Matching is complete.\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-28T06:51:30Z",
+      "id": 8142034544,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-28T06:51:30Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "3e3179f1ef6541080236587402aca2eac88a9504186452e44130123aba97315c",
+    "result": {
+      "address": "0x080DF31C",
+      "claim_id": 8129057347,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8142034544,
+      "status": "accepted",
+      "who": "codex-DF31C"
+    }
+  }
+}
