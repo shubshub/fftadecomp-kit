@@ -1680,6 +1680,14 @@ def _report_matches(report, root, address):
         # A report a route level admitted replays with that level on, every other report with none.
         with route_levels.switched(level):
             return _report_matches(report, root, address)
+    import iwram_image_profile as iwram_image
+    second = iwram_image.second_stated(report)
+    if second and level:
+        # The image retry runs only at level zero, never together with a later route rule.
+        return False
+    if second != iwram_image.second_active():
+        with iwram_image.second_activated(second):
+            return _report_matches(report, root, address)
     import signed_remainder_leaf_profile as remainder_leaf
     if remainder_leaf.selected(report) and not remainder_leaf.active():
         # A default-path signed remainder leaf report replays its plain buffer schema with the

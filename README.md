@@ -2249,6 +2249,40 @@ into its buffer fingerprint. A report without such a call keeps its lines and
 fingerprint. `iwram_image_profile.POLICY` gates the rule; synthetic boundaries
 are in `tests/test_iwram_image.py`.
 
+### The second IWRAM image
+
+The task `func_08023F00` copies a second block to IWRAM: `func_0808F74C` runs
+straight to a CpuSet call with literal arguments, 3,648 bytes from `0x08A38ADC`
+to `0x03005F28`, right after the boot image. The function index has 17 routines
+in it, and the ROM table at `0x0839401C` names 15 of them. A call-via call to an
+indexed one is walked over the copied bytes as above. Three things differ from the
+boot image:
+
+* Only the code part is an image, `0x03006170` to `0x03006D28`: from the first
+  indexed routine of the block to the end of the last. The block starts with
+  variables that the game writes, so "unmodified" would be false for all of it.
+  A call may name the entry of an indexed routine and nothing else. A direct
+  call from one routine of the block to another refuses, unless a call-via call in
+  the same walk has already named its target; then the target is walked over the
+  copied bytes as well. The game's block has two direct calls, at `0x08A397A6` and
+  `0x08A39856`. The ROM table names neither target, so both refuse.
+* The second image counts only in a retry: the whole proof runs without it
+  first, and once more with it when that refused and a walk met a call into it.
+  A function that is admitted without the image keeps its proof and its report.
+  Only level zero of the default route takes the image; later route levels run
+  separately, without it. If the image retry refuses, the first refusal stands.
+  Reviewed-row diagnostics and fatal exits remain visible.
+* No path from the reset code shows that the copy has been made. The premise
+  `iwram-second-image-installed-v1`, on a `* buffer IWRAM image:` line of its
+  own, therefore also states that: the copy has been made before each call, and
+  nothing writes the code part between that copy and the call. That covers every
+  write: a store, a DMA, an interrupt handler, a later copy and the stack.
+
+The line names the copy, the code part and its SHA-256, the calls and the ROM
+words that hold a routine's entry. Several hundred data words have a value in
+the range by chance; the line gives their number and one digest. Tests:
+`tests/test_iwram_second_image.py`.
+
 ### The boot image's clear and copy as summarised calls
 
 A frame address passed to the image's clear (`0x03005E78`, `clear(dst, n)`)

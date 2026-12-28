@@ -9274,7 +9274,7 @@ def main():
 
 if __name__ == "__main__":
     try:
-        sys.exit(route_levels.run(main))
+        sys.exit(route_levels.run(lambda: iwram_image.with_second_retry(main)))
     except resource_abort.ResourceAbort as abort:
         # Stopped for its memory use: neither a match nor a refusal (its own exit code; rerun).
         sys.exit(resource_abort.leave(abort))
