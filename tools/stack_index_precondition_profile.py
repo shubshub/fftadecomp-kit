@@ -834,9 +834,22 @@ class Analysis:
         proof = self.callee_watch
         if proof is None:
             return []
+        # A stronger answer established for this one transfer (frame words, through the buffer
+        # and register-preservation proofs). Consume it once; other callees still use the ordinary
+        # query, including other destinations resolved at the same call-via site.
+        preserved = getattr(self, "_call_preservation", None)
+        if preserved is not None:
+            self._call_preservation = None
+
+        def changed(callee):
+            if preserved is not None and preserved[2] is not None and \
+                    preserved[0] == site and preserved[1] == callee:
+                return frozenset(range(4, 12)) - preserved[2]
+            return proof.lost_numbers(site, callee)
+
         # A call-via call is lost to each callee the buffer walk resolved it to.
         callees = {callee for at, callee in getattr(proof, "call_via_records", ()) if at == site} or {target}
-        lost = [register for register in sorted(frozenset().union(*(proof.lost_numbers(site, callee) for callee in callees)))
+        lost = [register for register in sorted(frozenset().union(*(changed(callee) for callee in callees)))
                 if state.regs[register][0] == "S"]
         for register in lost:
             state.regs[register], state.exprs[register] = TOP, None
