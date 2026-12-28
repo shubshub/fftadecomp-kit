@@ -66,66 +66,6 @@
     },
     {
       "claim": {
-        "acceptance_body_sha256": "3e9d7a7a2aecd101ac1fcc6a7b7f6329b0705c42bc7321ffd4cde53affa9ea19",
-        "acknowledged_cursor": 8131240114,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "3e9d7a7a2aecd101ac1fcc6a7b7f6329b0705c42bc7321ffd4cde53affa9ea19",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x08130454\",\"who\":\"codex-130454\",\"note\":\"Investigate the clean-context store-bound prerequisite for the existing reviewed 140-byte candidate; no source respelling\"}",
-          "created_at": "2026-12-27T21:46:08Z",
-          "id": 8131240114,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-27T21:46:08Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "f278a3ed6a9fbbe9e68fa35032ae2a2a416b88be318de321ef87fb4ad78c8e1d",
-        "result": {
-          "address": "0x08130454",
-          "claim_id": 8131240114,
-          "code": 0,
-          "message": "claim accepted",
-          "operation": "claim",
-          "owner_id": 31369,
-          "request_id": 8131240114,
-          "status": "accepted",
-          "who": "codex-130454"
-        }
-      },
-      "release": {
-        "acceptance_body_sha256": "6f8d529a94637f01b24107c28de0ce0dc2caef98e29259e16c50c3753025cd9d",
-        "acknowledged_cursor": 8132009614,
-        "body_provenance": "acceptance-time",
-        "body_sha256": "6f8d529a94637f01b24107c28de0ce0dc2caef98e29259e16c50c3753025cd9d",
-        "comment": {
-          "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x08130454\",\"who\":\"codex-130454\",\"claim_id\":8131240114,\"reason\":\"Individual current-kit match, strict check and report replay completed; reviewed conditional P1-P4 evidence preserved. Separate publication deferred while the four-function pipeline completes; no active matching.\",\"unmatchable\":false,\"tried\":\"\"}",
-          "created_at": "2026-12-27T22:26:13Z",
-          "id": 8132009614,
-          "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
-          "updated_at": "2026-12-27T22:26:13Z",
-          "user": {
-            "id": 31369,
-            "type": "User"
-          }
-        },
-        "ledger_body_sha256": "47248be61096fb12549fdc714b9e701294920423833cdd58609cbc6637657a7b",
-        "result": {
-          "address": "0x08130454",
-          "claim_id": 8131240114,
-          "code": 0,
-          "message": "release accepted",
-          "operation": "release",
-          "owner_id": 31369,
-          "request_id": 8132009614,
-          "status": "accepted",
-          "who": "codex-130454"
-        }
-      }
-    },
-    {
-      "claim": {
         "acceptance_body_sha256": "4bcdfa5c54b6f71656f52db76925b4eb63b0fe36ca33573c17309420a0fcc59c",
         "acknowledged_cursor": 8131517301,
         "body_provenance": "acceptance-time",
