@@ -820,6 +820,22 @@ class Analysis:
             if is_ranged(state.regs[register]):
                 self.fail(f"ranged stack address escapes through {what}")
 
+    def lose_numbers(self, state, site, target):
+        """Forget the range of every plain number in R4-R11 that the callee may have changed, as the buffer walk
+        does (BufferCallProof.lost_numbers).  An address there is the callee-saved watch's business.  Returns the
+        registers."""
+        proof = self.callee_watch
+        if proof is None:
+            return []
+        # A call-via call is lost to each callee the buffer walk resolved it to.
+        callees = {callee for at, callee in getattr(proof, "call_via_records", ()) if at == site} or {target}
+        lost = [register for register in sorted(frozenset().union(*(proof.lost_numbers(site, callee) for callee in callees)))
+                if state.regs[register][0] == "S"]
+        for register in lost:
+            state.regs[register], state.exprs[register] = TOP, None
+        state.same = apart(state.same, lost)
+        return lost
+
     def watch_call(self, state, site, target):
         """Check the callee for reads of R4-R11 that hold a ranged address (#350).
 
@@ -1137,6 +1153,7 @@ class Analysis:
                 state.regs[register] = TOP
                 state.exprs[register] = None
             state.same = apart(state.same, (0, 1, 2, 3, 12, 14))
+            self.lose_numbers(state, site, target)
             if result is not None:
                 state.regs[0] = result
             if site not in self.copies:

@@ -58,7 +58,9 @@ OWNER_AFTER = OWNER.replace("    return found;", "    func_08000900(&closure);\n
 # given a frame address in (R0 = &found, R2 = &closure left over from the list walk) before any use, then
 # refuses (an SWI).  Live words alone keep the dead-register rule out.
 OWNER_DEAD_WORDS = (HEAD + "extern void func_08000A00(u32 *p);\n" + OWNER[len(HEAD):]).replace(
-    "    return found;", "    closure.argument = 0;\n    closure.callback = 0;\n    func_08000A00(&found);\n    return found;")
+    # Constants of their own: the zero of `found` sits in a register that the call before may have changed.
+    "    return found;", "    closure.argument = (u32 *)4;\n    closure.callback = (void *)8;\n"
+    "    func_08000A00(&found);\n    return found;")
 DEAD_WORDS = "movs r0, #0\nmovs r2, #0\nswi 0x05\nbx lr"
 # K3: the callback word is stored on a loop of the owner.
 OWNER_LOOP = HEAD + """u32 func_08000200(void *list, u32 count)

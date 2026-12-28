@@ -4467,6 +4467,9 @@ class BufferCallProof:
         self.released_calls = {}
         # R4-R11 an inspected callee (or an inspected callee of it) may write.
         self.callee_clobbers = {}
+        # (site, callee) of the calls at which an inspection gave way to the dead-register proof.  Never taken
+        # back, nor rolled back with a pass: an entry only asks for more proof (lost_numbers).
+        self.replaced_inspections = set()
         # Exact call-via resolutions ((site, target) -> record) and the target each resolved call
         # site was last checked as, consumed when the walk finishes that call (call_via_target_profile).
         self.call_via_records = {}
@@ -4545,10 +4548,31 @@ class BufferCallProof:
     def clear_extra_call_constants(self, constants):
         pass
 
+    def lost_numbers(self, site, target):
+        """The numbers in 4-11 of the registers whose value the caller no longer knows after the call at ``site``
+        of ``target`` (the callee, not a call-via thunk that led to it).
+
+        Where callee_restores can follow the callee, its proof decides: a register it may hand back changed is
+        lost, whether or not a walk inspected the call.  Where it cannot, the registers are lost that the walk
+        saw the callee (or a callee of it) write, or all of them if the walk gave its inspection up for the
+        dead-register proof, which says nothing of R4-R11.  Any other call keeps the ABI premise."""
+        import callee_restores
+        answer = callee_restores.survival(self, target)
+        if answer.reason is None or (site, target) in self.replaced_inspections:
+            return answer.changed
+        return frozenset(register - ARM_REG_R0 for register in self.callee_clobbers.get(target, ())
+                         if 4 <= register - ARM_REG_R0 <= 11)
+
     def finish_call_constants(self, constants, result, *, site=None, target=None):
         self.clear_extra_call_constants(constants)
         if call_via.active(self):
-            call_via.cross(constants, site, call_via.effective(self, site, target))
+            target = call_via.effective(self, site, target)
+        for number in self.lost_numbers(site, target):
+            # A call-target fact has its own crossing proof (cross).
+            if not isinstance(constants.get(ARM_REG_R0 + number), call_via.FACTS):
+                constants.pop(ARM_REG_R0 + number, None)
+        if call_via.active(self):
+            call_via.cross(constants, site, target)
 
     def word_context(self, words, frame_base, root_frame, watched=()):
         if closure.active(self):
@@ -4707,10 +4731,12 @@ class BufferCallProof:
                     self.dead_registers.call(address, arguments, incoming, protected, context, saved) is None:
                 raise
             closure.capture_abort(self)       # the inspection's records are discarded: so are its captures
+            self.replaced_inspections.add((context.get("site"), address))
             return self.word_result({}, {})
         # An admitted inspection that needed a premise gives way to the same proof, which needs none.
         if self.dead_registers.prefer(address, arguments, incoming, protected, context, saved, begun, result):
             closure.capture_abort(self)
+            self.replaced_inspections.add((context.get("site"), address))
             return self.word_result({}, {})
         return result
 
@@ -5339,10 +5365,10 @@ class BufferCallProof:
                 self.check_reserved_words(address, data, entry, self.forward_reserved[address])
             if self.callee_frames:
                 self.complete_frame(address, data, instructions)
-            if path_states is not None:
-                return self.alternative_result([exact_returns[key] for key in sorted(exact_returns)])
             self.callee_clobbers[address] = frozenset(clobbered)
             self.callee_trusted[address] = frozenset(trusted_targets)
+            if path_states is not None:
+                return self.alternative_result([exact_returns[key] for key in sorted(exact_returns)])
             if replay:
                 self.loop_replays.setdefault(address, set()).add(
                     (site, tuple(sorted(arguments.items())), tuple(sorted(incoming.items())),

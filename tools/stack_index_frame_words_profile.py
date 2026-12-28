@@ -650,6 +650,13 @@ class FrameWordsAnalysis(sip.Analysis):
             self.swis |= swis
         return [register for register in dead if register not in writes]
 
+    def lose_numbers(self, state, site, target):
+        """A number that is gone takes its identity with it (F9): the register may name another element now."""
+        lost = super().lose_numbers(state, site, target)
+        for register in lost:
+            state.ids[register] = None
+        return lost
+
     # ---- transfer -----------------------------------------------------------------
     def step(self, state, site):
         raw = self.halfword(site)
