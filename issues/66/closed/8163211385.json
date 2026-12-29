@@ -1,0 +1,60 @@
+{
+  "claim": {
+    "acceptance_body_sha256": "c0c505b81eaf0563029ed7dee92e508598938f3ab03180ea8d54328a02945f6e",
+    "acknowledged_cursor": 8163211385,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "c0c505b81eaf0563029ed7dee92e508598938f3ab03180ea8d54328a02945f6e",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"claim\",\"address\":\"0x080DAAC4\",\"who\":\"codex-DAAC4-offset\",\"note\":\"Unchanged-source pilot for bounded forwarded-buffer register offset support; base kit053a/gameee15; root coordinates one source worker\"}",
+      "created_at": "2026-12-28T20:23:35Z",
+      "id": 8163211385,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-28T20:23:35Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "9df380e186aa9afc59b26966fad0da0d59cd9fdf5dc9791541c699d45dfb17fb",
+    "result": {
+      "address": "0x080DAAC4",
+      "claim_id": 8163211385,
+      "code": 0,
+      "message": "claim accepted",
+      "operation": "claim",
+      "owner_id": 31369,
+      "request_id": 8163211385,
+      "status": "accepted",
+      "who": "codex-DAAC4-offset"
+    }
+  },
+  "release": {
+    "acceptance_body_sha256": "5559e2059df70fcae08d5e13028b5a3862710ee71ee4fac236459456d087c6f0",
+    "acknowledged_cursor": 8171207287,
+    "body_provenance": "acceptance-time",
+    "body_sha256": "5559e2059df70fcae08d5e13028b5a3862710ee71ee4fac236459456d087c6f0",
+    "comment": {
+      "body": "<!-- ffta-reservation-request:v1 -->\n{\"operation\":\"release\",\"address\":\"0x080DAAC4\",\"who\":\"codex-DAAC4-offset\",\"claim_id\":8163211385,\"reason\":\"Paused after unchanged-source capability pilots: normal REFUSED before byte comparison; read-only refined path advances past DA354 and DA788 to DA7A6, requiring reviewed nested output-halfword facts. Exact C preserved in Parked and staging. No MATCH; working on user AWS freshness priority.\",\"unmatchable\":false,\"tried\":\"\"}",
+      "created_at": "2026-12-29T02:03:17Z",
+      "id": 8171207287,
+      "issue_url": "https://api.github.com/repos/shubshub/fftadecomp-kit/issues/66",
+      "updated_at": "2026-12-29T02:03:17Z",
+      "user": {
+        "id": 31369,
+        "type": "User"
+      }
+    },
+    "ledger_body_sha256": "935c2fefcea8a09ad3dd7372bb4afa6d60c6b8cf7de7a1819de1c73c78bf6b31",
+    "result": {
+      "address": "0x080DAAC4",
+      "claim_id": 8163211385,
+      "code": 0,
+      "message": "release accepted",
+      "operation": "release",
+      "owner_id": 31369,
+      "request_id": 8171207287,
+      "status": "accepted",
+      "who": "codex-DAAC4-offset"
+    }
+  }
+}
